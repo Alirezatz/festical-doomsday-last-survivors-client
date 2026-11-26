@@ -24,9 +24,15 @@ public sealed class AccountStore
     }
 
     /// <summary>Default location of the remembered account list.</summary>
-    public static string DefaultRegistryPath => Path.Combine(
+    public static string DefaultRegistryDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "DlsResourceFarm", "accounts.json");
+        "DlsResourceFarm");
+
+    public static string DefaultAccountsDirectory => Path.Combine(
+        DefaultRegistryDirectory, "accounts");
+
+    public static string DefaultRegistryPath => Path.Combine(
+        DefaultRegistryDirectory, "accounts.json");
 
     /// <summary>Validates that the file really is a game login capture.</summary>
     public static void Validate(string path)
