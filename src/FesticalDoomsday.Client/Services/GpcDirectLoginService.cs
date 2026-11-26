@@ -109,7 +109,6 @@ public sealed class GpcDirectLoginService
         loginRequest["udid"] = udid;
         loginRequest["uiid"] = uiid;
         loginRequest["game_id"] = gameId;
-        loginRequest["language"] = loginRequest["language"]?.GetValue<int>() ?? 5;
         if (string.IsNullOrWhiteSpace(loginRequest["login_server"]?.GetValue<string>()) &&
             existingCapturePath == string.Empty)
         {
