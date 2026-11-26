@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Platform;
 using Avalonia.Threading;
 using System.Text.Json;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Services;
 
 namespace FesticalDoomsday.Client.Views;
@@ -23,7 +24,7 @@ public partial class GpcDirectLoginWindow : Window
     public GpcDirectLoginWindow(string existingCapturePath = "",
         string? udid = null,
         string? uiid = null,
-        string gameId = GpcDirectLoginService.GameId,
+        string gameId = Protocol.DefaultGameId,
         string email = "")
     {
         InitializeComponent();

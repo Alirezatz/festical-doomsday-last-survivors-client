@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using FesticalDoomsday.Client.Backend;
 
 namespace FesticalDoomsday.Client.Services;
 
@@ -10,8 +11,6 @@ public sealed record GpcLoginResult(string CapturePath, long AccountId);
 
 public sealed class GpcDirectLoginService
 {
-    public const string GameId = "11201299071";
-
     private const string ApiBase = "https://apis-dsa.9458.com";
     private const string Secret = "xCKiHZhATFsS4ynqXopFTcMM5zJpnGxhSeeDUN4l";
 
@@ -22,7 +21,7 @@ public sealed class GpcDirectLoginService
     public static string GenerateUiid() => Guid.NewGuid().ToString("D");
 
     public async Task<GpcLoginResult> ExchangeAndSaveAsync(string jwt, string existingCapturePath,
-        string udid, string uiid, string gameId = GameId,
+        string udid, string uiid, string gameId = Protocol.DefaultGameId,
         CancellationToken cancellationToken = default, string email = "")
     {
         var bindingUrl = ApiBase + "/ums/member/binding/platform?" +
@@ -155,7 +154,7 @@ public sealed class GpcDirectLoginService
         request.Headers.TryAddWithoutValidation("x-gpc-config-ver", "");
         request.Headers.TryAddWithoutValidation("x-gpc-sign-v2", "");
         request.Headers.TryAddWithoutValidation("User-Agent",
-            "Unity/2022.3.62f2 (Windows NT 10.0.26200; Windows) GPC/1.0 (Game/11201299071_1.63.0+0; SDK/gpcsdk-unity_0.21.0-su.23-beta.1.0+286)");
+            $"Unity/2022.3.62f2 (Windows NT 10.0.26200; Windows) GPC/1.0 (Game/{gameId}_1.63.0+0; SDK/gpcsdk-unity_0.21.0-su.23-beta.1.0+286)");
         request.Headers.TryAddWithoutValidation("Charset", "UTF-8");
 
         var uri = new Uri(url);
