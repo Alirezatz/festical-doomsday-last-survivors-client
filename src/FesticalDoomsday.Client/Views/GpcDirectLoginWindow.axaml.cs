@@ -42,6 +42,8 @@ public partial class GpcDirectLoginWindow : Window
             apple.EnableDevTools = true;
             apple.UpgradeKnownHostsToHTTPS = false;
             apple.LimitsNavigationsToAppBoundDomains = false;
+            apple.NonPersistentDataStore = true;
+            apple.DataStoreIdentifier = Guid.NewGuid().ToString("N");
         }
     }
 
