@@ -11,17 +11,19 @@ public sealed record GpcLoginResult(string CapturePath, long AccountId);
 public sealed class GpcDirectLoginService
 {
     public const string GameId = "11201299071";
-    public const string DefaultUdid = "2c879949c669176753111bb6dd38fa7b6922358510825B36";
-    public const string DefaultUiid = "10534f9f-64a3-4e49-aef8-db1a00e3a8f9";
 
     private const string ApiBase = "https://apis-dsa.9458.com";
     private const string Secret = "xCKiHZhATFsS4ynqXopFTcMM5zJpnGxhSeeDUN4l";
 
     private readonly HttpClient _http = new();
 
+    public static string GenerateUdid() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+
+    public static string GenerateUiid() => Guid.NewGuid().ToString("D");
+
     public async Task<GpcLoginResult> ExchangeAndSaveAsync(string jwt, string existingCapturePath,
-        string udid = DefaultUdid, string uiid = DefaultUiid, string gameId = GameId,
-        CancellationToken cancellationToken = default)
+        string udid, string uiid, string gameId = GameId,
+        CancellationToken cancellationToken = default, string email = "")
     {
         var bindingUrl = ApiBase + "/ums/member/binding/platform?" +
                          BuildForm(new Dictionary<string, string>
@@ -116,6 +118,8 @@ public sealed class GpcDirectLoginService
         }
         accountJson["ls_request"] = loginRequest;
         accountJson["web_session"] = accessToken;
+        if (!string.IsNullOrWhiteSpace(email))
+            accountJson["igg_email"] = email.Trim();
         accountJson["device_id"] = accountJson["device_id"]?.GetValue<string>()
                                      ?? Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
 
