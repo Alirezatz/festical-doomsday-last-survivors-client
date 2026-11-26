@@ -145,7 +145,7 @@
                         </StackPanel>
                         <TextBlock Classes="label" Text="{loc:Loc Key=AllianceIdLabel}" Margin="0,0,0,6" />
                         <TextBox x:Name="AllianceNameTextBox" VerticalContentAlignment="Center"
-                                 Watermark="_CC"
+                                 PlaceholderText="_CC"
                                  ToolTip.Tip="{loc:Loc Key=AllianceIdTip}"
                                  TextChanged="AllianceName_TextChanged" />
                         <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
@@ -168,7 +168,7 @@
                         </StackPanel>
                         <TextBlock Classes="label" Text="{loc:Loc Key=CustomServerLabel}" Margin="0,0,0,6" />
                         <TextBox x:Name="CustomServerHostTextBox" VerticalContentAlignment="Center"
-                                 Watermark="example.com"
+                                 PlaceholderText="example.com"
                                  ToolTip.Tip="{loc:Loc Key=CustomServerTip}"
                                  TextChanged="CustomServerHost_TextChanged" />
                         <Button x:Name="CustomServerButton" HorizontalAlignment="Stretch" Margin="0,10,0,0"
