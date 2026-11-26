@@ -957,8 +957,12 @@ internal sealed class BackendService : IDisposable
     /// </summary>
     internal static List<(string Host, int Port)> LoginServerCandidates(string value)
     {
-        var (host, port) = SplitHostPort(value);
-        var candidates = new List<(string, int)> { (host, port) };
+        var candidates = new List<(string, int)>();
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            var (host, port) = SplitHostPort(value);
+            candidates.Add((host, port));
+        }
         foreach (var candidate in EdgeRoute.LoginServers)
         {
             if (!candidates.Contains(candidate))
@@ -12677,8 +12681,7 @@ internal sealed class BackendService : IDisposable
             var webSession = ReadText(request, "web_session");
             var udid = ReadText(request, "udid");
             var loginServer = ReadText(request, "login_server");
-            if (account is null || string.IsNullOrEmpty(webSession) || string.IsNullOrEmpty(udid) ||
-                string.IsNullOrEmpty(loginServer))
+            if (account is null || string.IsNullOrEmpty(webSession) || string.IsNullOrEmpty(udid))
             {
                 throw new ArgumentException(
                     "Capture is missing the LoginServer account/session/device fields.");

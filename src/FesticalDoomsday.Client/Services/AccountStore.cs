@@ -48,7 +48,6 @@ public sealed class AccountStore
             !HasIdentifier(request, "account") ||
             !HasText(request, "web_session") ||
             !HasText(request, "udid") ||
-            !HasText(request, "login_server") ||
             !HasText(root, "device_id"))
         {
             throw new InvalidDataException("This JSON does not contain the required game login capture.");

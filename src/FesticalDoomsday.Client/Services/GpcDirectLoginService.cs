@@ -107,9 +107,14 @@ public sealed class GpcDirectLoginService
         loginRequest["account"] = accountId;
         loginRequest["web_session"] = accessToken;
         loginRequest["udid"] = udid;
+        loginRequest["uiid"] = uiid;
         loginRequest["game_id"] = gameId;
         loginRequest["language"] = loginRequest["language"]?.GetValue<int>() ?? 5;
-        loginRequest["login_server"] = loginRequest["login_server"]?.GetValue<string>() ?? "192.243.42.109:11030";
+        if (string.IsNullOrWhiteSpace(loginRequest["login_server"]?.GetValue<string>()) &&
+            existingCapturePath == string.Empty)
+        {
+            loginRequest.Remove("login_server");
+        }
         accountJson["ls_request"] = loginRequest;
         accountJson["web_session"] = accessToken;
         accountJson["device_id"] = accountJson["device_id"]?.GetValue<string>()
