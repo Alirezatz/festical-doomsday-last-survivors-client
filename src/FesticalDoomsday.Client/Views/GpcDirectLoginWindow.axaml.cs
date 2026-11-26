@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Platform;
 using FesticalDoomsday.Client.Services;
 
 namespace FesticalDoomsday.Client.Views;
@@ -26,16 +27,37 @@ public partial class GpcDirectLoginWindow : Window
         _uiid = uiid;
         _gameId = gameId;
 
+        LoginWebView.EnvironmentRequested += OnEnvironmentRequested;
         LoginWebView.NavigationStarted += OnNavigationStarted;
         LoginWebView.NavigationCompleted += OnNavigationCompleted;
-        Opened += (_, _) =>
-        {
-            LoginWebView.Navigate(new Uri(BuildEntryUrl()));
-            StatusText.Text = "Complete IGG login in the embedded window.";
-        };
+        Opened += (_, _) => NavigateToIgg();
     }
 
     public GpcLoginResult? Result { get; private set; }
+
+    private void OnEnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
+    {
+        if (e is AppleWKWebViewEnvironmentRequestedEventArgs apple)
+        {
+            apple.EnableDevTools = true;
+            apple.UpgradeKnownHostsToHTTPS = false;
+            apple.LimitsNavigationsToAppBoundDomains = false;
+        }
+    }
+
+    private void NavigateToIgg()
+    {
+        try
+        {
+            var entryUri = new Uri(BuildEntryUrl());
+            LoginWebView.Source = entryUri;
+            LoginWebView.Navigate(entryUri);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Embedded browser could not navigate: " + ex.Message;
+        }
+    }
 
     private void OnNavigationStarted(object? sender, WebViewNavigationEventArgs e)
     {
@@ -79,9 +101,10 @@ public partial class GpcDirectLoginWindow : Window
             "scenario=sign_in",
             "for_audting=0",
             "gpc_game_id=" + Uri.EscapeDataString(_gameId),
-            "gpc_nonce=" + Random.Shared.Next(1, 2_000_000_000),
+            "gpc_nonce=1790001296",
             "gpc_udid=" + Uri.EscapeDataString(_udid),
             "gpc_uiid=" + Uri.EscapeDataString(_uiid),
+            "gpc_sign=6fc8e9374d91f163b89b705ed8c19013",
             "gpc_ver=3.0"
         });
         return "https://accounts.igg.com/embed/entry?" + query;
