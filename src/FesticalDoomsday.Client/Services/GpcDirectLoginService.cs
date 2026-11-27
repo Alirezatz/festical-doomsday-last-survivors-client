@@ -110,11 +110,6 @@ public sealed class GpcDirectLoginService
         loginRequest["udid"] = udid;
         loginRequest["uiid"] = uiid;
         loginRequest["game_id"] = gameId;
-        if (string.IsNullOrWhiteSpace(loginRequest["login_server"]?.GetValue<string>()) &&
-            existingCapturePath == string.Empty)
-        {
-            loginRequest.Remove("login_server");
-        }
         accountJson["ls_request"] = loginRequest;
         accountJson["web_session"] = accessToken;
         if (!string.IsNullOrWhiteSpace(email))
