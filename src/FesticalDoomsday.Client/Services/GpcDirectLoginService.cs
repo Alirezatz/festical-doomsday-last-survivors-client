@@ -1,30 +1,69 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using FesticalDoomsday.Client.Backend;
+using FesticalDoomsday.Client.Backend; // check Protocol namespace
 
 namespace FesticalDoomsday.Client.Services;
 
 public sealed record GpcLoginResult(string CapturePath, long AccountId);
+public sealed record GpcDirectLoginContext(string ExistingCapturePath, string Udid, string Uiid, string GameId, string Email);
 
 public sealed class GpcDirectLoginService
 {
-    private const string ApiBase = "https://apis-dsa.9458.com";
-    private const string Secret = "xCKiHZhATFsS4ynqXopFTcMM5zJpnGxhSeeDUN4l";
 
     private readonly HttpClient _http = new();
 
-    public static string GenerateUdid() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+    public static string GenerateUdid() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
 
     public static string GenerateUiid() => Guid.NewGuid().ToString("D");
 
+    public static GpcDirectLoginContext CreateContext(string existingCapturePath = "",
+        string gameId = GpcLogin.DefaultGameId)
+    {
+        var udid = GenerateUdid();
+        var uiid = GenerateUiid();
+        var email = string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(existingCapturePath) && File.Exists(existingCapturePath))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(existingCapturePath));
+                var root = document.RootElement;
+                if (root.TryGetProperty("ls_request", out var request))
+                {
+                    if (request.TryGetProperty("udid", out var udidElement) && udidElement.ValueKind == JsonValueKind.String)
+                        udid = udidElement.GetString() ?? udid;
+                    if (request.TryGetProperty("uiid", out var uiidElement) && uiidElement.ValueKind == JsonValueKind.String)
+                        uiid = uiidElement.GetString() ?? uiid;
+                    if (request.TryGetProperty("game_id", out var gameIdElement) && gameIdElement.ValueKind == JsonValueKind.String)
+                        gameId = gameIdElement.GetString() ?? gameId;
+                    else if (gameIdElement.ValueKind == JsonValueKind.Number)
+                        gameId = gameIdElement.GetInt64().ToString(CultureInfo.InvariantCulture);
+                }
+                if (root.TryGetProperty("igg_email", out var emailElement) && emailElement.ValueKind == JsonValueKind.String)
+                    email = emailElement.GetString() ?? string.Empty;
+            }
+            catch
+            {
+                // Malformed or partially restored account files keep generated identity defaults.
+            }
+        }
+
+        return new GpcDirectLoginContext(existingCapturePath, udid, uiid, gameId, email);
+    }
+
+    public static string BuildEntryUrl(string udid, string uiid, string gameId = GpcLogin.DefaultGameId) =>
+        GpcLogin.BuildEntryUrl(udid, uiid, gameId);
+
     public async Task<GpcLoginResult> ExchangeAndSaveAsync(string jwt, string existingCapturePath,
-        string udid, string uiid, string gameId = Protocol.DefaultGameId,
+        string udid, string uiid, string gameId = GpcLogin.DefaultGameId,
         CancellationToken cancellationToken = default, string email = "")
     {
-        var bindingUrl = ApiBase + "/ums/member/binding/platform?" +
+        var bindingUrl = GpcLogin.GpcBindingEndpoint + "?" +
                          BuildForm(new Dictionary<string, string>
                          {
                              ["type"] = "gpcaccount",
@@ -39,7 +78,7 @@ public sealed class GpcDirectLoginService
                 throw new InvalidOperationException($"GPC binding failed: HTTP {(int)bindingResponse.StatusCode}: {bindingBody}");
         }
 
-        var accessUrl = ApiBase + "/ums/member/access_token/platform";
+        var accessUrl = GpcLogin.GpcAccessTokenEndpoint;
         var platformToken = JsonSerializer.Serialize(new { token = jwt });
         var body = BuildForm(new Dictionary<string, string>
         {
@@ -141,57 +180,152 @@ public sealed class GpcDirectLoginService
         request.Headers.TryAddWithoutValidation("x-gpc-uiid", uiid);
         request.Headers.TryAddWithoutValidation("x-gpc-game-id", gameId);
         request.Headers.TryAddWithoutValidation("x-gpc-nonce", nonce);
-        request.Headers.TryAddWithoutValidation("x-gpc-evo", "1;gpc=s2");
+        request.Headers.TryAddWithoutValidation("x-gpc-evo", GpcLogin.GpcEvolution);
         request.Headers.TryAddWithoutValidation("x-gpc-trace-id", traceId);
-        request.Headers.TryAddWithoutValidation("x-gpc-family", "bmbkf3");
-        request.Headers.TryAddWithoutValidation("x-gpc-ver", "3.4");
+        request.Headers.TryAddWithoutValidation("x-gpc-family", GpcLogin.GpcFamily);
+        request.Headers.TryAddWithoutValidation("x-gpc-ver", GpcLogin.GpcApiVersion);
         request.Headers.TryAddWithoutValidation("x-gpc-timestamp", timestamp);
         request.Headers.TryAddWithoutValidation("x-gpc-config-ver", "");
         request.Headers.TryAddWithoutValidation("x-gpc-sign-v2", "");
         request.Headers.TryAddWithoutValidation("User-Agent",
-            $"Unity/2022.3.62f2 (Windows NT 10.0.26200; Windows) GPC/1.0 (Game/{gameId}_1.63.0+0; SDK/gpcsdk-unity_0.21.0-su.23-beta.1.0+286)");
+            GpcLogin.BuildApiUserAgent(gameId));
         request.Headers.TryAddWithoutValidation("Charset", "UTF-8");
 
+        var requestLine = BuildRequestLine(method, url);
+        var digest = string.IsNullOrEmpty(body) ? null : BuildDigest(body);
+        if (digest is not null)
+            request.Headers.TryAddWithoutValidation("Digest", digest);
+
+        var canonical = BuildApiCanonical(date, digest, udid, uiid, gameId, nonce, requestLine);
+        var signedHeaders = BuildSignedHeaders(digest is not null);
+        var signature = ComputeApiSignature(canonical);
+        request.Headers.TryAddWithoutValidation("Authorization",
+            GpcLogin.BuildAuthorization(gameId, signedHeaders, signature));
+        request.Headers.TryAddWithoutValidation("x-gpc-sign", signature);
+        
+        return request;
+    }
+
+    private static string BuildRequestLine(HttpMethod method, string url)
+    {
         var uri = new Uri(url);
         var requestLine = method.Method.ToUpperInvariant() + " " + uri.AbsolutePath;
-        if (!string.IsNullOrEmpty(uri.Query))
-            requestLine += uri.Query;
+        return string.IsNullOrEmpty(uri.Query) ? requestLine : requestLine + uri.Query;
+    }
 
-        var canonical = new List<string>
-        {
-            $"date: {date}",
-            $"x-gpc-udid: {udid}",
-            $"x-gpc-uiid: {uiid}",
-            $"x-gpc-game-id: {gameId}",
-            $"x-gpc-nonce: {nonce}",
-            "x-gpc-evo: 1;gpc=s2"
-        };
+    private static string BuildDigest(string body)
+    {
+        var digestBytes = SHA256.HashData(Encoding.UTF8.GetBytes(body));
+        return "SHA-256=" + Convert.ToBase64String(digestBytes);
+    }
 
-        var signedHeaders = "date ";
-        if (!string.IsNullOrEmpty(body))
-        {
-            var digestBytes = SHA256.HashData(Encoding.UTF8.GetBytes(body));
-            var digest = "SHA-256=" + Convert.ToBase64String(digestBytes);
-            request.Headers.TryAddWithoutValidation("Digest", digest);
-            canonical.Insert(1, $"digest: {digest}");
-            signedHeaders += "digest ";
-        }
+    private static IReadOnlyList<string> BuildApiCanonical(string date, string? digest,
+        string udid, string uiid, string gameId, string nonce, string requestLine)
+    {
+        var canonical = new List<string> { $"date: {date}" };
+        if (digest is not null)
+            canonical.Add($"digest: {digest}");
 
+        canonical.Add($"x-gpc-udid: {udid}");
+        canonical.Add($"x-gpc-uiid: {uiid}");
+        canonical.Add($"x-gpc-game-id: {gameId}");
+        canonical.Add($"x-gpc-nonce: {nonce}");
+        canonical.Add($"x-gpc-evo: {GpcLogin.GpcEvolution}");
         canonical.Add(requestLine);
-        signedHeaders += "x-gpc-udid x-gpc-uiid x-gpc-game-id x-gpc-nonce x-gpc-evo request-line";
+        return canonical;
+    }
 
-        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(Secret));
-        var signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(string.Join('\n', canonical))));
-        request.Headers.TryAddWithoutValidation("Authorization",
-            $"hmac username=\"{gameId}\", algorithm=\"hmac-sha256\", headers=\"{signedHeaders}\", signature=\"{signature}\"");
-        request.Headers.TryAddWithoutValidation("x-gpc-sign", signature);
+    private static string BuildSignedHeaders(bool hasDigest)
+    {
+        var signedHeaders = hasDigest ? "date digest " : "date ";
+        return signedHeaders + "x-gpc-udid x-gpc-uiid x-gpc-game-id x-gpc-nonce x-gpc-evo request-line";
+    }
 
-        return request;
+    private static string ComputeApiSignature(IReadOnlyList<string> canonical)
+    {
+        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(GpcLogin.GpcHmacSecret));
+        var signatureBytes = hmac.ComputeHash(Encoding.UTF8.GetBytes(string.Join('\n', canonical)));
+        return Convert.ToBase64String(signatureBytes);
     }
 
     private static string BuildForm(IEnumerable<KeyValuePair<string, string>> values) =>
         string.Join("&", values.Select(pair =>
             Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value)));
+
+    public static bool TryExtractJwt(string url, out string jwt)
+    {
+        jwt = string.Empty;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+
+        foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var pair = part.Split('=', 2);
+            if (pair.Length == 2 && pair[0] == "token")
+            {
+                jwt = Uri.UnescapeDataString(pair[1]);
+                return !string.IsNullOrEmpty(jwt);
+            }
+        }
+
+        return false;
+    }
+
+    public static bool TryExtractEmail(string jwt, out string email)
+    {
+        email = string.Empty;
+        var parts = jwt.Split('.');
+        if (parts.Length < 2)
+            return false;
+
+        try
+        {
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
+            using var document = JsonDocument.Parse(Convert.FromBase64String(payload));
+            FindEmail(document.RootElement, out email);
+            return !string.IsNullOrWhiteSpace(email);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void FindEmail(JsonElement element, out string email)
+    {
+        email = string.Empty;
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.String &&
+                    (property.Name.Contains("email", StringComparison.OrdinalIgnoreCase) ||
+                     property.Name.Contains("mail", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var candidate = property.Value.GetString()?.Trim() ?? string.Empty;
+                    if (candidate.Contains('@'))
+                    {
+                        email = candidate;
+                        return;
+                    }
+                }
+
+                FindEmail(property.Value, out email);
+                if (!string.IsNullOrEmpty(email))
+                    return;
+            }
+        }
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in element.EnumerateArray())
+            {
+                FindEmail(item, out email);
+                if (!string.IsNullOrEmpty(email))
+                    return;
+            }
+        }
+    }
 
     private static long ReadJwtSubject(string jwt)
     {
