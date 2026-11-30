@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,7 +10,7 @@ using FesticalDoomsday.Client.Backend; // check Protocol namespace
 namespace FesticalDoomsday.Client.Services;
 
 public sealed record GpcLoginResult(string CapturePath, long AccountId);
-public sealed record GpcDirectLoginContext(string ExistingCapturePath, string Udid, string Uiid, string GameId, string Email);
+public sealed record GpcDirectLoginContext(string ExistingCapturePath, string Udid, string Uiid, string GameId, string Email, long AccountId);
 
 public sealed class GpcDirectLoginService
 {
@@ -26,6 +27,7 @@ public sealed class GpcDirectLoginService
         var udid = GenerateUdid();
         var uiid = GenerateUiid();
         var email = string.Empty;
+        var accountId = 0L;
 
         if (!string.IsNullOrWhiteSpace(existingCapturePath) && File.Exists(existingCapturePath))
         {
@@ -43,6 +45,13 @@ public sealed class GpcDirectLoginService
                         gameId = gameIdElement.GetString() ?? gameId;
                     else if (gameIdElement.ValueKind == JsonValueKind.Number)
                         gameId = gameIdElement.GetInt64().ToString(CultureInfo.InvariantCulture);
+                    if (request.TryGetProperty("account", out var accountElement))
+                    {
+                        if (accountElement.ValueKind == JsonValueKind.Number)
+                            accountId = accountElement.GetInt64();
+                        else if (accountElement.ValueKind == JsonValueKind.String)
+                            long.TryParse(accountElement.GetString(), out accountId);
+                    }
                 }
                 if (root.TryGetProperty("igg_email", out var emailElement) && emailElement.ValueKind == JsonValueKind.String)
                     email = emailElement.GetString() ?? string.Empty;
@@ -53,15 +62,74 @@ public sealed class GpcDirectLoginService
             }
         }
 
-        return new GpcDirectLoginContext(existingCapturePath, udid, uiid, gameId, email);
+        return new GpcDirectLoginContext(existingCapturePath, udid, uiid, gameId, email, accountId);
     }
 
     public static string BuildEntryUrl(string udid, string uiid, string gameId = GpcLogin.DefaultGameId) =>
         GpcLogin.BuildEntryUrl(udid, uiid, gameId);
 
+    public static IReadOnlyList<Cookie> ReadCookieJar(string capturePath)
+    {
+        if (string.IsNullOrWhiteSpace(capturePath) || !File.Exists(capturePath))
+            return Array.Empty<Cookie>();
+
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(capturePath));
+            if (!document.RootElement.TryGetProperty("igg_cookie_jar", out var jar) ||
+                jar.ValueKind != JsonValueKind.Array)
+            {
+                return Array.Empty<Cookie>();
+            }
+
+            var cookies = new List<Cookie>();
+            foreach (var item in jar.EnumerateArray())
+            {
+                if (!item.TryGetProperty("name", out var nameElement) ||
+                    nameElement.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var name = nameElement.GetString();
+                if (string.IsNullOrEmpty(name) ||
+                    !item.TryGetProperty("value", out var valueElement) ||
+                    valueElement.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+
+                var cookie = new Cookie(name, valueElement.GetString() ?? string.Empty);
+                if (item.TryGetProperty("domain", out var domainElement) && domainElement.ValueKind == JsonValueKind.String)
+                    cookie.Domain = domainElement.GetString() ?? string.Empty;
+                if (item.TryGetProperty("path", out var pathElement) && pathElement.ValueKind == JsonValueKind.String)
+                    cookie.Path = pathElement.GetString() ?? "/";
+                if (item.TryGetProperty("expires", out var expiresElement) && expiresElement.ValueKind == JsonValueKind.String &&
+                    DateTime.TryParse(expiresElement.GetString(), CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind, out var expires))
+                {
+                    cookie.Expires = expires;
+                }
+                if (item.TryGetProperty("httpOnly", out var httpOnlyElement) && httpOnlyElement.ValueKind == JsonValueKind.True)
+                    cookie.HttpOnly = true;
+                if (item.TryGetProperty("secure", out var secureElement) && secureElement.ValueKind == JsonValueKind.True)
+                    cookie.Secure = true;
+
+                cookies.Add(cookie);
+            }
+
+            return cookies;
+        }
+        catch
+        {
+            return Array.Empty<Cookie>();
+        }
+    }
+
     public async Task<GpcLoginResult> ExchangeAndSaveAsync(string jwt, string existingCapturePath,
         string udid, string uiid, string gameId = GpcLogin.DefaultGameId,
-        CancellationToken cancellationToken = default, string email = "")
+        CancellationToken cancellationToken = default, string email = "",
+        IReadOnlyList<Cookie>? cookieJar = null)
     {
         var bindingUrl = GpcLogin.GpcBindingEndpoint + "?" +
                          BuildForm(new Dictionary<string, string>
@@ -151,6 +219,30 @@ public sealed class GpcDirectLoginService
         loginRequest["game_id"] = gameId;
         accountJson["ls_request"] = loginRequest;
         accountJson["web_session"] = accessToken;
+        if (cookieJar is not null)
+        {
+            var savedCookies = new JsonArray();
+            foreach (var cookie in cookieJar)
+            {
+                if (cookie.Expired)
+                    continue;
+
+                savedCookies.Add(new JsonObject
+                {
+                    ["name"] = cookie.Name,
+                    ["value"] = cookie.Value,
+                    ["domain"] = cookie.Domain,
+                    ["path"] = cookie.Path,
+                    ["expires"] = cookie.Expires == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(cookie.Expires.ToUniversalTime()),
+                    ["httpOnly"] = cookie.HttpOnly,
+                    ["secure"] = cookie.Secure,
+                    ["session"] = cookie.Expires == DateTime.MinValue
+                });
+            }
+            accountJson["igg_cookie_jar"] = savedCookies;
+        }
         if (!string.IsNullOrWhiteSpace(email))
             accountJson["igg_email"] = email.Trim();
         accountJson["device_id"] = accountJson["device_id"]?.GetValue<string>()
