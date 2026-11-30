@@ -1,6 +1,6 @@
 using Avalonia.Controls;
 using Avalonia.Platform;
-using Avalonia.Threading;
+using System.Net;
 using System.Text.Json;
 using FesticalDoomsday.Client.Services;
 
@@ -13,7 +13,6 @@ public partial class GpcDirectLoginWindow : Window
     private readonly Action<string, string>? _report;
     private string _capturedEmail = string.Empty;
     private bool _exchanging;
-    private int _prefillAttempt;
     public GpcDirectLoginWindow() : this(GpcDirectLoginService.CreateContext())
     {
     }
@@ -27,12 +26,38 @@ public partial class GpcDirectLoginWindow : Window
         _report = report;
 
         LoginWebView.EnvironmentRequested += OnEnvironmentRequested;
+        LoginWebView.AdapterCreated += (_, _) => _ = RestoreCookieJarAsync();
         LoginWebView.NavigationStarted += OnNavigationStarted;
         LoginWebView.NavigationCompleted += OnNavigationCompleted;
-        Opened += (_, _) => NavigateToIgg();
+        Opened += (_, _) =>
+        {
+            NavigateToIgg();
+        };
     }
 
     public GpcLoginResult? Result { get; private set; }
+
+    private async Task RestoreCookieJarAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_context.ExistingCapturePath))
+            return;
+
+        var cookieManager = LoginWebView.TryGetCookieManager();
+        if (cookieManager is null)
+            return;
+
+        foreach (var cookie in GpcDirectLoginService.ReadCookieJar(_context.ExistingCapturePath))
+            cookieManager.AddOrUpdateCookie(cookie);
+        await Task.CompletedTask;
+    }
+
+    private async Task<IReadOnlyList<Cookie>> CaptureCookieJarAsync()
+    {
+        var cookieManager = LoginWebView.TryGetCookieManager();
+        if (cookieManager is null)
+            return Array.Empty<Cookie>();
+        return await cookieManager.GetCookiesAsync();
+    }
 
     private void OnEnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
     {
@@ -41,7 +66,14 @@ public partial class GpcDirectLoginWindow : Window
             apple.EnableDevTools = true;
             apple.UpgradeKnownHostsToHTTPS = false;
             apple.LimitsNavigationsToAppBoundDomains = false;
-            apple.NonPersistentDataStore = false;
+            if (_context.AccountId > 0)
+            {
+                apple.NonPersistentDataStore = false;
+            }
+            else
+            {
+                apple.NonPersistentDataStore = true;
+            }
         }
     }
 
@@ -70,51 +102,68 @@ public partial class GpcDirectLoginWindow : Window
     {
         var url = e.Request?.ToString() ?? string.Empty;
         TryCaptureNavigationUrl(url);
-        ScheduleEmailPrefill();
+        PrefillScript();
     }
 
-    private void ScheduleEmailPrefill()
+    private void PrefillScript()
     {
-        if (string.IsNullOrWhiteSpace(_capturedEmail))
+        if (string.IsNullOrWhiteSpace(_capturedEmail) && _context.AccountId <= 0)
             return;
 
-        _prefillAttempt = 0;
-        PrefillEmailAfterDelay(400);
-    }
+        var email = JsonSerializer.Serialize(_capturedEmail);
+        var accountSelector = JsonSerializer.Serialize($"[data-user-id='{_context.AccountId}']");
 
-    private void PrefillEmailAfterDelay(int delayMs)
-    {
-        DispatcherTimer.RunOnce(() =>
-        {
-            if (!IsLoaded || _exchanging)
-                return;
+        var script = $$"""
+            (() => {
+                document.getElementById('festical-login-prefill-overlay')?.remove();
 
-            _prefillAttempt++;
-            PrefillEmail();
+                const email = {{email}};
+                const accountSelector = {{accountSelector}};
+                let accountSelected = false;
+                let hideTimer = null;
 
-            if (_prefillAttempt < 8)
-                PrefillEmailAfterDelay(delayMs * 2);
-        }, TimeSpan.FromMilliseconds(delayMs));
-    }
+                const overlay = document.createElement('div');
+                overlay.id = 'festical-login-prefill-overlay';
+                overlay.style.position = 'fixed';
+                overlay.style.inset = '0';
+                overlay.style.zIndex = '2147483647';
+                overlay.style.background = 'rgba(0,0,0,.5)';
+                document.body.appendChild(overlay);
 
-    private void PrefillEmail()
-    {
-        if (string.IsNullOrWhiteSpace(_capturedEmail))
-            return;
+                const resetHideTimer = () => {
+                    if (hideTimer) clearTimeout(hideTimer);
+                    hideTimer = setTimeout(() => {
+                        observer.disconnect();
+                        overlay.remove();
+                    }, 1000);
+                };
 
-        var encodedEmail = JsonSerializer.Serialize(_capturedEmail);
-        var script = "(() => {" +
-                     "const email = " + encodedEmail + ";" +
-                     "const inputs = Array.from(document.querySelectorAll('input:not([type=hidden]):not([type=password]):not([type=checkbox]):not([type=radio])'));" +
-                     "const field = inputs.find(input => input.type === 'email' || /email|mail|username|account|user/i.test(input.name || '') || /email|mail|username|account|user/i.test(input.id || '') || /email|mail|username|account|user/i.test(input.placeholder || '')) || inputs.find(input => input.type === 'text');" +
-                     "if (field) {" +
-                     "const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;" +
-                     "if (valueSetter) valueSetter.call(field, email); else field.value = email;" +
-                     "field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));" +
-                     "field.dispatchEvent(new Event('change', { bubbles: true, composed: true }));" +
-                     "field.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, composed: true }));" +
-                     "}" +
-                     "})();";
+                const applyPrefill = () => {
+                    resetHideTimer();
+
+                    const field = document.querySelector('#email_login');
+                    if (field && field.value !== email) {
+                        const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                        if (valueSetter) valueSetter.call(field, email);
+                        else field.value = email;
+                        field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                        field.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                    }
+
+                    if (!accountSelected && accountSelector) {
+                        const item = document.querySelector(accountSelector);
+                        if (item) {
+                            item.click();
+                            accountSelected = true;
+                        }
+                    }
+                };
+
+                const observer = new MutationObserver(applyPrefill);
+                observer.observe(document.documentElement, { childList: true, subtree: true });
+                applyPrefill();
+            })();
+            """;
         LoginWebView.InvokeScript(script);
     }
 
@@ -136,9 +185,10 @@ public partial class GpcDirectLoginWindow : Window
         Report("IGG login captured. Exchanging GPC access token...", "info");
         try
         {
+            var cookieJar = await CaptureCookieJarAsync();
             Result = await _loginService.ExchangeAndSaveAsync(jwt, _context.ExistingCapturePath,
                 _context.Udid, _context.Uiid, _context.GameId, cancellationToken: default,
-                email: _capturedEmail);
+                email: _capturedEmail, cookieJar: cookieJar);
             Close();
         }
         catch (Exception ex)
