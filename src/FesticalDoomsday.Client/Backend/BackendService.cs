@@ -1671,7 +1671,7 @@ internal sealed class BackendService : IDisposable
                                 ["message"] = exception.Message
                             });
                         }
-                        _emit("error", Id, new JsonObject { ["message"] = exception.Message });
+                        _emit("error", Id, new JsonObject { ["message"] = exception.Message + $" during {command.Action}" });
                     }
                 }
             }
