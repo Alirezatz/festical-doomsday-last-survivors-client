@@ -7,10 +7,7 @@
         Title="Direct IGG Login"
         Width="620" Height="760"
         WindowStartupLocation="CenterOwner">
-    <Grid RowDefinitions="Auto,*">
-        <Border Padding="12,10">
-            <TextBlock x:Name="StatusText" Text="Complete IGG login in the window." TextWrapping="Wrap" />
-        </Border>
-        <webview:NativeWebView x:Name="LoginWebView" Grid.Row="1" />
+    <Grid>
+        <webview:NativeWebView x:Name="LoginWebView" />
     </Grid>
 </Window>
