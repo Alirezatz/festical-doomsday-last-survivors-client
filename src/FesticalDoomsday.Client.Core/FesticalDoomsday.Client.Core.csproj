@@ -1,0 +1,57 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>FesticalDoomsday.Client</RootNamespace>
+    <AssemblyName>FesticalDoomsday.Client.Core</AssemblyName>
+    <Description>Shared backend and protocol library for the client frontends.</Description>
+    <Version>3.0.0</Version>
+    <FileVersion>3.0.0.0</FileVersion>
+    <AssemblyVersion>3.0.0.0</AssemblyVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\FesticalDoomsday.Client\Backend\BackendService.cs" Link="Backend\BackendService.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\CaptureExtractor.cs" Link="Backend\CaptureExtractor.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\EdgeRoute.cs" Link="Backend\EdgeRoute.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\FarmLedger.cs" Link="Backend\FarmLedger.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\GameClient.cs" Link="Backend\GameClient.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\LiveCapture.cs" Link="Backend\LiveCapture.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\Opcodes.cs" Link="Backend\Opcodes.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\Protocol.cs" Link="Backend\Protocol.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\TradingPostLevels.cs" Link="Backend\TradingPostLevels.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanPayload.cs" Link="Models\AutoFarmPlanPayload.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmSettings.cs" Link="Models\AutoFarmSettings.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\AccountSession.cs" Link="Models\AccountSession.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanSavedEventArgs.cs" Link="Models\AutoFarmPlanSavedEventArgs.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmRoster.cs" Link="Models\AutoFarmRoster.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\BagStack.cs" Link="Models\BagStack.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\ConsoleEntry.cs" Link="Models\ConsoleEntry.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\FarmSlotState.cs" Link="Models\FarmSlotState.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\FarmSlotStatus.cs" Link="Models\FarmSlotStatus.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\GuildActionResult.cs" Link="Models\GuildActionResult.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\TransportInfo.cs" Link="Models\TransportInfo.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\AccountStore.cs" Link="Services\AccountStore.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\AppLog.cs" Link="Services\AppLog.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\AutoFarmPlanStore.cs" Link="Services\AutoFarmPlanStore.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\BackendBridge.cs" Link="Services\BackendBridge.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\FarmCatalog.cs" Link="Services\FarmCatalog.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\FarmNameBook.cs" Link="Services\FarmNameBook.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\ItemCatalog.cs" Link="Services\ItemCatalog.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\Localizer.cs" Link="Services\Localizer.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\farm_catalog.json"
+                      LogicalName="FesticalDoomsday.Client.Assets.farm_catalog.json" />
+    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\edge_servers.json"
+                      LogicalName="edge_servers.json" />
+    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\name_book.json"
+                      LogicalName="FesticalDoomsday.Client.Assets.name_book.json" />
+  </ItemGroup>
+
+</Project>

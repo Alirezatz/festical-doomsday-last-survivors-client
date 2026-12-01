@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Avalonia;
@@ -27,18 +28,21 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<AccountSession> _accounts = [];
     private readonly Queue<ConsoleEntry> _pendingLogs = new();
     private readonly AccountStore _store;
+    private readonly AutoFarmPlanStore _planStore;
     private readonly DispatcherTimer _memoryTimer = new();
     private readonly DispatcherTimer _logFlushTimer = new();
     private readonly Process _selfProcess = Process.GetCurrentProcess();
 
     private BackendBridge? _bridge;
     private TransportWindow? _transportWindow;
+    private AutoFarmWindow? _autoFarmWindow;
     private bool _isPersian;
     private bool _bulkConnectRunning;
     private bool _guildActionRunning;
     private bool _disconnectAllRunning;
     private bool _customServerEnabled;
     private bool _autoBountyEnabled;
+    private string _helpMode = "human";
     private bool _consoleVisible = true;
     private string? _customServerHost;
     private DotState _dotState = (DotState)(-1);
@@ -64,6 +68,7 @@ public partial class MainWindow : Window
     internal MainWindow(string registryPath, bool persian = false)
     {
         _store = new AccountStore(registryPath);
+        _planStore = new AutoFarmPlanStore(AutoFarmPlanStore.PathFor(registryPath));
         // The remembered level has to be known before the first line is logged.
         AppLog.Load(registryPath);
         _isPersian = persian;
@@ -270,6 +275,218 @@ public partial class MainWindow : Window
             window.ApplySnapshotMissing();
 
         window.Show(this);
+    }
+
+    /// <summary>
+    /// Opens the Auto Farm form of one account: the plan of the receiver, the
+    /// resources and the rhythm. Each account keeps its own plan, so the form
+    /// always opens on what that account saved last.
+    /// </summary>
+    private void AutoFarm_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account })
+            return;
+
+        if (_autoFarmWindow is { } open)
+        {
+            if (ReferenceEquals(open.Account, account))
+            {
+                open.Activate();
+                return;
+            }
+
+            open.Close();
+        }
+
+        var window = new AutoFarmWindow(account)
+        {
+            Title = Localizer.Instance.Format("AutoFarmSubtitle", account.PlayerNameText)
+        };
+        window.PlanSaved += (_, args) => HandleAutoFarmPlanSaved(account, args);
+        window.FarmStateRequested += () => TrySendToBackend(account, new
+        {
+            action = "farm_state",
+            account = account.CapturePath
+        });
+        window.FarmRecallRequested += slotIndex => TrySendToBackend(account, new
+        {
+            action = "farm_recall",
+            account = account.CapturePath,
+            sub_type = slotIndex
+        });
+        window.FarmResumeRequested += slotIndex => TrySendToBackend(account, new
+        {
+            action = "farm_resume",
+            account = account.CapturePath,
+            sub_type = slotIndex
+        });
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_autoFarmWindow, window))
+                _autoFarmWindow = null;
+        };
+        _autoFarmWindow = window;
+        window.Show(this);
+    }
+
+    /// <summary>
+    /// Sends the account's saved Auto Farm plan to the backend. Used by the Save
+    /// button and by the connection event. When the session cannot run the farm
+    /// (Alliance-only / world unavailable) the plan is not sent and the caller is
+    /// told why; when the account is offline the caller keeps the saved plan and
+    /// it is applied on the next connect.
+    /// </summary>
+    /// <summary>
+    /// Persist the plan next to the account registry, then apply it to the
+    /// backend (or say honestly why it was not applied). The Save button's
+    /// message is written from the storage outcome, never from hope.
+    /// </summary>
+    private void HandleAutoFarmPlanSaved(AccountSession account, AutoFarmPlanSavedEventArgs args)
+    {
+        try
+        {
+            _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
+        }
+        catch (Exception exception)
+        {
+            var prefix = $"{account.Name}: ";
+            AddLog(prefix + $"Could not save the Auto Farm plan: {exception.Message}", "error");
+            args.ResultLevel = "error";
+            args.ResultMessage = Localizer.Instance.Format("AutoFarmSaveFailed", exception.Message);
+            return;
+        }
+
+        AddLog(Localize(
+                $"Saved the Auto Farm plan for {account.DisplayName} (Auto Farm {(account.AutoFarm.Enabled ? "ON" : "OFF")}).",
+                $"برنامهٔ فارم خودکار برای {account.DisplayName} ذخیره شد (فارم خودکار {(account.AutoFarm.Enabled ? "روشن" : "خاموش")})."),
+            "info");
+
+        if (!account.AutoFarm.Enabled)
+            account.ClearFarmSlotStatuses();
+
+        switch (FarmPlanSendPolicy.Decide(account.IsConnected, account.WorldAvailable, account.AutoFarm.Enabled))
+        {
+            case FarmPlanSend.Stopped:
+                // A disabled plan must still reach the backend while the session
+                // is connected: Enabled=false is what turns the farm worker off.
+                // Saving alone would leave the worker marching with the last
+                // enabled plan. Offline the worker is already stopped by the
+                // disconnect, and the plan applies on the next connect.
+                if (account.IsConnected)
+                    SendAutoFarmPlan(account);
+                args.ResultLevel = "success";
+                args.ResultMessage = Localizer.Instance["AutoFarmSavedOff"];
+                break;
+            case FarmPlanSend.OfflineWillStart:
+                args.ResultLevel = "success";
+                args.ResultMessage = Localizer.Instance["AutoFarmSavedOffline"];
+                break;
+            case FarmPlanSend.AllianceOnly:
+                args.ResultLevel = "warn";
+                args.ResultMessage = Localizer.Instance["AutoFarmAllianceOnly"];
+                break;
+            default:
+                SendAutoFarmPlan(account);
+                args.ResultLevel = "success";
+                args.ResultMessage =
+                    Localizer.Instance[account.AutoFarm.Enabled ? "AutoFarmSaved" : "AutoFarmSavedOff"];
+                break;
+        }
+    }
+
+    private void SendAutoFarmPlan(AccountSession account)
+    {
+        var decision = FarmPlanSendPolicy.Decide(
+            account.IsConnected, account.WorldAvailable, account.AutoFarm.Enabled);
+        if (decision is FarmPlanSend.OfflineWillStart)
+            return;
+        // A STOPPED plan must still reach the backend: the disabled plan is
+        // what turns the farm worker off. Skipping the send here would leave
+        // the worker marching with the last enabled plan.
+
+        if (decision == FarmPlanSend.AllianceOnly)
+        {
+            if (account.AutoFarm.Enabled)
+            {
+                var prefix = $"{account.Name}: ";
+                AddLog(prefix + Localize(
+                        "This session is Alliance-only; the world is unavailable, so Auto Farm cannot run. Reconnect to the full world to use it.",
+                        "این نشست فقط Alliance است؛ جهان در دسترس نیست و فارم خودکار اجرا نمی‌شود. برای استفاده، دوباره به جهان وصل شو."),
+                    "warn");
+            }
+
+            return;
+        }
+
+        var settings = account.AutoFarm;
+        // The castle level the SESSION reported decides the march count — the
+        // panel shows the same number, so the sent slots match what is visible.
+        var castleLevel = account.CastleLevel is > 0 and <= 40 ? (uint)account.CastleLevel : 1u;
+        var slotLimit = FarmCatalog.MarchSlots(castleLevel, settings.VipBonus);
+        var plan = new AutoFarmPlanPayload
+        {
+            Enabled = settings.Enabled,
+            SlotLimit = slotLimit,
+            CastleLevel = castleLevel,
+            // The corner switches must ride along: without them the backend
+            // paces nothing (the human simulator never arms) and the panel
+            // calm mode disagrees with what the user ticked.
+            HumanSimulate = settings.HumanSimulate,
+            DeveloperMode = settings.DeveloperMode,
+            Slots = settings.Slots.Take((int)slotLimit).Select((slot, index) =>
+            {
+                var requestedLevel = slot.NodeLevel > 0 ? slot.NodeLevel : castleLevel;
+                var maximumLevel = FarmCatalog.MaxNodeLevel(slot.Resource);
+                var nodeLevel = maximumLevel > 0
+                    ? Math.Clamp(requestedLevel, 1, maximumLevel)
+                    : requestedLevel;
+                return new AutoFarmSlotPayload
+                {
+                    Index = index,
+                    // A slot marches only when its switch is on and its
+                    // composition is complete: untouched slots stay empty and
+                    // the farm ignores them, and a toggled-off slot is walked
+                    // past (the flag defaults to true, so no stale false can
+                    // hide a filled slot).
+                    Enabled = slot.Enabled && slot.TroopId != 0 && slot.TroopCount > 0 && slot.Hero1 != 0,
+                    Resource = slot.Resource,
+                    NodeLevel = nodeLevel,
+                    Hero1 = slot.Hero1,
+                    Hero2 = slot.Hero2,
+                    VehicleId = slot.VehicleId,
+                    TroopId = slot.TroopId,
+                    TroopCount = slot.TroopCount,
+                    // The card's slider already carries the real amount; the
+                    // march always leaves with what the user picked.
+                    TargetPercent = 100
+                };
+            }).ToList()
+        };
+
+        TrySendToBackend(account, new
+        {
+            action = "farm_plan",
+            account = account.CapturePath,
+            plan
+        });
+        if (settings.Enabled)
+            AddLog($"{account.Name}: the saved Auto Farm plan was sent to the backend.", "info");
+    }
+
+    /// <summary>
+    /// The calm panel: with the farm running and Developer Mode off, every
+    /// participating slot just says "Gathering" and nothing else is written.
+    /// </summary>
+    private void MarkSlotsGathering(AccountSession account)
+    {
+        var gathering = Localizer.Instance["AutoFarmStateGathering"];
+        var slots = account.AutoFarm.Slots;
+        for (var index = 0; index < slots.Count && index < AutoFarmSettings.MaxSlots; index++)
+        {
+            var slot = slots[index];
+            if (slot.Enabled && slot.TroopId != 0 && slot.TroopCount > 0 && slot.Hero1 != 0)
+                account.SetFarmSlotStatus(index, gathering, "success");
+        }
     }
 
     /// <summary>The form asks for the limits of the receiver it shows.</summary>
@@ -624,6 +841,14 @@ public partial class MainWindow : Window
         }
 
         var account = new AccountSession(path);
+        if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
+        {
+            AddLog(Localize(
+                    $"Restored the saved Auto Farm plan for {account.DisplayName} (Auto Farm {(account.AutoFarm.Enabled ? "ON" : "OFF")}).",
+                    $"برنامهٔ ذخیرهٔ فارم خودکار برای {account.DisplayName} بازیابی شد (فارم خودکار {(account.AutoFarm.Enabled ? "روشن" : "خاموش")})."),
+                "info");
+        }
+
         _accounts.Add(account);
         if (persist)
             PersistAccounts();
@@ -1054,7 +1279,15 @@ public partial class MainWindow : Window
         var failed = 0;
         foreach (var account in toEnable)
         {
-            if (TrySendToBackend(account, new
+            // A freshly connected account has to inherit the speed picker
+            // choice too, so every enable also re-states the current mode.
+            var modeSent = TrySendToBackend(account, new
+            {
+                action = "alliance_help_mode",
+                account = account.CapturePath,
+                mode = _helpMode
+            });
+            if (modeSent && TrySendToBackend(account, new
                 {
                     action = "alliance_auto_help",
                     account = account.CapturePath,
@@ -1077,6 +1310,45 @@ public partial class MainWindow : Window
         SetStatus(summary, failed == 0 ? "success" : "warn");
         AddLog(summary, failed == 0 ? "success" : "warn");
     }
+
+    private void HelpMode_Checked(object? sender, RoutedEventArgs e)
+    {
+        // The initial IsChecked=True of the human button also fires this on
+        // window start; the guard keeps that from talking to the backend.
+        if (sender is not RadioButton { Tag: string mode } || mode == _helpMode)
+            return;
+        _helpMode = mode;
+
+        var (english, persian) = HelpModeLabel(mode);
+        AddLog(Localize(
+            $"Alliance help speed set to {english} for connected accounts.",
+            $"سرعت کمک اتحاد برای اکانت‌های متصل روی {persian} تنظیم شد."));
+
+        var failed = 0;
+        foreach (var account in _accounts.Where(a => a.IsConnected))
+        {
+            if (!TrySendToBackend(account, new
+                {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode
+                }))
+            {
+                failed++;
+            }
+        }
+
+        if (failed > 0)
+            AddLog(Localize($" {failed} account(s) failed to switch.",
+                $" تغییر حالت برای {failed} اکانت ناموفق بود."), "warn");
+    }
+
+    private static (string English, string Persian) HelpModeLabel(string mode) => mode switch
+    {
+        "fast" => ("fast (random 100–500 ms delay)", "سریع (تاخیر تصادفی ۱۰۰ تا ۵۰۰ میلی‌ثانیه)"),
+        "instant" => ("instant (no delay)", "بدون تاخیر (در لحظه)"),
+        _ => ("human-like", "شبیه‌ساز انسانی")
+    };
 
     private void AllianceName_TextChanged(object? sender, TextChangedEventArgs e)
     {
@@ -1318,10 +1590,27 @@ public partial class MainWindow : Window
                         account.ResetPlayerBase();
                         account.ResetBag();
                         account.ResetTradingPost();
+                        account.ResetFarmRoster();
+                        account.WorldAvailable = null;
+                        account.ClearFarmSlotStatuses();
                         if (IsTransportWindowOf(account))
                             _transportWindow!.ApplySnapshotMissing();
                         account.BountyMode = "off";
                         account.SetAutoSpin(false, "off");
+                    }
+                    else if (message.TryGetProperty("world_available", out var worldAvailable))
+                    {
+                        account.WorldAvailable =
+                            worldAvailable.ValueKind == JsonValueKind.True;
+                        if (account.WorldAvailable == false && account.AutoFarm.Enabled)
+                        {
+                            for (var index = 0; index < AutoFarmSettings.MaxSlots; index++)
+                                if (account.AutoFarm.Slots[index].Enabled)
+                                    account.SetFarmSlotStatus(index,
+                                        Localize("Alliance-only session: the farm cannot run.",
+                                            "نشست فقط Alliance است؛ فارم اجرا نمی‌شود."),
+                                        "warn");
+                        }
                     }
                     else if (message.TryGetProperty("guild_known", out var guildKnown) &&
                              guildKnown.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -1341,7 +1630,153 @@ public partial class MainWindow : Window
 
                     if (GetString(message, "message") is { Length: > 0 } statusMessage)
                         AddLog(prefix + statusMessage, account.IsConnected ? "info" : "warn");
+                    if (account.IsConnected)
+                        SendAutoFarmPlan(account);
                     break;
+                case "farm_status":
+                    var farmStatus = GetString(message, "status") ?? string.Empty;
+                    var slotNumber = message.TryGetProperty("slot_index", out var farmSlot) &&
+                                     farmSlot.ValueKind == JsonValueKind.Number &&
+                                     farmSlot.TryGetInt32(out var farmSlotIndex)
+                        ? farmSlotIndex + 1
+                        : 0;
+                    var resourceName = message.TryGetProperty("resource", out var farmResource) &&
+                                       farmResource.ValueKind == JsonValueKind.Number &&
+                                       farmResource.TryGetUInt32(out var resourceType)
+                        ? resourceType switch
+                        {
+                            FarmCatalog.FoodType => Localizer.Instance["FoodLabel"],
+                            FarmCatalog.WoodType => Localizer.Instance["WoodLabel"],
+                            FarmCatalog.SteelType => Localizer.Instance["SteelLabel"],
+                            FarmCatalog.OilType => Localizer.Instance["OilLabel"],
+                            _ => string.Empty
+                        }
+                        : string.Empty;
+                    var level = message.TryGetProperty("level", out var farmLevel) &&
+                                farmLevel.ValueKind == JsonValueKind.Number &&
+                                farmLevel.TryGetUInt32(out var nodeLevel)
+                        ? nodeLevel
+                        : 0;
+                    var statusDetail = GetString(message, "detail") ?? string.Empty;
+                    var errorKind = GetString(message, "error_kind");
+                    var farmMessage = farmStatus switch
+                    {
+                        "started" => Localizer.Instance["AutoFarmRunning"],
+                        "waiting_map" => Localizer.Instance["AutoFarmWaitingMap"],
+                        "stopped" => Localizer.Instance["AutoFarmStopped"],
+                        "active" => Localizer.Instance.Format("AutoFarmAlreadyActive", slotNumber),
+                        "sent" when message.TryGetProperty("x", out var farmX) &&
+                                    farmX.TryGetInt64(out var serverX) &&
+                                    message.TryGetProperty("y", out var farmY) &&
+                                    farmY.TryGetInt64(out var serverY) =>
+                            Localizer.Instance.Format("AutoFarmDispatchSent", slotNumber, resourceName, level,
+                                ((double)serverX / 6000).ToString("0.##", CultureInfo.InvariantCulture),
+                                ((double)serverY / 6000).ToString("0.##", CultureInfo.InvariantCulture),
+                                FarmFormation(message)),
+                        "no_free_node" => Localizer.Instance.Format("AutoFarmNoNode", slotNumber, resourceName),
+                        "waiting_formation" => Localizer.Instance.Format("AutoFarmWaitingFormation", slotNumber),
+                        "returned" => Localizer.Instance.Format("AutoFarmReturned", slotNumber),
+                        "pending_confirm" => Localizer.Instance.Format("AutoFarmDispatchPending", slotNumber),
+                        "returning" => Localizer.Instance.Format("AutoFarmSlotReturning", slotNumber),
+                        "home" when slotNumber > 0 => Localizer.Instance.Format("AutoFarmMarchHome", slotNumber),
+                        "human_wait" when slotNumber > 0 =>
+                            Localizer.Instance.Format("AutoFarmHumanWait", slotNumber, statusDetail),
+                        "lost" => Localizer.Instance.Format("AutoFarmDispatchError", slotNumber, statusDetail),
+                        "blocked" when errorKind == "hero_busy" && slotNumber > 0 =>
+                            Localizer.Instance.Format("AutoFarmHeroBusy", slotNumber),
+                        "blocked" => slotNumber > 0
+                            ? Localizer.Instance.Format("AutoFarmDispatchError", slotNumber, statusDetail)
+                            : statusDetail,
+                        "error" => slotNumber > 0
+                            ? Localizer.Instance.Format("AutoFarmDispatchError", slotNumber, statusDetail)
+                            : statusDetail,
+                        _ => string.Empty
+                    };
+                    // The calm panel: with the farm running and Developer Mode
+                    // off, the slot lines freeze at "Gathering" — the machinery
+                    // stays out of sight. The console log carries everything.
+                    var calmMode = account.AutoFarm.Enabled && !account.AutoFarm.DeveloperMode;
+                    if (farmStatus == "started")
+                        account.FarmRunning = true;
+                    if (farmStatus == "stopped")
+                        account.FarmRunning = false;
+                    // "started" is a fresh worker run; drop any stale per-slot lines from a previous session.
+                    if (farmStatus is "stopped" or "started")
+                        account.ClearFarmSlotStatuses();
+                    if (farmStatus is "started" && calmMode)
+                        MarkSlotsGathering(account);
+                    else if (!calmMode && slotNumber > 0 && farmMessage.Length > 0)
+                        account.SetFarmSlotStatus(slotNumber - 1, farmMessage,
+                            farmStatus switch
+                            {
+                                "sent" or "active" or "home" => "success",
+                                "error" or "blocked" or "lost" => "warn",
+                                _ => "info"
+                            });
+                    if (farmMessage.Length > 0)
+                    {
+                        var statusLevel = farmStatus switch
+                        {
+                            "sent" => "success",
+                            "active" => "success",
+                            "home" => "success",
+                            "error" => "warn",
+                            "blocked" => "warn",
+                            "lost" => "warn",
+                            _ => "info"
+                        };
+                        AddLog(prefix + farmMessage, statusLevel);
+                        if ((!calmMode || farmStatus is "started" or "stopped") &&
+                            _autoFarmWindow is { } farmWindow &&
+                            ReferenceEquals(farmWindow.Account, account))
+                            farmWindow.ShowFarmStatus(farmMessage, statusLevel);
+                    }
+                    break;
+                case "farm_state":
+                {
+                    var states = new List<FarmSlotState>();
+                    if (message.TryGetProperty("slots", out var farmStateSlots) &&
+                        farmStateSlots.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var slot in farmStateSlots.EnumerateArray())
+                        {
+                            DateTimeOffset? since = GetString(slot, "since") is { Length: > 0 } parsed &&
+                                                    DateTimeOffset.TryParse(parsed, CultureInfo.InvariantCulture,
+                                                        DateTimeStyles.RoundtripKind, out var moment)
+                                ? moment
+                                : null;
+                            states.Add(new FarmSlotState
+                            {
+                                State = GetString(slot, "state") ?? "off",
+                                Resource = (uint)GetNumber(slot, "resource"),
+                                Level = (uint)GetNumber(slot, "level"),
+                                Hero1 = GetNumber(slot, "hero1"),
+                                Hero2 = GetNumber(slot, "hero2"),
+                                VehicleId = (uint)GetNumber(slot, "vehicle_id"),
+                                TroopId = (uint)GetNumber(slot, "troop_id"),
+                                TroopCount = GetNumber(slot, "troop_count"),
+                                TargetPercent = (int)GetNumber(slot, "target_percent"),
+                                X = slot.TryGetProperty("x", out var stateX) && stateX.ValueKind == JsonValueKind.Number
+                                    ? stateX.GetInt64()
+                                    : null,
+                                Y = slot.TryGetProperty("y", out var stateY) && stateY.ValueKind == JsonValueKind.Number
+                                    ? stateY.GetInt64()
+                                    : null,
+                                Since = since,
+                                Detail = GetString(slot, "detail")
+                            });
+                        }
+                    }
+
+                    var farmEnabled = message.TryGetProperty("enabled", out var farmStateEnabled) &&
+                                      farmStateEnabled.ValueKind == JsonValueKind.True;
+                    account.ApplyFarmState(farmEnabled, states);
+                    account.FarmRunning = farmEnabled;
+                    if (_autoFarmWindow is { } stateWindow &&
+                        ReferenceEquals(stateWindow.Account, account))
+                        stateWindow.RefreshSlotStates();
+                    break;
+                }
                 case "alliance_help_state":
                     account.AllianceHelpEnabled = message.TryGetProperty("enabled", out var helpEnabled) &&
                                                   helpEnabled.GetBoolean();
@@ -1576,6 +2011,45 @@ public partial class MainWindow : Window
 
                     return;
                 }
+                case "heroes":
+                {
+                    // The hero roster the Auto Farm panel picks its marches from.
+                    var roster = new List<(ulong Id, ulong Level, bool Awakened)>();
+                    if (message.TryGetProperty("heroes", out var heroList) &&
+                        heroList.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var entry in heroList.EnumerateArray())
+                        {
+                            var heroId = GetNumber(entry, "id");
+                            if (heroId == 0)
+                                continue;
+                            roster.Add((heroId, GetNumber(entry, "level"),
+                                entry.TryGetProperty("awakened", out var awakened) &&
+                                awakened.ValueKind == JsonValueKind.True));
+                        }
+                    }
+
+                    account.SetFarmHeroes(roster);
+                    return;
+                }
+                case "army":
+                {
+                    // The troop stacks (vehicles included) the panel can send.
+                    var roster = new List<(uint Id, ulong Count)>();
+                    if (message.TryGetProperty("troops", out var troopList) &&
+                        troopList.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var entry in troopList.EnumerateArray())
+                        {
+                            var troopId = GetNumber(entry, "id");
+                            if (troopId is > 0 and <= uint.MaxValue)
+                                roster.Add(((uint)troopId, GetNumber(entry, "count")));
+                        }
+                    }
+
+                    account.SetFarmArmy(roster);
+                    return;
+                }
                 case "log":
                     AddLog(prefix + (GetString(message, "message") ?? ""), GetString(message, "level") ?? "info");
                     // A log line changes nothing on the cards, so skip RefreshUi.
@@ -1739,6 +2213,39 @@ public partial class MainWindow : Window
             JsonValueKind.String when ulong.TryParse(value.GetString(), out var number) => number,
             _ => 0
         };
+    }
+
+    private static string FarmFormation(JsonElement message)
+    {
+        var parts = new List<string>();
+        var hero1 = GetNumber(message, "hero1_id");
+        var hero2 = GetNumber(message, "hero2_id");
+        var vehicleId = GetNumber(message, "vehicle_id");
+        var troopId = GetNumber(message, "troop_id");
+        var troopCount = GetNumber(message, "troop_count");
+
+        if (hero1 != 0)
+            parts.Add(FarmNameBook.Hero(hero1) ?? $"Hero {hero1}");
+        if (hero2 != 0)
+            parts.Add(FarmNameBook.Hero(hero2) ?? $"Hero {hero2}");
+        if (vehicleId != 0 && vehicleId != troopId)
+        {
+            var vehicleName = vehicleId <= uint.MaxValue
+                ? FarmNameBook.Troop((uint)vehicleId)
+                : null;
+            var vehicleLabel = vehicleName ?? "Unit " + vehicleId;
+            parts.Add($"{vehicleLabel} x 1");
+        }
+        if (troopId != 0)
+        {
+            var troopName = troopId <= uint.MaxValue
+                ? FarmNameBook.Troop((uint)troopId)
+                : null;
+            var troopLabel = troopName ?? "Unit " + troopId;
+            parts.Add($"{troopLabel} x {troopCount.ToString("N0", CultureInfo.InvariantCulture)}");
+        }
+
+        return parts.Count == 0 ? "—" : string.Join(" + ", parts);
     }
 
     private static string? GetString(JsonElement message, string property)

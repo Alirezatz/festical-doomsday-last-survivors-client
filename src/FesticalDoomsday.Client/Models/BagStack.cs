@@ -1,9 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 using FesticalDoomsday.Client.Services;
 
 namespace FesticalDoomsday.Client.Models;
@@ -47,8 +44,6 @@ public sealed class BagStack : INotifyPropertyChanged
         _ => "BagOtherGroup"
     }];
 
-    public IImage? Icon => BagResourceIcons.For(ResourceKey);
-
     public ulong Count
     {
         get => _count;
@@ -77,45 +72,4 @@ public sealed class BagStack : INotifyPropertyChanged
 
     private void Raise([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
-}
-
-/// <summary>
-/// The four bag resource icons, loaded once and shared by every tile of the
-/// bag form. They are the same assets the account card uses, only larger.
-/// </summary>
-internal static class BagResourceIcons
-{
-    private static readonly Dictionary<string, IImage?> Cache = new();
-
-    internal static IImage? For(string resource)
-    {
-        if (Cache.TryGetValue(resource, out var cached))
-            return cached;
-
-        IImage? image = null;
-        var file = resource switch
-        {
-            "food" => "Food.png",
-            "wood" => "Wood.png",
-            "steel" => "Steel.png",
-            "oil" => "Oil.png",
-            _ => null
-        };
-        if (file is not null)
-        {
-            try
-            {
-                using var stream = AssetLoader.Open(
-                    new Uri($"avares://FesticalDoomsdayClient/Assets/{file}"));
-                image = new Bitmap(stream);
-            }
-            catch (Exception)
-            {
-                image = null;
-            }
-        }
-
-        Cache[resource] = image;
-        return image;
-    }
 }

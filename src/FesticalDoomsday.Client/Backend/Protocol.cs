@@ -259,6 +259,157 @@ public sealed class WorldCastle
     public string GuildShortName { get; init; } = string.Empty;
 }
 
+/// <summary>
+/// One entity of the map view (<c>MsgGS2CLSyncEntitiesDataNotice</c>, 0x298D).
+/// The game announces every kind of map object through this one message, a
+/// castle, a resource node or a guild object, and every one of them carries its
+/// world position in component kind 1.
+/// </summary>
+public sealed class WorldEntity
+{
+    /// <summary>The game's entity kind; 101 is a castle and 103 is a collect node.</summary>
+    public uint Kind { get; init; }
+
+    public ulong EntityId { get; init; }
+
+    /// <summary>Player that owns a castle, from its profile component.</summary>
+    public ulong PlayerId { get; init; }
+
+    /// <summary>World X, from component 1: <c>{ 2: { 1: X, 2: Y } }</c>.</summary>
+    public long X { get; init; }
+
+    /// <summary>World Y, from component 1.</summary>
+    public long Y { get; init; }
+
+    public bool HasPosition { get; init; }
+
+    /// <summary>Remaining stock from collect-info component 9, when the sync includes it.</summary>
+    public ulong? RemainingResource { get; init; }
+
+    /// <summary>
+    /// When the cache layer last saw this entity in a sync. The parser leaves it
+    /// at <see cref="DateTime.MinValue"/>; the farm cache sets it on insert/merge
+    /// and evicts anything not refreshed for its TTL.
+    /// </summary>
+    public DateTime LastSeenUtc { get; set; }
+
+    /// <summary>world_resource config id from resource-node component 15.</summary>
+    public uint? ResourceConfigId { get; init; }
+
+    /// <summary>Resource-node level from component 15.</summary>
+    public uint? ResourceLevel { get; init; }
+
+    /// <summary>True when the sync includes an active gathering assignment.</summary>
+    public bool IsOccupied { get; init; }
+
+    /// <summary>Whether this sync explicitly reports the node's occupancy state.</summary>
+    public bool HasOccupancyState { get; init; }
+
+    /// <summary>Straight-line distance to a point, in the map's own units.</summary>
+    public double DistanceTo(long x, long y)
+    {
+        if (!HasPosition)
+            return double.MaxValue;
+        var dx = (double)(X - x);
+        var dy = (double)(Y - y);
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    /// <summary>
+    /// Merge one 0x298D delta into the cached snapshot of the same node.
+    ///
+    /// Single merge rule (keep this in sync with docs/auto-farm-lifecycle.md):
+    /// <list type="number">
+    /// <item>position / config id / level / remaining: an explicit value in the delta
+    /// wins; an absent value never erases a known one;</item>
+    /// <item>occupancy: an explicit occupancy signal (component 2 profile, or
+    /// component 9 field 5) always wins, in either direction;</item>
+    /// <item>when the delta carries no occupancy signal but reports remaining == 0,
+    /// the node is treated as free: component 9 field 4 draining to zero is conclusive
+    /// proof the node was depleted, and a depleted node is not occupied;</item>
+    /// <item>otherwise the previous occupancy state is kept — a silent delta never
+    /// flips occupancy. The refresh loop evicts nodes not seen for the cache TTL, so
+    /// an occupied node that finished gathering becomes selectable again once it is
+    /// evicted and re-discovered.</item>
+    /// </list>
+    /// </summary>
+    public static WorldEntity MergeNodeUpdate(WorldEntity current, WorldEntity update)
+    {
+        if (current.Kind != 103 || update.Kind != 103 || current.EntityId != update.EntityId)
+            throw new ArgumentException("Only updates for the same resource node can be merged.", nameof(update));
+
+        bool isOccupied;
+        if (update.HasOccupancyState)
+            isOccupied = update.IsOccupied;
+        else if (update.RemainingResource == 0)
+            isOccupied = false;
+        else
+            isOccupied = current.IsOccupied;
+
+        return new WorldEntity
+        {
+            Kind = update.Kind,
+            EntityId = update.EntityId,
+            PlayerId = update.PlayerId != 0 ? update.PlayerId : current.PlayerId,
+            X = update.HasPosition ? update.X : current.X,
+            Y = update.HasPosition ? update.Y : current.Y,
+            HasPosition = update.HasPosition || current.HasPosition,
+            RemainingResource = update.RemainingResource ?? current.RemainingResource,
+            ResourceConfigId = update.ResourceConfigId ?? current.ResourceConfigId,
+            ResourceLevel = update.ResourceLevel ?? current.ResourceLevel,
+            IsOccupied = isOccupied,
+            HasOccupancyState = update.HasOccupancyState || current.HasOccupancyState,
+            LastSeenUtc = update.LastSeenUtc > current.LastSeenUtc ? update.LastSeenUtc : current.LastSeenUtc
+        };
+    }
+}
+
+public static class WorldNodeSelector
+{
+    // Preference order (keep in sync with docs/auto-farm-lifecycle.md):
+    //   1. matching, free, known remaining > 0, nearest distance
+    //   2. matching, free, unknown remaining (null), nearest distance
+    //   3. known remaining == 0 is never eligible
+    // An unknown-remaining candidate is only used when no known-positive candidate exists.
+    public static WorldEntity? NearestFreeNode(IEnumerable<WorldEntity> entities, long x, long y,
+        Func<WorldEntity, bool> matches, IReadOnlySet<ulong>? excludedEntityIds = null)
+    {
+        WorldEntity? bestKnown = null;
+        WorldEntity? bestUnknown = null;
+        var bestKnownDistance = double.MaxValue;
+        var bestUnknownDistance = double.MaxValue;
+        foreach (var entity in entities)
+        {
+            if (entity.Kind != 103 ||
+                !entity.HasPosition ||
+                entity.IsOccupied ||
+                entity.RemainingResource == 0 ||
+                (excludedEntityIds is not null && excludedEntityIds.Contains(entity.EntityId)) ||
+                !matches(entity))
+            {
+                continue;
+            }
+
+            var distance = entity.DistanceTo(x, y);
+            if (entity.RemainingResource is > 0)
+            {
+                if (distance < bestKnownDistance)
+                {
+                    bestKnownDistance = distance;
+                    bestKnown = entity;
+                }
+            }
+            else if (entity.RemainingResource is null && distance < bestUnknownDistance)
+            {
+                bestUnknownDistance = distance;
+                bestUnknown = entity;
+            }
+        }
+
+        return bestKnown ?? bestUnknown;
+    }
+}
+
 /// <summary>Decoded <c>MsgGS2CLCreateCarriageReply</c> (0x2A6D).</summary>
 public sealed class CarriageCreateResult
 {
@@ -271,6 +422,41 @@ public sealed class CarriageCreateResult
 
     /// <summary>The resource amount the server accepted for the carriage.</summary>
     public ulong Value { get; init; }
+
+    public bool Success => ErrorCode == 0;
+}
+
+/// <summary>Decoded <c>MsgGS2CLCreateMarchReply</c> (0x278F).</summary>
+public sealed class CreateMarchResult
+{
+    public int ErrorCode { get; init; }
+
+    /// <summary>
+    /// The march slot the server assigned to this march (the reply's march-info
+    /// field 1). The recall command addresses a march by this index; verified
+    /// live: a reply with MarchIndex 5 answers the MoveBack sweep on index 5.
+    /// </summary>
+    public ulong MarchIndex { get; init; }
+
+    /// <summary>
+    /// The entity id of the marching army (the reply's march-info field 3).
+    /// Its stop-move notices tell exactly when the march reaches the node and
+    /// when it is back home. Verified live: the reply's id appears in the
+    /// 0x2957 stop-move frames at the node's coordinates.
+    /// </summary>
+    public ulong MarchEntityId { get; init; }
+
+    public bool Success => ErrorCode == 0;
+}
+
+/// <summary>
+/// Decoded <c>MsgGS2CLViewMapReply</c> (0x2798). Field 99 carries the server's
+/// error code; a non-zero value means the map refresh was rejected and the
+/// client must keep the old view instead of dispatching on stale data.
+/// </summary>
+public sealed class ViewMapReply
+{
+    public int ErrorCode { get; init; }
 
     public bool Success => ErrorCode == 0;
 }
@@ -331,14 +517,17 @@ public sealed class BountyTurntableReply
 /// Ported from proto.py; a tiny protobuf encoder/decoder is included, so no
 /// third-party packages are required.
 /// </summary>
-internal static class Protocol
+public static class Protocol
 {
     public const int Header = 4;
 
     // ---- opcodes seen in the captures -------------------------------------
     public const ushort Ping = 0x2716;
     public const ushort Pong = 0x2717;
+    public const ushort CreateMarchRequest = 0x278E;
+    public const ushort CreateMarchReply = 0x278F;
     public const ushort Move = 0x2790;
+    public const ushort EntityStopMoveNotice = 0x2957;
     public const ushort MoveAck = 0x2791;
     public const ushort Login = 0x279F;
     public const ushort LoginAck = 0x27A0;
@@ -407,6 +596,27 @@ internal static class Protocol
 
     /// <summary>The castle roster of the current view, pushed on every load.</summary>
     public const ushort SyncEntitiesNotice = 0x298D;
+
+    /// <summary>The current world region sent during game-server login.</summary>
+    public const ushort IntoRegionNotice = 0x2BBB;
+
+    /// <summary>Asks the server to fill the map view around a point.</summary>
+    public const ushort ViewMap = 0x2797;
+
+    /// <summary>The server has finished processing a map-view request.</summary>
+    public const ushort ViewMapReply = 0x2798;
+
+    /// <summary>Asks how many entities sit in one map cell.</summary>
+    public const ushort ViewCellEntityCount = 0x315E;
+
+    /// <summary>Asks what sits in one cell of the map grid.</summary>
+    public const ushort GridEntityInfo = 0x3A8D;
+
+    /// <summary>Asks the server for one entity's full record (type, position, owner).</summary>
+    public const ushort GetEntityBaseData = 0x295D;
+
+    /// <summary>Asks for everything a march to an entity needs (collect data, owner).</summary>
+    public const ushort GetMarchTargetData = 0x2966;
 
     /// <summary>The account's own city, which carries its Trading Post level.</summary>
     public const ushort CityInfoRequest = 0x272B;
@@ -1742,6 +1952,79 @@ internal static class Protocol
             FMsg(2, Coord(x, y), FVarint(3, 2), FVarint(4, targetId), FVarint(5, 1)),
             FVarint(3, armyId)));
 
+    /// <summary>
+    /// <c>MarchCommandTarget.KMarchCommandTargetCollect</c>: the command that
+    /// sends a march to a resource node. The game builds it with
+    /// <c>CreateBaseCommandRequestData(type, Collect, nodeEntityId)</c>.
+    /// </summary>
+    public const ulong MarchTargetCollect = 5;
+
+    /// <summary>
+    /// Build the game's create-march request used by successful gathering
+    /// captures. Unlike <see cref="MoveToCollect"/>, it carries the selected
+    /// hero and troop formation and does not contain a march-index field.
+    /// </summary>
+    public static byte[] BuildCreateMarchRequest(long x, long y, ulong nodeId, ulong regionId,
+        ulong hero1, ulong hero1Level, bool hero1Awakened, ulong hero2, ulong hero2Level,
+        bool hero2Awakened, IReadOnlyList<(uint TroopId, ulong Count)> troops)
+    {
+        if (nodeId == 0)
+            throw new ArgumentException("Target entity id must not be zero.", nameof(nodeId));
+        if (regionId == 0)
+            throw new ArgumentException("Region id must not be zero.", nameof(regionId));
+        if (hero1 == 0)
+            throw new ArgumentException("A main hero is required.", nameof(hero1));
+        if (hero1Level == 0)
+            throw new ArgumentOutOfRangeException(nameof(hero1Level), "The main hero level must be known.");
+        if (hero2 == 0 && (hero2Level != 0 || hero2Awakened))
+            throw new ArgumentException("Second-hero data requires a second hero.", nameof(hero2));
+        if (hero2 != 0 && hero2Level == 0)
+            throw new ArgumentOutOfRangeException(nameof(hero2Level), "The second hero level must be known.");
+        if (troops is null || troops.Count == 0)
+            throw new ArgumentException("At least one troop stack is required.", nameof(troops));
+
+        var army = new List<byte>();
+        army.AddRange(FVarint(1, hero1));
+        if (hero2 != 0)
+            army.AddRange(FVarint(2, hero2));
+        if (hero1Awakened)
+            army.AddRange(FVarint(3, 1));
+        army.AddRange(FVarint(4, hero1Level));
+        if (hero2Awakened)
+            army.AddRange(FVarint(5, 1));
+        if (hero2 != 0)
+            army.AddRange(FVarint(6, hero2Level));
+
+        foreach (var (troopId, count) in troops)
+        {
+            if (troopId == 0 || count == 0 || count > uint.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(troops),
+                    "Each troop stack must have a valid id and a positive 32-bit count.");
+            army.AddRange(FMsg(8, FVarint(1, troopId), FVarint(2, count)));
+        }
+
+        var command = Concat(
+            FMsg(2, FVarint(1, (ulong)x), FVarint(2, (ulong)y)),
+            FVarint(3, MarchTargetCollect),
+            FVarint(4, nodeId),
+            FVarint(5, 1));
+        return Pack(CreateMarchRequest, Concat(
+            FMsg(1, command),
+            FMsg(2, Concat(army.ToArray())),
+            FVarint(3, regionId),
+            FVarint(6, 30000)));
+    }
+
+    /// <summary>
+    /// Send a gather march to a resource node. <paramref name="marchIndex"/> is
+    /// the saved formation slot the game numbers from 1.
+    /// </summary>
+    public static byte[] MoveToCollect(long x, long y, ulong nodeId, ulong armyId, ulong marchIndex = 4) =>
+        Pack(Move, Concat(
+            FVarint(1, marchIndex),
+            FMsg(2, Coord(x, y), FVarint(3, MarchTargetCollect), FVarint(4, nodeId), FVarint(5, 1)),
+            FVarint(3, armyId)));
+
     public static byte[] ReturnToShelter(ulong armyId, ulong marchType = 4) =>
         Pack(Move, Concat(
             FVarint(1, marchType),
@@ -1904,6 +2187,147 @@ internal static class Protocol
     }
 
     /// <summary>
+    /// The view flag captured from the game client when it streams world
+    /// entities, including resource nodes.
+    /// </summary>
+    public const ulong ViewFlagWorld = 511;
+
+    /// <summary>
+    /// Build <c>MsgCL2GSViewMapRequest</c> (0x2797) using the field numbers
+    /// observed in the game's live request:
+    /// 1 RegionId, 2 KingdomId, 4 Position, 5 ViewLod, 6 ViewFlag, 7 WeakFlag.
+    /// The position is the raw world coordinate of the entity blob, not a cell.
+    /// </summary>
+    public static byte[] BuildViewMapRequest(ulong regionId, uint kingdomId, long x, long y,
+        ulong viewLod = 1, ulong viewFlag = ViewFlagWorld, ulong weakFlag = 0) =>
+        Pack(ViewMap, Concat(
+            FVarint(1, regionId),
+            FVarint(2, kingdomId),
+            FMsg(4, FVarint(1, (ulong)x), FVarint(2, (ulong)y)),
+            FVarint(5, viewLod),
+            FVarint(6, viewFlag),
+            weakFlag == 0 ? Array.Empty<byte>() : FVarint(7, weakFlag)));
+
+    /// <summary>
+    /// Decode every entity of <c>MsgGS2CLSyncEntitiesDataNotice</c> (0x298D) with
+    /// the position it carries in component kind 1.
+    /// </summary>
+    public static IReadOnlyList<WorldEntity> ParseWorldEntities(byte[] body)
+    {
+        var fields = Parse(body);
+        if (GetBytes(fields, 2) is not { } blob)
+            return Array.Empty<WorldEntity>();
+
+        if (GetVarint(fields, 4) != 0)
+        {
+            try
+            {
+                blob = Inflate(blob);
+            }
+            catch (Exception exception) when (exception is InvalidDataException or IOException)
+            {
+                throw new ProtocolError("The entity blob could not be decompressed: " + exception.Message);
+            }
+        }
+
+        var reader = new SpanReader(blob);
+        var count = reader.UInt32();
+        if (count > 20000)
+            throw new ProtocolError($"The entity blob claims {count} entities, which is too many.");
+
+        var entities = new List<WorldEntity>((int)Math.Min(count, 4096));
+        for (var index = 0u; index < count; index++)
+        {
+            var kind = reader.UInt32();
+            var entityId = reader.UInt64();
+            reader.UInt32();   // unknown, always 1
+            var components = reader.UInt32();
+            long x = 0, y = 0;
+            ulong playerId = 0;
+            var hasPosition = false;
+            ulong? remainingResource = null;
+            uint? resourceConfigId = null;
+            uint? resourceLevel = null;
+            var isOccupied = false;
+            var hasProfileComponent = false;
+            var profileIndicatesOccupied = false;
+            bool? collectIndicatesOccupied = null;
+            for (var component = 0u; component < components; component++)
+            {
+                var componentKind = reader.UInt32();
+                var length = checked((int)reader.UInt32());
+                var data = reader.Bytes(length);
+                try
+                {
+                    if (componentKind == 1 && !hasPosition &&
+                        GetBytes(Parse(data), 2) is { } position)
+                    {
+                        var coordinates = Parse(position);
+                        x = (long)GetVarint(coordinates, 1);
+                        y = (long)GetVarint(coordinates, 2);
+                        hasPosition = true;
+                    }
+                    else if (componentKind == 2)
+                    {
+                        var profile = Parse(data);
+                        if (playerId == 0)
+                            playerId = GetVarint(profile, 1);
+                        if (kind == 103)
+                        {
+                            hasProfileComponent = true;
+                            profileIndicatesOccupied = data.Length > 0;
+                        }
+                    }
+                    else if (componentKind == 9)
+                    {
+                        var collectFields = Parse(data);
+                        if (Get(collectFields, 4) is { IsVarint: true } remaining)
+                            remainingResource = remaining.Varint;
+                        if (kind == 103 && Get(collectFields, 5) is { IsVarint: true } occupied)
+                            collectIndicatesOccupied = occupied.Varint != 0;
+                    }
+                    else if (componentKind == 15 && kind == 103)
+                    {
+                        var resource = Parse(data);
+                        var configId = GetVarint(resource, 1);
+                        var level = GetVarint(resource, 2);
+                        if (configId is > 0 and <= uint.MaxValue)
+                            resourceConfigId = (uint)configId;
+                        if (level is > 0 and <= uint.MaxValue)
+                            resourceLevel = (uint)level;
+                    }
+                }
+                catch (ProtocolError)
+                {
+                    // A component this build cannot read leaves its extra data unknown.
+                }
+            }
+
+            var hasOccupancyState = kind == 103 &&
+                                    (hasProfileComponent || collectIndicatesOccupied.HasValue);
+            if (hasOccupancyState)
+                isOccupied = profileIndicatesOccupied || collectIndicatesOccupied == true;
+
+            entities.Add(new WorldEntity
+            {
+                Kind = kind,
+                EntityId = entityId,
+                PlayerId = playerId,
+                X = x,
+                Y = y,
+                HasPosition = hasPosition,
+                RemainingResource = remainingResource,
+                ResourceConfigId = resourceConfigId,
+                ResourceLevel = resourceLevel,
+                IsOccupied = isOccupied,
+                HasOccupancyState = hasOccupancyState
+            });
+        }
+
+        return entities;
+    }
+
+    /// <summary>
     /// The level of the account's own Trading Post as <c>MsgGS2CLCityInfoReply</c>
     /// (0x272C) reports it: CityInfo(1) → BuildingInfo(1) → Type(2) 1031 → Level(3).
     /// Returns null when the city has no Trading Post yet.
@@ -1967,6 +2391,7 @@ internal static class Protocol
                     {
                     }
                 }
+
             }
 
             return new CarriageCreateResult
@@ -1982,6 +2407,72 @@ internal static class Protocol
         {
             return result;
         }
+    }
+
+    /// <summary>
+    /// Decode <c>MsgGS2CLViewMapReply</c> (0x2798). Field 99 is the server's error
+    /// code; absent means 0 (success). Anything non-zero must be treated as a
+    /// failed refresh.
+    /// </summary>
+    public static ViewMapReply ParseViewMapReply(byte[] body)
+    {
+        var errorCode = GetVarint(Parse(body), 99);
+        if (errorCode > int.MaxValue)
+            throw new ProtocolError($"View-map reply error code {errorCode} is out of range.");
+
+        return new ViewMapReply { ErrorCode = (int)errorCode };
+    }
+
+    public static CreateMarchResult ParseCreateMarchReply(byte[] body)
+    {
+        var fields = Parse(body);
+        var errorCode = GetVarint(fields, 99);
+        if (errorCode > int.MaxValue)
+            throw new ProtocolError($"Create-march reply error code {errorCode} is out of range.");
+
+        ulong marchIndex = 0;
+        ulong marchEntityId = 0;
+        if (GetBytes(fields, 1) is { } marchInfo)
+        {
+            var marchFields = Parse(marchInfo);
+            marchIndex = GetVarint(marchFields, 1);
+            marchEntityId = GetVarint(marchFields, 3);
+        }
+
+        return new CreateMarchResult
+        {
+            ErrorCode = (int)errorCode,
+            MarchIndex = marchIndex,
+            MarchEntityId = marchEntityId
+        };
+    }
+
+    /// <summary>
+    /// Decoded <c>MsgGS2CLEntityStopMoveNotice</c> (0x2957): an army finished
+    /// moving and stands at the position. The Auto Farm matches the entity id
+    /// against its dispatched marches to know exactly when a march reaches its
+    /// node and when it is back home.
+    /// </summary>
+    public sealed class EntityStopMove
+    {
+        public ulong EntityId { get; init; }
+        public long X { get; init; }
+        public long Y { get; init; }
+    }
+
+    public static EntityStopMove ParseEntityStopMove(byte[] body)
+    {
+        var fields = Parse(body);
+        var x = 0L;
+        var y = 0L;
+        if (GetBytes(fields, 2) is { } position)
+        {
+            var positionFields = Parse(position);
+            x = (long)GetVarint(positionFields, 1);
+            y = (long)GetVarint(positionFields, 2);
+        }
+
+        return new EntityStopMove { EntityId = GetVarint(fields, 1), X = x, Y = y };
     }
 
     /// <summary>The region id carried by <c>MsgG2CLIntoRegionNotice</c>.</summary>

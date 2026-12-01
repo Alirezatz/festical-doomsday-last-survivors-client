@@ -20,6 +20,7 @@ desktop.ini
 # Secrets: account files hold live login credentials
 *.json
 !src/FesticalDoomsday.Client/Assets/edge_servers.json
-!src/FesticalDoomsday.Client/Assets/*.csproj
+!src/FesticalDoomsday.Client/Assets/farm_catalog.json
+!src/FesticalDoomsday.Client/Assets/name_book.json
 accounts.json
 captured_f3.json

@@ -30,6 +30,8 @@ public partial class TransportWindow : Window
     private ulong _amount;
     private bool _sending;
     private bool _syncing;
+    private Func<string>? _statusText;
+    private string _statusLevel = "info";
 
     public TransportWindow() : this(null)
     {
@@ -48,6 +50,8 @@ public partial class TransportWindow : Window
         FlowDirection = Localizer.Instance.IsPersian
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
+        Localizer.Instance.LanguageChanged += LanguageChanged;
+        Closed += (_, _) => Localizer.Instance.LanguageChanged -= LanguageChanged;
         // The form has no window border; it is moved by pressing it anywhere.
         WindowDrag.Attach(this);
 
@@ -58,6 +62,33 @@ public partial class TransportWindow : Window
 
     /// <summary>The account this form belongs to.</summary>
     public AccountSession? Account { get; }
+
+    private void LanguageChanged(object? sender, EventArgs e)
+    {
+        FlowDirection = Localizer.Instance.IsPersian
+            ? FlowDirection.RightToLeft
+            : FlowDirection.LeftToRight;
+        NoBuildingDetail.Text = Localizer.Instance["TransportNoBuildingHelp"];
+
+        if (_snapshot is { } snapshot)
+        {
+            LevelText.Text = !snapshot.Known
+                ? "—"
+                : snapshot.Level == 0
+                    ? Localizer.Instance["TransportNoBuildingShort"]
+                    : Localizer.Instance.Format("TransportLevelShort", snapshot.Level);
+            ApplySupplyUsed();
+            UpdateTargetStatus(_capacityTargetId);
+        }
+        else
+        {
+            TargetStatus.Text = Localizer.Instance["TransportNeedConnect"];
+        }
+
+        RecomputeAmount();
+        if (_statusText is not null)
+            SetStatus(_statusText, _statusLevel);
+    }
 
     private static uint ResourceSubType(object? tag) =>
         tag is string text && uint.TryParse(text, out var value) ? value : Protocol.FoodSubType;
@@ -126,7 +157,7 @@ public partial class TransportWindow : Window
             var name = report.TargetName.Length == 0
                 ? report.TargetId.ToString(CultureInfo.InvariantCulture)
                 : report.TargetName;
-            SetStatus(Localizer.Instance.Format("TransportDone", Number(report.Amount), name), "success");
+            SetStatus(() => Localizer.Instance.Format("TransportDone", Number(report.Amount), name), "success");
             if (_snapshot is { } snapshot && report.Amount > 0)
             {
                 // The city numbers of the notice are from login time; keep the
@@ -177,11 +208,11 @@ public partial class TransportWindow : Window
         }
         else if (report.Reason.Length > 0)
         {
-            SetStatus(FailureText(report), "error");
+            SetStatus(() => FailureText(report), "error");
         }
         else
         {
-            SetStatus(ErrorText(report.ErrorCode), "error");
+            SetStatus(() => ErrorText(report.ErrorCode), "error");
         }
 
         RecomputeAmount();
@@ -377,14 +408,13 @@ public partial class TransportWindow : Window
 
         if (!TryReadTargetId(out var targetId))
         {
-            SetStatus(Localizer.Instance["TransportNeedTarget"], "error");
+            SetStatus(() => Localizer.Instance["TransportNeedTarget"], "error");
             return;
         }
 
         _sending = true;
         SendButton.IsEnabled = false;
-        StatusText.Text = Localizer.Instance["TransportSending"];
-        SetStatus(Localizer.Instance["TransportSending"], "info");
+        SetStatus(() => Localizer.Instance["TransportSending"], "info");
         _send(account, targetId, _subType, Math.Min(_amount, MaxAmount()));
 
         // A lost reply must not leave the button dead forever.
@@ -393,14 +423,16 @@ public partial class TransportWindow : Window
             if (!_sending)
                 return;
             _sending = false;
-            SetStatus(Localizer.Instance["TransportErrorTrading"], "error");
+            SetStatus(() => Localizer.Instance["TransportErrorTrading"], "error");
             UpdateSendState();
         }, TimeSpan.FromSeconds(20));
     }
 
-    private void SetStatus(string text, string level)
+    private void SetStatus(Func<string> text, string level)
     {
-        StatusText.Text = text;
+        _statusText = text;
+        _statusLevel = level;
+        StatusText.Text = text();
         StatusText.Foreground = level switch
         {
             "success" => Brush("AccentLightTextBrush"),
@@ -423,13 +455,13 @@ public partial class TransportWindow : Window
     {
         if (Account is not { } account || !account.IsConnected)
         {
-            SetStatus(Localizer.Instance["TransportNeedConnect"], "error");
+            SetStatus(() => Localizer.Instance["TransportNeedConnect"], "error");
             return;
         }
 
         if (!TryReadTargetId(out var targetId))
         {
-            SetStatus(Localizer.Instance["TransportNeedTarget"], "error");
+            SetStatus(() => Localizer.Instance["TransportNeedTarget"], "error");
             return;
         }
 

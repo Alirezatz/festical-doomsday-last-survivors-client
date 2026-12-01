@@ -1,0 +1,210 @@
+# Auto Farm — farm lifecycle state machine (design)
+
+Scope: `FesticalDoomsday.Client` backend (`BackendService.Account`), one Auto Farm slot.
+No wire format changes: the states are driven entirely by already-captured signals
+(`0x278F` create-march reply, `0x298D` entity sync, `0x2798` view-map reply, `0x2BBB` region).
+
+## States (per slot)
+
+```
+                dispatch                 0x278F error != 0            (conclusive)
+   Idle ───────────────► Dispatched ────────────────► Blocked(backoff by error class)
+                            │  ▲                         │  after ladder delay
+            0x278F ok       │  │ 12 s, no reply            ▼
+                            ▼  │                        Idle
+                     PendingConfirm ──(no occupied sighting for 15 min)──► Unknown (pause until reconnect)
+                            │                                                       ▲
+         node occupied      │                                                       │
+                            ▼                                                       │
+                          Active ──(node.Remaining==0 still occupied)──► Returning  │
+                            │                                             │         │
+         node free /        │                                  node free / vanish   │
+         vanish / remaining=0 (expires)
+                            ▼                                             ▼         │
+                          Idle (re-dispatch the nearest free node — the returned
+                          node stays a candidate; only lost or node-suspect-
+                          rejected nodes are excluded 10–30 min)
+```
+
+Unknown: never auto re-dispatch, never treated as success. A request-level
+unknown (no `0x278F` at all) pauses the whole dispatch loop until reconnect
+(`_farmMarchOutcomeUnknown`); a slot-level unknown (PendingConfirm TTL, or a node
+that never shows occupied) blocks only that slot (`_farmOutcomeUnknownSlots`) and
+keeps the other slots farming. Both are cleared only by reconnect/session reset
+and are surfaced as an explicit per-slot blocked reason.
+
+## Which wire signal drives which transition
+
+| Transition | Driver |
+|---|---|
+| Idle → Dispatched | `0x278E` sent by the worker (reply queue drained first, see D4) |
+| Dispatched → PendingConfirm | `0x278F` with field 99 == 0 (conclusive success) |
+| Dispatched → Blocked | `0x278F` with field 99 != 0 — retry ladder keyed by error code (distinct counters per class) |
+| Dispatched → Unknown | no `0x278F` within 12 s |
+| PendingConfirm → Active | `0x298D`: matching `kind=103` node reports occupied (component 2 profile present **or** component 9 field 5 != 0) |
+| PendingConfirm → Lost(node gone) | node absent from the cache (10 min TTL) or reports remaining 0 — march target is gone, re-dispatch is safe |
+| PendingConfirm → Unknown | no occupied sighting for 15 min — outcome unknown, pause until reconnect |
+| Active → Returning | `0x298D`: node present but `component 9 field 4` (remaining) dropped to 0 while still occupied |
+| Active/Returning → Idle (Returned) | `0x298D`: node explicitly **free**, or node vanished/evicted — conclusive "gathering ended" |
+| Returning → Idle (Returned) | 45 min TTL without a conclusive signal |
+| any → Lost | node confirmed/targeted but absent from the map view past the node TTL |
+
+## The region dependency (D7)
+
+Auto Farm cannot do anything until the game announces the session's world region
+(`0x2BBB IntoRegionNotice`) and this account's castle position (component 1 of its
+own `kind=101` entity in `0x298D`). Without both there is no `0x2797` to send and
+no coordinates to target, so the worker parks in `waiting_map`, retries the
+refresh on reconnect, and — after 60 s of silence — reports a hard, actionable
+error status naming the missing piece ("the world region (0x2BBB …)" vs "the
+castle position" vs "the world kingdom") instead of sitting silently forever.
+An Alliance-only session (world unavailable at GameServer login) never gets the
+region; the UI additionally shows an Alliance-only banner and the Save button
+reports that the farm cannot run there.
+
+## The march entity
+
+The dispatch reply names the marching army's own entity id (reply field 1.3 —
+verified live: the id reappears in the 0x2957 stop-move frames at the node's
+coordinates). The backend registers every dispatched entity and watches its
+stops: standing at the node confirms the walk-home measurement, and standing
+next to the castle means the march is home — the walk-home hold drops and the
+slot may re-dispatch immediately. The registry lives independently of the
+target machine (which resolves the moment the node frees), so the home stop is
+always recognized. Verified live (TestACC, 5 slots × 5 troops, 5.5 min):
+31 dispatches, 26 home events, zero stalls.
+
+## The march cycle
+
+A march that left its node (the node freed) is **still walking home** — the
+hero stays busy until it arrives. The ledger measures the outbound trip
+(dispatch → first occupied sighting) and holds the slot for the same duration
+plus a margin before re-dispatching, so the army is not rejected as busy. The
+hold **always** applies — short trips take the `WalkHomeHoldFloor` (15 s) —
+because a node right next to the castle frees while its march is still seconds
+from home, and dispatching in that window is exactly the busy-army error 5043;
+the march's own home stop (`0x2957`) lifts the hold early whenever the march
+entity is known. A residual busy-army rejection retries flat every 25 s instead
+of growing a ladder. The march's stops are classified by which place they stand
+nearer to (`FarmMarchGeometry.ClassifyStop`): a stop on the node is the arrival
+— **even when the node sits right next to the castle** — and only a stop nearer
+the castle than to its node is the return home. The old castle-first ±20000 box
+read every such arrival as "back home" and resolved gathering marches, which
+freed the slot to dispatch a busy army. A node the march successfully gathered
+from is **not** excluded: the march returns to the same node until it is
+drained — only vanished or rejected nodes stay excluded.
+
+## Recall (returning a march home)
+
+The dispatch reply carries the march slot the server assigned (its march-info
+field 1; verified live: a reply with field 1 = 5 answers the MoveBack sweep on
+index 5, and empty slots answer error 5005). The farm stores that index on the
+slot's target machine and recalls with the game's own MoveBack command
+(`0x2790`, TargetType 3, `MarchIndex` + region id). A recalled slot is paused:
+the farm never re-dispatches it until the panel resumes it, so "recall" really
+means "bring the troops home". Recalled slots are still reconciled, so the
+return home is detected (the march resolves, the card flips to Resume), and a
+fresh Start/Stop re-arms every recalled slot.
+
+## The panel snapshot (`farm_state`)
+
+The Auto Farm window asks the backend for a `farm_state` snapshot when it opens
+(and re-renders on every `farm_status`). Each of the five slots reports its live
+state — `empty / marching / gathering / returning / blocked / cooldown / off` —
+plus the composition of the march it holds (heroes, vehicle, troop stack and
+count, target position), so the cards show *what is actually out* rather than
+what the plan hopes to send.
+
+## The plan rules the panel mirrors
+
+1. A hero can lead only one march (server error 5017 otherwise): the plan may not
+   carry the same hero on two active slots, the panel's drag roster grays out
+   heroes another slot claims, and `farm_plan` validation rejects duplicates.
+   Vehicles are exempt — the same vehicle may carry every march.
+2. A troop stack's count is shared across the active slots: what a slot plans
+   subtracts from what the others may pick, and the card's slider stops at what
+   is still free. The dispatch-time reservation check stays as the last guard.
+3. A slot participates only when its composition is complete (hero + troop +
+   count); untouched slots are skipped silently instead of raising errors, and
+   the panel's single Start Farm button saves the plan and applies it in one
+   click.
+4. Two panel switches ride with the plan: **Human Simulator** — after every
+   return the next dispatch waits a random 5–30 s (`human_simulate`), on top of
+   the walk-home hold, so the account's rhythm looks like a person playing —
+   and **Developer Mode** (`developer_mode`) — the cards show every march event
+   (dispatch, arrival, home, rejections, the human-sim pause); with it off the
+   participating slots stay on a calm "Gathering" chip and never churn, while
+   the console log keeps everything. The account card's AUTO FARM button lights
+   up green (its `active` style) while the backend runs the enabled plan.
+
+## Hero portraits
+
+`Assets/portraits/hero/hero_<id>.png` contains the round hero icons used by the
+panel, and `Assets/portraits/heroskin/` contains the available full-body art.
+Heroes without an image use the fallback avatar.
+
+## Invariants
+
+1. A free node **during PendingConfirm is expected** (the march is en route) and is
+   never a failure and never a return signal. It is reported as a visible
+   "waiting for the march" state, rate-limited.
+2. The back-off ladder applies only to **server rejections** (`0x278F` field 99 != 0),
+   keyed by error-code class. Heuristic clocks never produce a failure by themselves.
+3. A target is removed only on a conclusive signal: node explicitly free, remaining
+   dropped to 0, node vanished/evicted. Everything else is a bounded wait with a
+   visible per-slot status.
+4. Stale `0x278F` replies cannot confirm a dispatch: the worker drains the farm reply
+   queue **before** every send and dequeues only after the send. Any reply it takes is
+   attributable to the request it just sent. Slots are serialized (one worker thread,
+   plus a dispatch gate), so two slots can never consume each other's replies.
+5. `0x2798` with field 99 != 0 is a **failed** refresh: dispatch never happens on
+   stale data; the worker keeps `waiting_map` and retries.
+6. Nodes carry `LastSeenUtc`; anything not refreshed for 10 minutes is evicted. Nodes
+   that vanish must not pin a slot — a targeting slot discovers the eviction and takes
+   the conclusive "gone" path.
+7. Merge rule for `0x298D` deltas (single rule, in `WorldEntity.MergeNodeUpdate`):
+   explicit occupancy signal (component 2 or component 9 field 5) wins; else if the
+   delta reports remaining == 0 the node is treated as free (depleted ⇒ conclusive);
+   else the previous occupancy state is kept (a silent delta never flips occupancy).
+   Config/level/stock keep "explicit wins, unknown never erases known".
+8. Error **5017** on `0x278F` means the server refuses the formation itself, and the
+   dominant live cause is: **one of the slot's heroes is already leading another
+   march** — a manual march, or one sent before Auto Farm started. Verified live
+   (2026-11-28, TestACC): the same node and troops are accepted with a free main hero
+   and rejected with `98069927` while its hero is out. The client cannot see which
+   hero stands on which node (`0x298D` carries no march composition), so this class
+   is reported as `error_kind=hero_busy` with an actionable message and retries on a
+   slower floor (2 min) — the slot self-heals once the hero's march returns. The
+   hero-overlap check between Auto Farm slots (`waiting_formation`) still prevents
+   sharing a hero inside the plan; it just cannot cover marches the farm does not
+   track.
+9. Error **5043** on `0x278F` is the busy-army class for the troops: the dispatch
+   fired while the slot's army is still inside its previous march. Verified live
+   (2026-11-29, the fullgether capture): the real client re-marches each of five
+   nodes (717–14,635 units from the castle) minutes apart and is accepted every
+   time — the refusal only ever fires for a dispatch sent while the previous march
+   is still out. Like 5017 it says nothing about the node: the node stays a
+   candidate and the slot retries flat (25 s). The always-armed walk-home hold
+   (15 s floor) and the nearer-place stop classification are what prevent the
+   premature dispatch in the first place; a residual 5043 is the safety net, not
+   the plan. Reported as `error_kind=army_busy`.
+
+## Exclusions
+
+A node whose march was **lost** (gone/unknown) is excluded from re-selection for
+30 minutes, and a node a **node-suspect rejection** aimed at (any `0x278F` error
+outside the busy-army classes) for 10 minutes. A node whose march **returned**,
+and a node whose dispatch was refused by a busy-army code (5017/5043), are never
+excluded: the march goes back to the same node until it is drained, and a
+busy-army refusal says nothing about the node. Exclusions are in-memory only and
+cleared on reconnect.
+
+## Node selection preference order
+
+Nodes match on the **resource type alone** — level is not part of the plan. The game
+spawns node levels 1–7 (its own `world_resource` table also carries unused level-8
+rows, which the catalog drops), and the nearest node of the chosen type wins whatever
+level it spawned at; the slot statuses report the real level of the node the march
+went to. Within that match: known remaining > 0 (nearest) → unknown remaining (null)
+(nearest) → never known-0. An unknown-stock candidate is only used when no
+known-positive match exists, and the choice is logged.

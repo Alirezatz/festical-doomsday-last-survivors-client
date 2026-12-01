@@ -21,21 +21,25 @@ jobs:
             rid: win-x64
             folder: windows-x64
             archive: FesticalDoomsdayClient-windows-x64.zip
+            cli_archive: FesticalDoomsdayClient.Cli-windows-x64.zip
           - name: Linux x64
             os: ubuntu-latest
             rid: linux-x64
             folder: linux-x64
             archive: FesticalDoomsdayClient-linux-x64.tar.gz
+            cli_archive: FesticalDoomsdayClient.Cli-linux-x64.tar.gz
           - name: macOS arm64
             os: macos-latest
             rid: osx-arm64
             folder: macos-arm64
             archive: FesticalDoomsdayClient-macos-arm64.tar.gz
+            cli_archive: FesticalDoomsdayClient.Cli-macos-arm64.tar.gz
           - name: macOS x64
             os: macos-15-intel
             rid: osx-x64
             folder: macos-x64
             archive: FesticalDoomsdayClient-macos-x64.tar.gz
+            cli_archive: FesticalDoomsdayClient.Cli-macos-x64.tar.gz
 
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +59,18 @@ jobs:
           -p:DebugType=none
           --output artifacts/${{ matrix.folder }}
 
+      - name: Publish CLI (self contained, single file)
+        run: >
+          dotnet publish tools/FesticalDoomsday.Cli/FesticalDoomsday.Cli.csproj
+          --configuration Release
+          --runtime ${{ matrix.rid }}
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none
+          -p:PublishTrimmed=false
+          --output artifacts/${{ matrix.folder }}-cli
+
       - name: Package
         shell: bash
         run: |
@@ -64,15 +80,55 @@ jobs:
           else
             tar -czf "../${{ matrix.archive }}" ./*
           fi
+          cd ../${{ matrix.folder }}-cli
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            7z a -tzip "../${{ matrix.cli_archive }}" ./*
+          else
+            tar -czf "../${{ matrix.cli_archive }}" ./*
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.folder }}
-          path: artifacts/${{ matrix.archive }}
+          path: |
+            artifacts/${{ matrix.archive }}
+            artifacts/${{ matrix.cli_archive }}
+
+  publish-wpf:
+    name: Publish Windows WPF client
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Publish WPF (self contained, single file)
+        run: >
+          dotnet publish src/FesticalDoomsday.Client.Wpf/FesticalDoomsday.Client.Wpf.csproj
+          --configuration Release
+          --runtime win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none
+          -p:PublishTrimmed=false
+          --output artifacts/windows-x64-wpf
+
+      - name: Package WPF client
+        shell: pwsh
+        run: Compress-Archive -Path artifacts/windows-x64-wpf/* -DestinationPath artifacts/FesticalDoomsdayClient.Wpf-windows-x64.zip -Force
+
+      - name: Upload WPF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-wpf
+          path: artifacts/FesticalDoomsdayClient.Wpf-windows-x64.zip
 
   release:
-    needs: publish
+    needs: [publish, publish-wpf]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:

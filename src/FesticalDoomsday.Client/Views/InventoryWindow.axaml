@@ -1,6 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:models="clr-namespace:FesticalDoomsday.Client.Models;assembly=FesticalDoomsdayClient"
+        xmlns:models="clr-namespace:FesticalDoomsday.Client.Models;assembly=FesticalDoomsday.Client.Core"
         xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
         x:Class="FesticalDoomsday.Client.Views.InventoryWindow"
         x:DataType="models:AccountSession"

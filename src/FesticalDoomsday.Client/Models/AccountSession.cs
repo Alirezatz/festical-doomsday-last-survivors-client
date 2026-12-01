@@ -15,6 +15,7 @@ public sealed class AccountSession : INotifyPropertyChanged
 {
     private bool _isConnected;
     private bool _isConnecting;
+    private bool _farmRunning;
     private bool _allianceHelpEnabled;
     private string _allianceHelpState = "off";
     private int _allianceHelpPendingCount;
@@ -41,6 +42,11 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _bagKnown;
     private bool _tradingPostKnown;
     private uint _tradingPostLevel;
+    private bool? _worldAvailable;
+
+    /// <summary>Per-slot farm status lines shown on the Auto Farm cards.</summary>
+    private readonly FarmSlotStatus[] _farmSlotStatuses =
+        Enumerable.Range(0, AutoFarmSettings.MaxSlots).Select(_ => new FarmSlotStatus()).ToArray();
 
     public AccountSession(string capturePath)
     {
@@ -70,7 +76,11 @@ public sealed class AccountSession : INotifyPropertyChanged
     public bool IsConnected
     {
         get => _isConnected;
-        set => Set(ref _isConnected, value);
+        set
+        {
+            if (Set(ref _isConnected, value) && !value)
+                FarmRunning = false; // a dead session farms nothing
+        }
     }
 
     public bool IsConnecting
@@ -78,6 +88,24 @@ public sealed class AccountSession : INotifyPropertyChanged
         get => _isConnecting;
         set => Set(ref _isConnecting, value);
     }
+
+    /// <summary>
+    /// True while the backend's farm worker is running this account's enabled
+    /// plan: the card's AUTO FARM button lights up green while it farms.
+    /// </summary>
+    public bool FarmRunning
+    {
+        get => _farmRunning;
+        set
+        {
+            if (Set(ref _farmRunning, value))
+                Raise(nameof(FarmRunningTip));
+        }
+    }
+
+    /// <summary>The AUTO FARM button's tooltip: what the farm is doing right now.</summary>
+    public string FarmRunningTip => Localizer.Instance[
+        FarmRunning ? "AutoFarmTipRunning" : "AutoFarmTip"];
 
     public bool AllianceHelpEnabled
     {
@@ -223,6 +251,7 @@ public sealed class AccountSession : INotifyPropertyChanged
 
     private void RaisePlayerTexts()
     {
+        Raise(nameof(CastleLevel));
         Raise(nameof(PlayerNameText));
         Raise(nameof(MightText));
         Raise(nameof(MightFullText));
@@ -519,6 +548,105 @@ public sealed class AccountSession : INotifyPropertyChanged
         Raise(nameof(HasLastReward));
     }
 
+    // ---- Auto Farm ---------------------------------------------------------
+
+    /// <summary>The plan the SET AUTO FARM form of this account saved.</summary>
+    public AutoFarmSettings AutoFarm { get; } = new();
+
+    /// <summary>
+    /// Whether the last known connection had the world channel (false means the
+    /// session is Alliance-only and Auto Farm cannot run). Null means unknown:
+    /// not connected in this build, or the backend did not report it.
+    /// </summary>
+    public bool? WorldAvailable
+    {
+        get => _worldAvailable;
+        set => Set(ref _worldAvailable, value);
+    }
+
+    /// <summary>The Auto Farm health line of each slot, oldest state last-written; index 0-4.</summary>
+    public IReadOnlyList<FarmSlotStatus> FarmSlotStatuses => _farmSlotStatuses;
+
+    /// <summary>Set the visible state of one slot; no-op for an out-of-range index.</summary>
+    public void SetFarmSlotStatus(int slotIndex, string text, string level)
+    {
+        if (slotIndex < 0 || slotIndex >= _farmSlotStatuses.Length)
+            return;
+        _farmSlotStatuses[slotIndex].Set(text, level);
+        Raise(nameof(FarmSlotStatuses));
+    }
+
+    /// <summary>Clear every slot status (plan stopped / disconnected).</summary>
+    public void ClearFarmSlotStatuses()
+    {
+        foreach (var status in _farmSlotStatuses)
+            status.Clear();
+        Raise(nameof(FarmSlotStatuses));
+    }
+
+    /// <summary>
+    /// The latest per-slot state snapshot ("farm_state"), rebuilt whole on every
+    /// backend reply; the Auto Farm panel renders its cards from this.
+    /// </summary>
+    private readonly FarmSlotState[] _farmSlotStates =
+        Enumerable.Range(0, AutoFarmSettings.MaxSlots).Select(_ => new FarmSlotState()).ToArray();
+
+    public IReadOnlyList<FarmSlotState> FarmSlotStates => _farmSlotStates;
+
+    /// <summary>Replace the whole snapshot from a "farm_state" event.</summary>
+    public void ApplyFarmState(bool enabled, IReadOnlyList<FarmSlotState> states)
+    {
+        for (var index = 0; index < _farmSlotStates.Length; index++)
+        {
+            _farmSlotStates[index] = index < states.Count
+                ? states[index]
+                : new FarmSlotState { State = enabled ? "empty" : "off" };
+        }
+
+        Raise(nameof(FarmSlotStates));
+    }
+
+    /// <summary>The heroes the game reported for this session.</summary>
+    public ObservableCollection<AutoFarmHeroRow> FarmHeroes { get; } = [];
+
+    /// <summary>The troop stacks the game reported, vehicles included.</summary>
+    public ObservableCollection<AutoFarmTroopRow> FarmArmy { get; } = [];
+
+    /// <summary>True once the account's heroes or army are known.</summary>
+    public bool HasFarmRoster => FarmHeroes.Count > 0 || FarmArmy.Count > 0;
+
+    /// <summary>The castle level the server reported; the farm slots follow it.</summary>
+    public ulong CastleLevel => _level;
+
+    /// <summary>Replaces the hero roster of the session with what the server sent.</summary>
+    public void SetFarmHeroes(IEnumerable<(ulong Id, ulong Level, bool Awakened)> heroes)
+    {
+        FarmHeroes.Clear();
+        foreach (var (id, level, awakened) in heroes.OrderByDescending(hero => hero.Level))
+            FarmHeroes.Add(new AutoFarmHeroRow { Id = id, Level = level, Awakened = awakened });
+        Raise(nameof(HasFarmRoster));
+    }
+
+    /// <summary>Replaces the army of the session with what the server sent.</summary>
+    public void SetFarmArmy(IEnumerable<(uint Id, ulong Count)> troops)
+    {
+        FarmArmy.Clear();
+        foreach (var (id, count) in troops.Where(troop => troop.Count > 0).OrderByDescending(troop => troop.Count))
+            FarmArmy.Add(new AutoFarmTroopRow { Id = id, Count = count });
+        Raise(nameof(HasFarmRoster));
+    }
+
+    /// <summary>The session ended: its heroes and army are gone with it.</summary>
+    public void ResetFarmRoster()
+    {
+        FarmHeroes.Clear();
+        FarmArmy.Clear();
+        Raise(nameof(HasFarmRoster));
+    }
+
+    /// <summary>True while the account is not connected, so the forms can say so.</summary>
+    public bool ShowOfflineHint => !IsConnected;
+
     /// <summary>Completed when the backend reports the outcome of a connect attempt.</summary>
     public TaskCompletionSource<bool>? ConnectionAttempt { get; set; }
 
@@ -544,6 +672,7 @@ public sealed class AccountSession : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ActionText)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowGuildStatus)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowPlayerInfo)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowOfflineHint)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(BountyChipText)));
     }
 
@@ -557,6 +686,7 @@ public sealed class AccountSession : INotifyPropertyChanged
         Raise(nameof(BountyChipTip));
         Raise(nameof(AutoSpinLabel));
         Raise(nameof(TransportTip));
+        Raise(nameof(FarmRunningTip));
         RaiseBagTexts();
         foreach (var stack in BagStacks)
             stack.RefreshLocalizedText();

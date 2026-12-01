@@ -1,6 +1,6 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:models="clr-namespace:FesticalDoomsday.Client.Models;assembly=FesticalDoomsdayClient"
+        xmlns:models="clr-namespace:FesticalDoomsday.Client.Models;assembly=FesticalDoomsday.Client.Core"
         xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
         x:Class="FesticalDoomsday.Client.Views.BagWindow"
         x:DataType="models:AccountSession"
@@ -110,7 +110,7 @@
                                 <Grid ColumnDefinitions="Auto,*,Auto,Auto">
                                     <Image Width="28" Height="28" Stretch="Uniform" VerticalAlignment="Center"
                                            RenderOptions.BitmapInterpolationMode="HighQuality"
-                                           Source="{Binding Icon}" />
+                                           Source="{Binding ResourceKey, Converter={StaticResource BagResourceIconConverter}}" />
                                     <StackPanel Grid.Column="1" Margin="11,0,10,0" VerticalAlignment="Center"
                                                 Spacing="2">
                                         <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="Bold"

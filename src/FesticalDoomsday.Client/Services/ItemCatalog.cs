@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Avalonia.Platform;
 
 namespace FesticalDoomsday.Client.Services;
 
@@ -36,8 +35,10 @@ public static class ItemCatalog
         var result = new Dictionary<uint, ItemDefinition>();
         try
         {
-            using var stream = AssetLoader.Open(
-                new Uri("avares://FesticalDoomsdayClient/Assets/item_catalog.json"));
+            using var stream = typeof(ItemCatalog).Assembly.GetManifestResourceStream(
+                "FesticalDoomsday.Client.Assets.item_catalog.json");
+            if (stream is null)
+                return result;
             using var document = JsonDocument.Parse(stream);
             if (document.RootElement.ValueKind != JsonValueKind.Array)
                 return result;

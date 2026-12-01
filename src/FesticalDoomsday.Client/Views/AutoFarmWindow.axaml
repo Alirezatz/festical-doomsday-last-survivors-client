@@ -1,0 +1,131 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:models="clr-namespace:FesticalDoomsday.Client.Models;assembly=FesticalDoomsday.Client.Core"
+        xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
+        x:Class="FesticalDoomsday.Client.Views.AutoFarmWindow"
+        x:DataType="models:AccountSession"
+        Title="{loc:Loc Key=AutoFarmTitle}"
+        Width="780" Height="920"
+        MinWidth="680" MinHeight="640"
+        SystemDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        Foreground="{StaticResource InkBrush}"
+        FontFamily="Inter"
+        WindowStartupLocation="CenterOwner">
+    <!-- The form is one rounded card: with no window border, these corners are
+         the shape of the window itself. Left: the roster to drag from. Right:
+         the five march cards. -->
+    <Border CornerRadius="16" ClipToBounds="True"
+            Background="{StaticResource WindowBackgroundBrush}">
+    <Grid Margin="20" RowDefinitions="Auto,12,*,12,Auto">
+
+        <!-- ===== header ===== -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+            <Border Width="50" Height="50" CornerRadius="15"
+                    Background="{StaticResource AccentLightBrush}"
+                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                <TextBlock Text="⟳" FontSize="24" FontWeight="Bold"
+                           Foreground="{StaticResource AccentLightTextBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center">
+                <TextBlock Text="{loc:Loc Key=AutoFarmTitle}" FontSize="20" FontWeight="Bold"
+                           Foreground="{StaticResource InkBrush}" />
+                <TextBlock Text="{Binding PlayerNameText}" Classes="caption" Margin="0,2,0,0"
+                           FontSize="12" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <!-- the two small switches live in the window's corner: the human
+                 simulator paces the dispatches, developer mode shows the works -->
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10"
+                        VerticalAlignment="Center">
+                <CheckBox x:Name="HumanSimCheck" FontSize="10.5" Padding="4,0,0,0"
+                          Checked="HumanSimChanged" Unchecked="HumanSimChanged"
+                          AutomationProperties.Name="{loc:Loc Key=AutoFarmHumanSimulate}"
+                          ToolTip.Tip="{loc:Loc Key=AutoFarmHumanSimulateTip}" />
+                <CheckBox x:Name="DevModeCheck" FontSize="10.5" Padding="4,0,0,0"
+                          Checked="DevModeChanged" Unchecked="DevModeChanged"
+                          AutomationProperties.Name="{loc:Loc Key=AutoFarmDeveloperMode}"
+                          ToolTip.Tip="{loc:Loc Key=AutoFarmDeveloperModeTip}" />
+                <Button Classes="ghost" Content="✕" Width="30" Height="30" Padding="0"
+                        FontSize="12" Click="Close_Click"
+                        AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
+                        ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
+            </StackPanel>
+        </Grid>
+
+        <!-- banners above; below: the roster (its own scroll) | the cards (their own scroll) -->
+        <Grid Grid.Row="2" RowDefinitions="Auto,*" Margin="0,0,0,2">
+
+            <!-- ===== the account is offline ===== -->
+            <StackPanel Grid.Row="0" Spacing="12" Margin="0,0,0,12">
+                <Border IsVisible="{Binding ShowOfflineHint}"
+                        Background="{StaticResource WarnSoftBrush}"
+                        BorderBrush="{StaticResource WarnBrush}" BorderThickness="1"
+                        CornerRadius="12" Padding="14,11">
+                    <TextBlock Text="{loc:Loc Key=AutoFarmOffline}" TextWrapping="Wrap"
+                               Foreground="{StaticResource WarnBrush}"
+                               FontWeight="SemiBold" FontSize="12" />
+                </Border>
+
+                <!-- ===== Alliance-only: the world is unavailable ===== -->
+                <Border x:Name="AllianceOnlyBanner" IsVisible="False"
+                        Background="{StaticResource WarnSoftBrush}"
+                        BorderBrush="{StaticResource WarnBrush}" BorderThickness="1"
+                        CornerRadius="12" Padding="14,11">
+                    <TextBlock Text="{loc:Loc Key=AutoFarmAllianceOnlySession}" TextWrapping="Wrap"
+                               Foreground="{StaticResource WarnBrush}"
+                               FontWeight="SemiBold" FontSize="12" />
+                </Border>
+            </StackPanel>
+
+            <!-- roster to drag from | the five march cards -->
+            <Grid Grid.Row="1" ColumnDefinitions="180,10,*">
+
+                <!-- ===== the roster: heroes / troops to drag ===== -->
+                <Border Background="{StaticResource CardGradientBrush}"
+                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                        CornerRadius="14" Padding="10,10">
+                    <Grid RowDefinitions="Auto,8,*">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="6">
+                            <Button x:Name="HeroesTab" Classes="secondary" Padding="10,5" FontSize="11"
+                                    Click="HeroesTab_Click"
+                                    AutomationProperties.Name="{loc:Loc Key=AutoFarmHeroesTab}" />
+                            <Button x:Name="TroopsTab" Classes="secondary" Padding="10,5" FontSize="11"
+                                    Click="TroopsTab_Click"
+                                    AutomationProperties.Name="{loc:Loc Key=AutoFarmTroopsTab}" />
+                        </StackPanel>
+                        <!-- the roster scrolls on its own: the cards never move it -->
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="RosterList" Spacing="6" />
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <!-- ===== the five march cards, scrolling separately ===== -->
+                <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="CardsHost" Spacing="12">
+                        <TextBlock x:Name="PlanCaption" Classes="caption" FontSize="10.5"
+                                   HorizontalAlignment="Right" TextWrapping="Wrap" />
+                        <StackPanel x:Name="SlotList" Spacing="12" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+
+        <!-- ===== start/stop: the one button, under the scrolling cards ===== -->
+        <Border Grid.Row="4" Background="{StaticResource CardGradientBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="14" Padding="14,11">
+            <Grid ColumnDefinitions="*,10,Auto">
+                <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap"
+                           FontSize="12" Foreground="{StaticResource MutedStrongBrush}" />
+                <Button Grid.Column="2" x:Name="StartButton" MinWidth="140" Click="Start_Click"
+                        AutomationProperties.Name="{loc:Loc Key=AutoFarmStart}" />
+            </Grid>
+        </Border>
+    </Grid>
+    </Border>
+</Window>

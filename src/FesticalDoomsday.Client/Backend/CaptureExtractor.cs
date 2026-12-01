@@ -13,7 +13,7 @@ namespace FesticalDoomsday.Client.Backend;
 /// of the real game. Ported from capture_f3.py; the JSON contains live account
 /// credentials, so it must be kept private.
 /// </summary>
-internal static class CaptureExtractor
+public static class CaptureExtractor
 {
     /// <summary>Extract the login fields from a capture file.</summary>
     public static JsonObject? ExtractLogin(string tshark, string pcapPath, Action<string>? log = null)

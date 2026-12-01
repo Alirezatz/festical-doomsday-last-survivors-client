@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>FesticalDoomsday.Client.Wpf</RootNamespace>
+    <AssemblyName>FesticalDoomsdayClient.Wpf</AssemblyName>
+    <Product>Festical Doomsday Last Survivors Client</Product>
+    <Title>Festical Doomsday Last Survivors Client (WPF)</Title>
+    <Description>WPF Windows frontend for the Doomsday: Last Survivors client.</Description>
+    <Version>3.0.0</Version>
+    <FileVersion>3.0.0.0</FileVersion>
+    <AssemblyVersion>3.0.0.0</AssemblyVersion>
+    <ApplicationIcon>..\FesticalDoomsday.Client\Assets\ICON.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FesticalDoomsday.Client.Core\FesticalDoomsday.Client.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="..\FesticalDoomsday.Client\Assets\*.png"
+              Link="Assets\%(Filename)%(Extension)" />
+    <Resource Include="..\FesticalDoomsday.Client\Assets\ICON.ico"
+              Link="Assets\ICON.ico" />
+  </ItemGroup>
+
+</Project>

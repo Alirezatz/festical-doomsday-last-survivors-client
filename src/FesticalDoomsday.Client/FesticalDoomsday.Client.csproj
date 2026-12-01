@@ -22,9 +22,9 @@
     <Copyright>Copyright (c) Festical Doomsday Last Survivors Client contributors</Copyright>
     <ApplicationIcon>Assets\ICON.ico</ApplicationIcon>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <Version>2.0.0</Version>
-    <FileVersion>2.0.0.0</FileVersion>
-    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <Version>3.0.0</Version>
+    <FileVersion>3.0.0.0</FileVersion>
+    <AssemblyVersion>3.0.0.0</AssemblyVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -45,6 +45,30 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="FesticalDoomsday.Client.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Backend\**\*.cs" />
+    <Compile Remove="Models\AccountSession.cs" />
+    <Compile Remove="Models\AutoFarmPlanSavedEventArgs.cs" />
+    <Compile Remove="Models\AutoFarmPlanPayload.cs" />
+    <Compile Remove="Models\AutoFarmRoster.cs" />
+    <Compile Remove="Models\AutoFarmSettings.cs" />
+    <Compile Remove="Models\BagStack.cs" />
+    <Compile Remove="Models\ConsoleEntry.cs" />
+    <Compile Remove="Models\FarmSlotState.cs" />
+    <Compile Remove="Models\FarmSlotStatus.cs" />
+    <Compile Remove="Models\GuildActionResult.cs" />
+    <Compile Remove="Models\TransportInfo.cs" />
+    <Compile Remove="Services\AccountStore.cs" />
+    <Compile Remove="Services\AppLog.cs" />
+    <Compile Remove="Services\AutoFarmPlanStore.cs" />
+    <Compile Remove="Services\BackendBridge.cs" />
+    <Compile Remove="Services\FarmCatalog.cs" />
+    <Compile Remove="Services\FarmNameBook.cs" />
+    <Compile Remove="Services\ItemCatalog.cs" />
+    <Compile Remove="Services\Localizer.cs" />
+    <ProjectReference Include="..\FesticalDoomsday.Client.Core\FesticalDoomsday.Client.Core.csproj" />
   </ItemGroup>
 
 </Project>

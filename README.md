@@ -2,7 +2,7 @@
 
 A multi-account manager for **Doomsday: Last Survivors** (also known as *Festical Doomsday: Last Survivors*).
 
-**Version 2.0.0** — the version is shown next to the title in the main window.
+**Version 3.0.0** — the version is shown next to the title in the main window.
 
 One window holds every account you own: connect them all at once, run alliance actions across them, watch a single shared log, and keep each session on its own server route. The game protocol, the raw TCP client, the edge-server routing and the capture decoder are all written from scratch in C# — there is no third-party game library involved.
 
@@ -44,13 +44,14 @@ One window holds every account you own: connect them all at once, run alliance a
 - **One shared backend** — a single service and a single worker thread per account, instead of one process per account. Memory stays flat no matter how many accounts you run.
 - **One shared console** — all account output lands in a single log, prefixed with the account name.
 - **Alliance actions** — search an alliance by TAG (or by exact `[TAG]Name`) and send join requests to every connected account; send leave requests the same way. Both ask for confirmation first.
-- **Alliance Auto Help** — when all accounts are connected, the client watches each account's alliance assistance requests and sends the game's normal help request on its own. It also tracks whether each account is actually **in** an alliance, so a guildless account waits quietly instead of failing, and a fresh join resumes help without restarting the client.
+- **Alliance Auto Help** — when all accounts are connected, the client watches each account's alliance assistance requests and sends the game's normal help request on its own. It also tracks whether each account is actually **in** an alliance, so a guildless account waits quietly instead of failing, and a fresh join resumes help without restarting the client. The **Help speed** picker next to the Auto Bounty button sets the pacing for every connected account: **Human-like** (about 2 s between list refreshes and 5 s between help sends), **Fast** (random 100–500 ms delay) or **Instant** (no delay). The new choice applies right away and is re-sent to every account that connects later; the default stays human-like.
 - **Auto Start Bounty Game** — one toggle keeps sending every connected account into a Battle Royale (Bounty) match with **1 troop and 1 hero**, waits a human-like delay after each match, and starts the next one. Accounts that are below the mode's power requirement back off and retry instead of hammering the server.
 - **Transport Resource (Trading Post)** — every account card has a **Transport Resource** button: pick a resource of the city, drag the amount slider (as long as the account's stock, capped by what one transport may carry at that Trading Post level) and send it to a Commander of the same region. The form shows the level's limits, the 8% tax and what the receiver ends up with, and it turns red with an explanation on accounts that have not built a Trading Post yet.
 - **Custom server** — point new connections at another host without editing the account files, and go back to the normal route with one click.
 - **Edge-server routing** — resolves the fresh GameServer address from the live LoginServer reply and the `vn_server_edge` table, with public DoH/UDP fallback and TCP probing, so a stale IP in an old file never breaks a connection.
 - **Three log levels** — Off (no logging work at all), Normal (events only, safe for 60 accounts) and Debug (every decoded game message, rate-limited per account).
 - **Two languages** — the entire window in English and Persian, including right-to-left mirroring.
+- **Native Windows WPF client** — a Windows-only frontend built against the same shared Core library, alongside the cross-platform Avalonia app.
 - **Cross-platform** — Windows, Linux and macOS, from the same source.
 
 ---
@@ -245,6 +246,42 @@ cd festical-doomsday-last-survivors-client
 dotnet run --project ./src/FesticalDoomsday.Client/FesticalDoomsday.Client.csproj
 ```
 
+**Build all projects** (Avalonia client, WPF client, CLI and reusable C# library):
+
+```bash
+dotnet build ./FesticalDoomsdayClient.sln --configuration Release
+```
+
+The WPF frontend is Windows-only and is built as part of the solution. To
+publish it as a self-contained Windows x64 executable:
+
+```bash
+dotnet publish src/FesticalDoomsday.Client.Wpf/FesticalDoomsday.Client.Wpf.csproj \
+  --configuration Release \
+  --runtime win-x64 \
+  --self-contained true \
+  -p:PublishSingleFile=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:DebugType=none \
+  --output artifacts/windows-x64-wpf
+```
+
+**Use the CLI:** it accepts backend command JSON objects from standard input
+and writes backend events as JSON lines. Run `--help` for the supported
+actions and input format:
+
+```bash
+dotnet run --project ./tools/FesticalDoomsday.Cli/FesticalDoomsday.Cli.csproj -- --help
+```
+
+To run it interactively, start without arguments and enter one JSON command per
+line. The `account` value is the path to an account JSON file. The CLI exposes
+the existing backend actions for connecting, alliance and bounty operations,
+inventory, transport and Auto Farm; action-specific fields include `enabled`,
+`mode`, `guild_id`, `guild_name`, `item_id`, `count`, `target_id`, `sub_type`,
+`amount`, `custom_server_host`, `capture_path` and `plan`. A `ping` command
+checks the event loop. It does not print account tokens.
+
 **Publish a self-contained single file for one platform:**
 
 ```bash
@@ -266,14 +303,17 @@ dotnet publish src/FesticalDoomsday.Client/FesticalDoomsday.Client.csproj \
 
 | Path | Purpose |
 | --- | --- |
+| `src/FesticalDoomsday.Client.Core/` | reusable .NET library containing the shared backend, protocol and game data |
+| `src/FesticalDoomsday.Client.Wpf/` | Windows WPF frontend referencing the shared Core library |
+| `tools/FesticalDoomsday.Cli/` | JSON-lines command-line frontend for the shared backend |
 | `src/FesticalDoomsday.Client/Backend/` | the game protocol, the raw TCP client, the edge-server routing and the capture decoder |
 | `src/FesticalDoomsday.Client/Views/` | the Avalonia window and the confirmation dialog |
 | `src/FesticalDoomsday.Client/Services/` | the localizer (English/Persian), the account store, the backend bridge |
 | `src/FesticalDoomsday.Client/Assets/` | the application icon and the embedded edge-server table |
-| `build/publish-all.ps1` | publishes all four platform targets |
+| `build/publish-all.ps1` | publishes all four Avalonia/CLI platform targets and the Windows WPF client |
 | `.github/workflows/release.yml` | builds the tagged releases automatically |
 
-**Stack:** C# · .NET 10 · Avalonia 11.3 (Skia) · `System.Text.Json`.
+**Stack:** C# · .NET 10 · Avalonia 11.3 (Skia) · WPF · `System.Text.Json`.
 
 ---
 
