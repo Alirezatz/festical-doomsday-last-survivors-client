@@ -53,7 +53,7 @@
         <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource Accent}" />
         <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHover}" />
         <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressed}" />
-        <SolidColorBrush x:Key="AccentTextBrush" Color="{StaticResource AccentText}" />
+        <SolidColorBrush x:Key="PrimaryForegroundBrush" Color="{StaticResource AccentText}" />
         <SolidColorBrush x:Key="AccentLightBrush" Color="{StaticResource AccentLight}" />
         <SolidColorBrush x:Key="AccentLightTextBrush" Color="{StaticResource AccentLightText}" />
         <SolidColorBrush x:Key="LineBrush" Color="{StaticResource Line}" />
@@ -109,8 +109,12 @@
             <GradientStop Color="#14211C" Offset="0" />
             <GradientStop Color="#0C1512" Offset="1" />
         </LinearGradientBrush>
-        <LinearGradientBrush x:Key="AccentButtonBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+        <LinearGradientBrush x:Key="PrimaryBackgroundBrush" StartPoint="0%,0%" EndPoint="0%,100%">
             <GradientStop Color="#3AEDA0" Offset="0" />
+            <GradientStop Color="#20C878" Offset="1" />
+        </LinearGradientBrush>
+        <LinearGradientBrush x:Key="PrimaryHoverBackgroundBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#47ED9E" Offset="0" />
             <GradientStop Color="#20C878" Offset="1" />
         </LinearGradientBrush>
         <!-- The Bounty Ticket counter wears the green money icon: a small
@@ -185,8 +189,8 @@
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Template">
                 <ControlTemplate>
@@ -214,8 +218,8 @@
         <!-- A secondary button that is currently on (the Bounty auto toggle)
              keeps the same shape and simply switches to the accent surface. -->
         <Style Selector="Button.secondary.active">
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
         <Style Selector="Button.danger">
@@ -344,7 +348,7 @@
             <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
             <Setter Property="CaretBrush" Value="{StaticResource AccentBrush}" />
             <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
-            <Setter Property="SelectionForegroundBrush" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="SelectionForegroundBrush" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Cursor" Value="IBeam" />
             <Setter Property="Template">
@@ -546,8 +550,8 @@
             </Setter>
         </Style>
         <Style Selector="Button.spin.active">
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
         <Style Selector="Button.spin Image">
@@ -755,8 +759,8 @@
 
         <!-- ===== account card action ===== -->
         <Style Selector="Button.connectButton">
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Padding" Value="12,9" />
             <Setter Property="FontSize" Value="12.5" />
@@ -899,6 +903,71 @@
             <Setter Property="Padding" Value="10,2" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+
+        <!-- ===== alliance sidebar ===== -->
+        <Style Selector="ListBox:not(.console)">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem">
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:pointerover">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:selected">
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:selected:pointerover">
+            <Setter Property="Background" Value="{StaticResource PrimaryHoverBackgroundBrush}" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:focus">
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:focus:selected">
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+
+        <Style Selector="CheckBox">
+            <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+        </Style>
+        <Style Selector="CheckBox:checked /template/ Border#PART_Box">
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+        <Style Selector="CheckBox:checked /template/ Path#PART_Check">
+            <Setter Property="IsVisible" Value="True" />
         </Style>
 
         <!-- ===== scrollbars ===== -->

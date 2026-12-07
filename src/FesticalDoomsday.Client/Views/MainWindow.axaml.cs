@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -28,6 +29,8 @@ public partial class MainWindow : Window
 {
     private readonly AvaloniaList<ConsoleEntry> _console = [];
     private readonly ObservableCollection<AccountSession> _accounts = [];
+    private readonly ObservableCollection<AccountSession> _visibleAccounts = [];
+    private readonly ObservableCollection<AllianceFilterItem> _allianceFilters = [];
     private readonly Queue<ConsoleEntry> _pendingLogs = new();
     private readonly AccountStore _store;
     private readonly AutoFarmPlanStore _planStore;
@@ -76,6 +79,7 @@ public partial class MainWindow : Window
     private DotState _dotState = (DotState)(-1);
     private string _statusMessage = string.Empty;
     private string _statusLevel = "info";
+    private string _allianceFilter = "__all__";
 
     private enum DotState
     {
@@ -112,7 +116,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = this;
         Icon = LoadWindowIcon();
-        AccountCards.ItemsSource = _accounts;
+        AccountCards.ItemsSource = _visibleAccounts;
+        AllianceList.ItemsSource = _allianceFilters;
         ConsoleList.ItemsSource = _console;
         _logFlushTimer.Interval = TimeSpan.FromMilliseconds(120);
         _logFlushTimer.Tick += (_, _) => FlushConsoleQueue();
@@ -279,6 +284,7 @@ public partial class MainWindow : Window
         if (_bridge is { IsRunning: true })
             TrySendToBackend(account, new { action = "remove", account = account.CapturePath });
         CloseWindowsForAccount(account);
+        account.PropertyChanged -= AccountSelectionChanged;
         ResetAccountState(account);
         _accounts.Remove(account);
         try
@@ -944,9 +950,6 @@ public partial class MainWindow : Window
         account.AllianceHelpState = "off";
         account.AllianceHelpPendingCount = 0;
         account.AllianceHelpErrorCode = 0;
-        account.GuildKnown = false;
-        account.InGuild = false;
-        account.GuildName = string.Empty;
         account.ResetBountyTickets();
         account.ResetPlayerBase();
         account.ResetBag();
@@ -1075,9 +1078,95 @@ public partial class MainWindow : Window
     /// <summary>The title the window currently shows.</summary>
     internal string HeaderTitleText => HeaderTitle.Text ?? string.Empty;
 
+    private void AccountSelectionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(AccountSession.IsSelected))
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            UpdateControls();
+            UpdateConnectionStatus();
+            UpdateStatusLine();
+        }, DispatcherPriority.Background);
+    }
+
+    private IReadOnlyList<AccountSession> GetSelectedOrAllAccounts()
+    {
+        var selected = _accounts.Where(account => account.IsSelected).ToArray();
+        if (selected.Length > 0)
+            return selected;
+
+        return _visibleAccounts.ToArray();
+    }
+
     private void UpdateAccountCards()
     {
+        RefreshAllianceFilters();
+
+        _visibleAccounts.Clear();
+        foreach (var account in _accounts)
+        {
+            var matches = _allianceFilter switch
+            {
+                "__all__" => true,
+                "__none__" => account.GuildKnown && !account.InGuild,
+                _ => account.InGuild &&
+                     string.Equals(account.GuildName, _allianceFilter, StringComparison.OrdinalIgnoreCase)
+            };
+            if (matches)
+                _visibleAccounts.Add(account);
+        }
+
         EmptyAccountsHint.IsVisible = _accounts.Count == 0;
+    }
+
+    private void RefreshAllianceFilters()
+    {
+        var allianceCounts = _accounts
+            .Where(account => account.InGuild && !string.IsNullOrWhiteSpace(account.GuildName))
+            .GroupBy(account => account.GuildName.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+
+        var selectedKey = (_allianceFilter == "__all__" || _allianceFilter == "__none__")
+            ? _allianceFilter
+            : allianceCounts.Keys.FirstOrDefault(name =>
+                string.Equals(name, _allianceFilter, StringComparison.OrdinalIgnoreCase)) ?? "__all__";
+
+        _allianceFilter = selectedKey;
+
+        if (AllianceList is not null)
+        {
+            AllianceList.SelectionChanged -= AllianceFilter_SelectionChanged;
+            AllianceList.ItemsSource = null;
+        }
+
+        _allianceFilters.Clear();
+        _allianceFilters.Add(new AllianceFilterItem("__all__", "All accounts", _accounts.Count));
+        _allianceFilters.Add(new AllianceFilterItem("__none__", "No alliance",
+            _accounts.Count(account => account.GuildKnown && !account.InGuild)));
+        foreach (var alliance in allianceCounts.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+            _allianceFilters.Add(new AllianceFilterItem(alliance.Key, alliance.Key, alliance.Value));
+
+        if (AllianceList is not null)
+        {
+            AllianceList.ItemsSource = _allianceFilters;
+            var selectedIndex = _allianceFilters
+                .Select((item, index) => (item, index))
+                .FirstOrDefault(pair => pair.item.Key == _allianceFilter)
+                .index;
+            AllianceList.SelectedIndex = selectedIndex;
+            AllianceList.SelectionChanged += AllianceFilter_SelectionChanged;
+        }
+    }
+
+    private void AllianceFilter_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (AllianceList.SelectedItem is AllianceFilterItem filter)
+            _allianceFilter = filter.Key;
+        UpdateAccountCards();
+        UpdateControls();
+        UpdateConnectionStatus();
+        UpdateStatusLine();
     }
 
     /// <summary>Repaints every part of the window that depends on account state.</summary>
@@ -1301,9 +1390,6 @@ public partial class MainWindow : Window
         var account = new AccountSession(path);
         if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
         {
-            // Legacy plans were stored enabled; under the new model a
-            // stored list is a ready template — running is decided by the
-            // toolbar Start AutoFarm toggle, never by the file alone.
             account.AutoFarm.Enabled = false;
             account.FarmPlanSaved = account.FarmHasCompleteSlot;
             account.RefreshFarmChip();
@@ -1313,6 +1399,7 @@ public partial class MainWindow : Window
                 "info");
         }
 
+        account.PropertyChanged += AccountSelectionChanged;
         _accounts.Add(account);
         if (persist)
         {
@@ -1451,14 +1538,15 @@ public partial class MainWindow : Window
     {
         var busy = _bulkConnectRunning || _guildActionRunning || _disconnectAllRunning
                    || _accounts.Any(account => account.IsConnecting);
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
-        var connectingCount = _accounts.Count(account => account.IsConnecting);
+        var actionAccounts = GetSelectedOrAllAccounts();
+        var connectedAccounts = actionAccounts.Where(account => account.IsConnected).ToArray();
+        var connectingCount = actionAccounts.Count(account => account.IsConnecting);
 
         ConnectButton.Content = Localizer.Instance[
             _bulkConnectRunning ? "ConnectAllBusy" : "ConnectAll"];
-        ConnectButton.IsEnabled = _accounts.Count > 0
+        ConnectButton.IsEnabled = actionAccounts.Count > 0
                                   && !busy
-                                  && _accounts.Any(account => !account.IsConnected);
+                                  && actionAccounts.Any(account => !account.IsConnected);
 
         DisconnectAll.Content = Localizer.Instance[
             _disconnectAllRunning ? "DisconnectAllBusy" : "DisconnectAll"];
@@ -1503,15 +1591,29 @@ public partial class MainWindow : Window
             _autoFarmEnabled ? "StartAutoFarmOn" : "StartAutoFarm"];
 
         var total = _accounts.Count;
-        ConnectionSummary.Text = total == 0
-            ? Localize("No accounts yet", "هنوز اکانتی نیست")
-            : Localize($"{total} accounts · {connectedAccounts.Length} online",
-                $"{total} اکانت · {connectedAccounts.Length} متصل");
+        var selectedCount = _accounts.Count(account => account.IsSelected);
+        var scopedCount = actionAccounts.Count;
 
-        AccountsSummary.Text = total == 0
-            ? string.Empty
-            : Localizer.Instance.Format("AccountsSummary", total, connectedAccounts.Length,
+        ConnectionSummary.Text = scopedCount == 0
+            ? Localize("No accounts in scope", "اکانتی در محدوده نیست")
+            : selectedCount > 0
+                ? Localize($"{selectedCount} selected · {connectedAccounts.Length} online",
+                    $"{selectedCount} انتخاب‌شده · {connectedAccounts.Length} متصل")
+                : Localize($"{scopedCount} in scope · {connectedAccounts.Length} online",
+                    $"{scopedCount} در محدوده · {connectedAccounts.Length} متصل");
+
+        if (total == 0)
+        {
+            AccountsSummary.Text = string.Empty;
+        }
+        else
+        {
+            var summary = Localizer.Instance.Format("AccountsSummary", total, connectedAccounts.Length,
                 connectingCount, total - connectedAccounts.Length - connectingCount);
+            AccountsSummary.Text = selectedCount > 0
+                ? summary + Localize($" · {selectedCount} selected", $" · {selectedCount} انتخاب‌شده")
+                : summary + Localize(" · 0 selected", " · 0 انتخاب‌شده");
+        }
     }
 
     private void UpdateStatusLine()
@@ -1679,7 +1781,7 @@ public partial class MainWindow : Window
     private void AutoBounty_Click(object? sender, RoutedEventArgs e)
     {
         _autoBountyEnabled = !_autoBountyEnabled;
-        var targets = _accounts.Where(account => account.IsConnected).ToArray();
+        var targets = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
         foreach (var account in targets)
         {
             TrySendToBackend(account, new
@@ -1859,7 +1961,7 @@ public partial class MainWindow : Window
 
         if (_accounts.Any(account => account.IsConnecting))
             return;
-        var pending = _accounts.Where(account => !account.IsConnected).ToArray();
+        var pending = GetSelectedOrAllAccounts().Where(account => !account.IsConnected).ToArray();
         if (pending.Length == 0)
         {
             AddLog(Localize("All accounts are already connected.",
@@ -1892,7 +1994,7 @@ public partial class MainWindow : Window
     {
         if (_bulkConnectRunning || _guildActionRunning || _disconnectAllRunning)
             return;
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
         {
             AddLog(Localize("No connected accounts to disconnect.",
@@ -2083,7 +2185,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
             return;
 
@@ -2107,7 +2209,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
             return;
         var guildName = AllianceNameTextBox.Text?.Trim() ?? string.Empty;
@@ -2364,6 +2466,8 @@ public partial class MainWindow : Window
                         account.InGuild = message.TryGetProperty("in_guild", out var inGuild) &&
                                           inGuild.ValueKind == JsonValueKind.True;
                         account.GuildName = GetString(message, "guild_name") ?? string.Empty;
+                        account.PersistGuildState();
+                        RefreshUi();
                     }
 
                     if (message.TryGetProperty("player_id", out var player) &&
@@ -2648,6 +2752,8 @@ public partial class MainWindow : Window
                     account.InGuild = message.TryGetProperty("in_guild", out var guildIn) &&
                                       guildIn.ValueKind == JsonValueKind.True;
                     account.GuildName = GetString(message, "guild_name") ?? string.Empty;
+                    account.PersistGuildState();
+                    RefreshUi();
                     break;
                 case "guild_action_result":
                 {
@@ -2665,6 +2771,7 @@ public partial class MainWindow : Window
                         GetString(message, "error"),
                         actionGuildId,
                         GetString(message, "guild_name")));
+                    RefreshUi();
                     break;
                 }
                 case "bag_items":

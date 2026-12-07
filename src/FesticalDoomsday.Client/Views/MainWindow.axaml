@@ -279,8 +279,35 @@
                         Click="DirectLogin_Click" ToolTip.Tip="{loc:Loc Key=DirectLoginTip}" />
             </Grid>
 
-            <Grid Grid.Row="1">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid Grid.Row="1" ColumnDefinitions="190,*">
+                <Border Grid.Column="0" Background="{StaticResource SurfaceBrush}"
+                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                        CornerRadius="10" Padding="6" Margin="0,0,12,0">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Classes="label" Text="Alliances"
+                                   Margin="6,3,6,6" />
+                        <ListBox x:Name="AllianceList" Background="Transparent"
+                                 SelectionChanged="AllianceFilter_SelectionChanged">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate x:DataType="models:AllianceFilterItem">
+                                    <Grid ColumnDefinitions="*,Auto" MinHeight="34">
+                                        <TextBlock Text="{Binding Name}" FontSize="11.5"
+                                                   Foreground="{Binding $parent[ListBoxItem].Foreground}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Count}" FontSize="10.5"
+                                                   FontWeight="Bold"
+                                                   Foreground="{Binding $parent[ListBoxItem].Foreground}"
+                                                   Margin="8,0,2,0"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
+                </Border>
+
+                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ItemsControl x:Name="AccountCards">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -294,21 +321,47 @@
                                         Classes.connected="{Binding IsConnected}"
                                         Classes.connecting="{Binding IsConnecting}">
                                     <StackPanel Spacing="10">
-                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
-                                            <Border Classes="statusDot"
+                                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto,Auto">
+                                            <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}"
+                                                      VerticalAlignment="Center" Margin="0,0,8,0"
+                                                      Width="14" Height="14" MinWidth="14" MinHeight="14"
+                                                      ToolTip.Tip="Select account">
+                                                <CheckBox.Template>
+                                                    <ControlTemplate>
+                                                        <Grid Width="14" Height="14">
+                                                            <Border x:Name="PART_Box" Width="14" Height="14"
+                                                                    CornerRadius="3"
+                                                                    Background="{StaticResource FieldBrush}"
+                                                                    BorderBrush="{StaticResource LineStrongBrush}"
+                                                                    BorderThickness="1" />
+                                                            <Path x:Name="PART_Check"
+                                                                  Data="M3 7L6 10L11 4"
+                                                                  Stroke="{StaticResource PrimaryForegroundBrush}"
+                                                                  StrokeThickness="2"
+                                                                  StrokeLineCap="Round"
+                                                                  StrokeJoin="Round"
+                                                                  IsVisible="False"
+                                                                  Width="14" Height="14"
+                                                                  HorizontalAlignment="Center"
+                                                                  VerticalAlignment="Center" />
+                                                        </Grid>
+                                                    </ControlTemplate>
+                                                </CheckBox.Template>
+                                            </CheckBox>
+                                            <Border Grid.Column="1" Classes="statusDot"
                                                     Classes.connected="{Binding IsConnected}"
                                                     Classes.connecting="{Binding IsConnecting}" />
-                                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="15"
+                                            <TextBlock Grid.Column="2" Text="{Binding Name}" FontSize="15"
                                                        FontWeight="Bold" Foreground="{StaticResource InkBrush}"
                                                        Margin="10,0,8,0" TextTrimming="CharacterEllipsis"
                                                        VerticalAlignment="Center" />
-                                            <Button Grid.Column="2" Tag="{Binding}" Classes="ghost"
+                                            <Button Grid.Column="3" Tag="{Binding}" Classes="ghost"
                                                     Content="{loc:Loc Key=Information}"
                                                     Padding="9,4" FontSize="10.5"
                                                     AutomationProperties.Name="{loc:Loc Key=Information}"
                                                     ToolTip.Tip="{loc:Loc Key=InformationTip}"
                                                     Click="Information_Click" />
-                                            <Button Grid.Column="3" Tag="{Binding}" Classes="ghost"
+                                            <Button Grid.Column="4" Tag="{Binding}" Classes="ghost"
                                                     Width="32" Height="32" Padding="0" Margin="2,0,0,0"
                                                     AutomationProperties.Name="{loc:Loc Key=Bag}"
                                                     ToolTip.Tip="{loc:Loc Key=BagTip}"
@@ -318,13 +371,13 @@
                                                        RenderOptions.BitmapInterpolationMode="HighQuality"
                                                        Source="avares://FesticalDoomsdayClient/Assets/Backpack.png" />
                                             </Button>
-                                            <Button Grid.Column="4" Tag="{Binding}" Classes="ghost"
+                                            <Button Grid.Column="5" Tag="{Binding}" Classes="ghost"
                                                     Content="📊" Width="32" Height="32" Padding="0"
                                                     FontSize="14" Margin="2,0,0,0"
                                                     AutomationProperties.Name="{loc:Loc Key=AccountStats}"
                                                     ToolTip.Tip="{loc:Loc Key=AccountStatsTip}"
                                                     Click="AccountStats_Click" />
-                                            <Button Grid.Column="5" Tag="{Binding}" Classes="ghost"
+                                            <Button Grid.Column="6" Tag="{Binding}" Classes="ghost"
                                                     Content="✕" Width="32" Height="32" Padding="0"
                                                     FontSize="12" Margin="2,0,0,0"
                                                     AutomationProperties.Name="{loc:Loc Key=RemoveAccount}"
@@ -533,7 +586,7 @@
                     </ItemsControl>
                 </ScrollViewer>
 
-                <ScrollViewer x:Name="EmptyAccountsHint" IsVisible="False"
+                <ScrollViewer x:Name="EmptyAccountsHint" Grid.Column="1" IsVisible="False"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled">
                     <Border MaxWidth="560" Background="#0B1411"

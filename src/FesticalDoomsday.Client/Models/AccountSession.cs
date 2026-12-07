@@ -30,9 +30,12 @@ public sealed class AccountSession : INotifyPropertyChanged
     private ulong _bountyTickets;
     private ulong _bountyTicketLastReward;
     private bool _bountyTicketKnown;
+    private bool _isInvalid;
+    private string _loginStatus = string.Empty;
     private bool _guildKnown;
     private bool _inGuild;
     private string _guildName = string.Empty;
+    private bool _isSelected;
     private bool _playerKnown;
     private string _playerName = string.Empty;
     private ulong _level;
@@ -56,6 +59,30 @@ public sealed class AccountSession : INotifyPropertyChanged
     public AccountSession(string capturePath)
     {
         CapturePath = capturePath;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(capturePath));
+            if (document.RootElement.TryGetProperty("festical_status", out var status) &&
+                status.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                _loginStatus = status.GetString() ?? string.Empty;
+                _isInvalid = _loginStatus is "invalid" or "expired";
+            }
+
+            _guildKnown = document.RootElement.TryGetProperty("guild_known", out var guildKnown) &&
+                          guildKnown.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False &&
+                          guildKnown.GetBoolean();
+            _inGuild = document.RootElement.TryGetProperty("in_guild", out var inGuild) &&
+                       inGuild.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (document.RootElement.TryGetProperty("guild_name", out var guildName) &&
+                guildName.ValueKind == System.Text.Json.JsonValueKind.String)
+                _guildName = guildName.GetString() ?? string.Empty;
+        }
+        catch
+        {
+            _loginStatus = string.Empty;
+            _isInvalid = false;
+        }
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -100,6 +127,57 @@ public sealed class AccountSession : INotifyPropertyChanged
     {
         get => _isConnecting;
         set => Set(ref _isConnecting, value);
+    }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => Set(ref _isSelected, value);
+    }
+
+    public bool LoginRequired
+    {
+        get => _isInvalid;
+        set
+        {
+            if (Set(ref _isInvalid, value))
+            {
+                Raise(nameof(StatusText));
+                Raise(nameof(ActionText));
+                Raise(nameof(DisplayName));
+            }
+        }
+    }
+
+    public void MarkLoginInvalid(bool expired = false)
+    {
+        _loginStatus = expired ? "expired" : "invalid";
+        LoginRequired = true;
+    }
+
+    public void MarkLoginValid()
+    {
+        _loginStatus = string.Empty;
+        LoginRequired = false;
+    }
+
+    public void PersistLoginStatus()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            if (string.IsNullOrEmpty(_loginStatus))
+                root.Remove("festical_status");
+            else
+                root["festical_status"] = _loginStatus;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+        }
     }
 
     /// <summary>
@@ -321,6 +399,25 @@ public sealed class AccountSession : INotifyPropertyChanged
     }
 
     public bool ShowGuildStatus => IsConnected && GuildKnown;
+
+    public void PersistGuildState()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["guild_known"] = GuildKnown;
+            root["in_guild"] = InGuild;
+            root["guild_name"] = GuildName;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+            // Runtime state remains available even if the file cannot be updated.
+        }
+    }
 
     public string GuildStatusText => !GuildKnown
         ? Localizer.Instance["GuildUnknown"]
