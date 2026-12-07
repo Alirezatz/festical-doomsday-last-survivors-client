@@ -8,16 +8,16 @@ namespace FesticalDoomsday.Client.Views;
 
 public partial class GpcDirectLoginWindow : Window
 {
-    private readonly GpcDirectLoginService _loginService = new();
-    private readonly GpcDirectLoginContext _context;
+    private readonly DirectLogin _loginService = new();
+    private readonly DirectLoginContext _context;
     private readonly Action<string, string>? _report;
     private string _capturedEmail = string.Empty;
     private bool _exchanging;
-    public GpcDirectLoginWindow() : this(GpcDirectLoginService.CreateContext())
+    public GpcDirectLoginWindow() : this(DirectLogin.CreateContext())
     {
     }
 
-    public GpcDirectLoginWindow(GpcDirectLoginContext context,
+    public GpcDirectLoginWindow(DirectLoginContext context,
         Action<string, string>? report = null)
     {
         InitializeComponent();
@@ -35,7 +35,7 @@ public partial class GpcDirectLoginWindow : Window
         };
     }
 
-    public GpcLoginResult? Result { get; private set; }
+    public DirectLoginResult? Result { get; private set; }
 
     private async Task RestoreCookieJarAsync()
     {
@@ -46,7 +46,7 @@ public partial class GpcDirectLoginWindow : Window
         if (cookieManager is null)
             return;
 
-        foreach (var cookie in GpcDirectLoginService.ReadCookieJar(_context.ExistingCapturePath))
+        foreach (var cookie in DirectLogin.ReadCookieJar(_context.ExistingCapturePath))
             cookieManager.AddOrUpdateCookie(cookie);
         await Task.CompletedTask;
     }
@@ -81,7 +81,7 @@ public partial class GpcDirectLoginWindow : Window
     {
         try
         {
-            var entryUrl = GpcDirectLoginService.BuildEntryUrl(_context.Udid, _context.Uiid, _context.GameId);
+            var entryUrl = DirectLogin.BuildEntryUrl(_context.Udid, _context.Uiid, _context.GameId);
             var entryUri = new Uri(entryUrl);
             LoginWebView.Source = entryUri;
             LoginWebView.Navigate(entryUri);
@@ -169,9 +169,9 @@ public partial class GpcDirectLoginWindow : Window
 
     private void TryCaptureNavigationUrl(string? url)
     {
-        if (GpcDirectLoginService.TryExtractJwt(url ?? string.Empty, out var jwt))
+        if (DirectLogin.TryExtractJwt(url ?? string.Empty, out var jwt))
         {
-            if (GpcDirectLoginService.TryExtractEmail(jwt, out var email))
+            if (DirectLogin.TryExtractEmail(jwt, out var email))
                 _capturedEmail = email;
             _ = ExchangeCapturedJwtAsync(jwt);
         }
