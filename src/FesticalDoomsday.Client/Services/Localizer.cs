@@ -21,11 +21,13 @@ public sealed class Localizer : INotifyPropertyChanged
         ["Brand"] = ("FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
             "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT"),
         ["HeaderTitle"] = ("Multi-account manager", "مدیریت چند اکانت"),
+        ["WindowTitle"] = ("Festical Doomsday Last Survivors Client · v4.0.0",
+            "کلاینت Festical Doomsday Last Survivors · v4.0.0"),
         ["HeaderSubtitle"] = ("One window for every account: one shared backend, one shared console.",
             "همهٔ اکانت‌ها در یک پنجره: یک بک‌اند مشترک و یک کنسول مشترک."),
-        ["Version"] = ("v3.0.0", "v3.0.0"),
-        ["VersionTip"] = ("Festical Doomsday Last Survivors Client version 3.0.0",
-            "نسخهٔ ۳.۰.۰ کلاینت Festical Doomsday Last Survivors"),
+        ["Version"] = ("v4.0.0", "v4.0.0"),
+        ["VersionTip"] = ("Festical Doomsday Last Survivors Client version 4.0.0",
+            "نسخهٔ ۴.۰.۰ کلاینت Festical Doomsday Last Survivors"),
 
         ["SectionSetupDescription"] = ("Add account JSON files, then connect them, run alliance actions or point them at a custom server.",
             "فایل JSON اکانت‌ها را اضافه کن، سپس آن‌ها را وصل کن یا عملیات اتحاد را اجرا کن."),
@@ -35,6 +37,7 @@ public sealed class Localizer : INotifyPropertyChanged
             "ساخت JSON اکانت از فایل ضبط شبکهٔ pcap/pcapng"),
         ["ImportAccountsTip"] = ("Add existing account JSON files to the list",
             "افزودن فایل‌های JSON اکانت به فهرست"),
+        ["UpdateOpcodes"] = ("Update Client", "به‌روزرسانی کلاینت"),
 
         ["ConnectionGroup"] = ("Connection", "اتصال"),
         ["ConnectionHint"] = ("Every account in the list", "همهٔ اکانت‌های فهرست"),
@@ -118,6 +121,120 @@ public sealed class Localizer : INotifyPropertyChanged
         ["AutoBountyOn"] = ("Auto Bounty: ON", "Bounty خودکار: روشن"),
         ["AutoBountyTip"] = ("Keep starting Battle Royale (Bounty) for every connected account with 1 troop and 1 hero, waiting a human-like delay after each match",
             "برای همهٔ اکانت‌های متصل، بازی Battle Royale (Bounty) را پشت سر هم با ۱ نیرو و ۱ قهرمان شروع کن و بعد از هر بازی تأخیر انسانی بده"),
+        ["CityGrowthStart"] = ("Check upgrade plan", "بررسی برنامهٔ ارتقا"),
+        ["CityGrowthStop"] = ("Stop check", "توقف بررسی"),
+        ["CityGrowthTip"] = ("Compare current city and resources with the local building rules. This is read-only and never starts an upgrade.",
+            "وضعیت شهر و منابع را با قوانین محلی ساختمان‌ها مقایسه کن. این بررسی فقط‌خواندنی است و ارتقایی شروع نمی‌کند."),
+        ["CityGrowthTipRunning"] = ("Stop the current read-only city check.",
+            "بررسی فقط‌خواندنی شهر را متوقف کن."),
+        ["CityGrowthRunning"] = ("Checking local building rules against the current city and resources.",
+            "قوانین محلی ساختمان با وضعیت شهر و منابع مقایسه می‌شود."),
+        ["CityGrowthWaiting"] = ("Waiting for a city response. No upgrade will be sent.",
+            "در انتظار پاسخ وضعیت شهر؛ هیچ ارتقایی ارسال نمی‌شود."),
+        ["CityGrowthUnknown"] = ("City or resource data is unavailable; no recommendation was made.",
+            "اطلاعات شهر یا منابع در دسترس نیست؛ پیشنهادی ارائه نشد."),
+        ["CityGrowthStale"] = ("The city state changed. Run the read-only check again.",
+            "وضعیت شهر تغییر کرده است؛ بررسی فقط‌خواندنی را دوباره اجرا کن."),
+        ["CityGrowthConnectHint"] = ("Connect this account before checking its city.",
+            "برای بررسی شهر، ابتدا این اکانت را وصل کن."),
+        ["CityGrowthBusy"] = ("A city check is already in progress.",
+            "بررسی شهر در حال انجام است."),
+        ["CityGrowthStopped"] = ("Read-only city check stopped.",
+            "بررسی فقط‌خواندنی شهر متوقف شد."),
+        ["GrowUpButton"] = ("GrowUP", "GrowUP"),
+        ["GrowUpTip"] = ("Open GrowUP: automatically upgrade this account's city buildings one after another.",
+            "GrowUP را باز کن: ساختمان‌های شهر این اکانت به‌صورت خودکار و پشت‌سرهم ارتقا داده می‌شوند."),
+        ["GrowUpTipRunning"] = ("GrowUP is upgrading this account's city. Click GrowUP to see its status.",
+            "GrowUP در حال ارتقای شهر این اکانت است. برای دیدن وضعیتش روی GrowUP کلیک کن."),
+        ["GrowUpTitle"] = ("GrowUP", "GrowUP"),
+        ["GrowUpDescription"] = ("Choose what GrowUP should upgrade, then press Start. Buildings upgrade in priority order; active buffs and alliance help shorten the wait automatically.",
+            "انتخاب کن GrowUP چه چیزی را ارتقا بدهد، بعد Start را بزن. ساختمان‌ها به ترتیب اولویت ارتقا داده می‌شوند؛ باف‌های فعال و کمک هم‌اتحادی‌ها زمان انتظار را خودکار کم می‌کنند."),
+        ["GrowUpCity"] = ("city buildings (places missing ones too)", "ساختمان‌های شهر (ساختن ساختمون‌های جاافتاده هم)"),
+        ["GrowUpResearch"] = ("research lab (one technology at a time)", "آزمایشگاه تحقیق (هر بار یک تکنولوژی)"),
+        ["GrowUpHeroes"] = ("heroes (feed EXP manuals from the bag)", "قهرمان‌ها (تغذیه با کتاب EXP از کیف)"),
+        ["GrowUpHistory"] = ("Upgrades this session", "ارتقاهای این سشن"),
+        ["GrowUpStart"] = ("Start", "شروع"),
+        ["GrowUpStop"] = ("Stop", "توقف"),
+        ["GrowUpRunning"] = ("GrowUP is running.", "GrowUP در حال اجراست."),
+        ["GrowUpWaiting"] = ("Waiting for the city state…", "در انتظار وضعیت شهر…"),
+        ["GrowUpWaitingBuild"] = ("A building is under construction. GrowUP continues when it finishes.",
+            "ساختمانی در حال ساخت است. GrowUP بعد از اتمام ادامه می‌دهد."),
+        ["GrowUpWaitingResources"] = ("GrowUP is waiting for enough resources.",
+            "GrowUP در انتظار منابع کافی است."),
+        ["GrowUpUpgrading"] = ("GrowUP started an upgrade.", "GrowUP یک ارتقا را شروع کرد."),
+        ["GrowUpCreating"] = ("GrowUP is placing a new building.", "GrowUP در حال ساخت یک ساختمان جدید است."),
+        ["GrowUpWaitingResearch"] = ("GrowUP is waiting for the research lab.", "GrowUP در انتظار آزمایشگاه تحقیق است."),
+        ["GrowUpResearching"] = ("A technology is being researched.", "یک تکنولوژی در حال تحقیق است."),
+        ["GrowUpResearchDone"] = ("All research technologies are complete.", "همه تکنولوژی‌های تحقیق کامل شده‌اند."),
+        ["GrowUpWaitingHeroes"] = ("GrowUP is waiting to feed heroes.", "GrowUP در انتظار تغذیه قهرمان‌هاست."),
+        ["GrowUpHeroUpgrading"] = ("GrowUP is feeding a hero EXP manuals.", "GrowUP در حال تغذیه قهرمان با کتاب EXP است."),
+        ["GrowUpUnknown"] = ("City or resource data is unavailable; GrowUP will retry.",
+            "اطلاعات شهر یا منابع در دسترس نیست؛ GrowUP دوباره تلاش می‌کند."),
+        ["GrowUpNoTarget"] = ("Select at least one target (city, research lab or heroes) before starting GrowUP.",
+            "قبل از شروع GrowUP حداقل یک هدف (شهر، آزمایشگاه تحقیق یا قهرمان‌ها) انتخاب کن."),
+        ["GrowUpConnectHint"] = ("Connect this account before starting GrowUP.",
+            "قبل از شروع GrowUP ابتدا این اکانت را وصل کن."),
+        ["GrowUpStopped"] = ("GrowUP stopped.", "GrowUP متوقف شد."),
+        ["RefineryButton"] = ("Refinery", "Refinery"),
+        ["RefineryTip"] = ("Open the Refinery automation: harvest finished vats, collect the alloys and start refining on every empty vat.",
+            "اتوماسیون Refinery را باز کن: اسلات‌های تمام‌شده را برداشت می‌کند، آلیاژها را جمع می‌کند و در همه اسلات‌های خالی پالایش شروع می‌کند."),
+        ["RefineryTipRunning"] = ("Refinery automation is running for this account. Click Refinery to see its status.",
+            "اتوماسیون Refinery این اکانت در حال اجراست. برای دیدن وضعیتش روی Refinery کلیک کن."),
+        ["RefineryTitle"] = ("Refinery", "Refinery"),
+        ["RefineryDescription"] = ("Choose what the Refinery automation should do, then press Start. Finished vats are harvested at their ready time, alloys are collected into the bag, empty vats are refilled while seeds last, and the Refinery levels up when it can.",
+            "انتخاب کن اتوماسیون Refinery چه کاری انجام دهد، بعد Start را بزن. اسلات‌های تمام‌شده سر وقت برداشت می‌شوند، آلیاژها داخل Bag جمع می‌شوند، اسلات‌های خالی تا وقتی Seed هست پر می‌شوند و Refinery وقتی بتواند Level Up می‌شود."),
+        ["RefineryPlant"] = ("Refine empty vats", "پر کردن اسلات‌های خالی"),
+        ["RefineryHarvest"] = ("Harvest finished vats and collect alloys", "برداشت اسلات‌های تمام‌شده و جمع آلیاژها"),
+        ["RefineryLevelUp"] = ("Level up the Refinery when possible", "ارتقای سطح Refinery وقتی ممکن شد"),
+        ["RefineryStart"] = ("Start", "شروع"),
+        ["RefineryStop"] = ("Stop", "توقف"),
+        ["RefineryRunning"] = ("Refinery automation is running.", "اتوماسیون Refinery در حال اجراست."),
+        ["RefineryWaiting"] = ("Waiting for the Refinery state…", "در انتظار وضعیت Refinery…"),
+        ["RefineryHarvesting"] = ("Harvesting finished vats…", "در حال برداشت اسلات‌های تمام‌شده…"),
+        ["RefineryCollecting"] = ("Collecting the pending alloys into the bag…", "در حال جمع‌کردن آلیاژهای آماده داخل Bag…"),
+        ["RefineryPlanting"] = ("Starting to refine on the empty vats…", "در حال شروع پالایش در اسلات‌های خالی…"),
+        ["RefineryLeveling"] = ("Raising the Refinery level…", "در حال ارتقای سطح Refinery…"),
+        ["RefineryWaitingResources"] = ("No ore seeds are available for the empty vats yet.",
+            "هنوز Seed کافی برای اسلات‌های خالی موجود نیست."),
+        ["RefineryNoRefinery"] = ("This account has no Refinery building yet.",
+            "این اکانت هنوز ساختمان Refinery ندارد."),
+        ["RefineryConnectHint"] = ("Connect this account before starting the Refinery automation.",
+            "قبل از شروع اتوماسیون Refinery ابتدا این اکانت را وصل کن."),
+        ["RefineryStopped"] = ("Refinery automation stopped.", "اتوماسیون Refinery متوقف شد."),
+        ["RefineryDetails"] = ("Level {0} · EXP {1} · vats: {2} total, {3} empty, {4} refining, {5} ready{6}",
+            "سطح {0} · EXP {1} · اسلات‌ها: کل {2}، خالی {3}، در حال پالایش {4}، آماده {5}{6}"),
+        ["RefineryNextReady"] = (" · next ready at {0}", " · بعدی آماده در {0}"),
+        ["AccountStats"] = ("Account Statistics", "آمار اکانت"),
+        ["AccountStatsTip"] = ("Open this account's statistics since it connected: power growth, gathered resources, Alliance Fort claims and upgrades.",
+            "آمار این اکانت از زمان اتصال را باز کن: رشد قدرت، منابع جمع‌شده، برداشت‌های دژ اتحاد و ارتقاها."),
+        ["StatsConnectedSince"] = ("Connected since", "متصل از"),
+        ["StatsDuration"] = ("Connected for", "مدت اتصال"),
+        ["StatsPower"] = ("Power (Might)", "قدرت (Might)"),
+        ["StatsResources"] = ("Resources", "منابع"),
+        ["StatsGathered"] = ("Gathered by marches", "جمع‌شده توسط مارچ‌ها"),
+        ["StatsFromAllianceFort"] = ("From Alliance Fort", "از دژ اتحاد"),
+        ["StatsAllianceFortClaims"] = ("Alliance Fort claims", "برداشت‌های دژ اتحاد"),
+        ["StatsClaimsThisSession"] = ("claims this session", "برداشت در این سشن"),
+        ["StatsTotal"] = ("Total", "مجموع"),
+        ["StatsGatherShare"] = ("share of all gathered", "سهم از کلِ جمع‌شده"),
+        ["StatsMarchReturns"] = ("Marches returned", "مارچ‌های برگشته"),
+        ["StatsRecentGathers"] = ("Recent gathers", "جمع‌آوری‌های اخیر"),
+        ["StatsPowerChanges"] = ("Power changes", "تغییرات قدرت"),
+        ["StatsUpgrades"] = ("Building upgrades", "ارتقای ساختمان‌ها"),
+        ["StatsResearchUpgrades"] = ("Research upgrades", "ارتقای تحقیقات"),
+        ["StatsHeroUpgrades"] = ("Hero upgrades", "ارتقای قهرمان‌ها"),
+        ["StatsRefresh"] = ("Refresh", "بروزرسانی"),
+        ["StatsNotConnected"] = ("Connect this account to collect statistics.", "این اکانت را وصل کن تا آمار جمع شود."),
+        ["StatsBaseline"] = ("at connect", "هنگام اتصال"),
+        ["StatsNow"] = ("now", "الان"),
+        ["StatsSlot"] = ("slot", "اسلات"),
+        ["StatsBuilding"] = ("building", "ساختمان"),
+        ["StatsNoData"] = ("No data yet for this session.", "برای این سشن هنوز داده‌ای ثبت نشده است."),
+        ["GrowUpKingdomBuff"] = ("Kingdom buff: #{0} (construction {1}% faster{2})",
+            "باف پادشاهی: #{0} (ساخت‌وساز {1}% سریع‌تر{2})"),
+        ["GrowUpBuildingWorking"] = ("{0}: level {1} → {2}", "{0}: سطح {1} → {2}"),
+        ["GrowUpTechWorking"] = ("Research: {0} → level {1}", "تحقیق: {0} → سطح {1}"),
+        ["GrowUpHeroWorking"] = ("Hero: {0} → level {1}", "قهرمان: {0} → سطح {1}"),
 
         ["HelpSpeedTitle"] = ("Help speed", "سرعت کمک"),
         ["HelpModeHuman"] = ("Human-like", "شبیه‌ساز انسانی"),
@@ -129,6 +246,9 @@ public sealed class Localizer : INotifyPropertyChanged
         ["HelpModeInstant"] = ("Instant", "بدون تاخیر"),
         ["HelpModeInstantTip"] = ("Send help the moment an alliance member asks, with no delay",
             "در لحظه کمک خواستن هم‌اتحادی، بدون هیچ تاخیری کمک ارسال می‌شود"),
+        ["HelpModeDisabled"] = ("Disabled", "غیرفعال"),
+        ["HelpModeDisabledTip"] = ("Do not automatically help alliance members",
+            "کمک خودکار به هم‌اتحادی‌ها متوقف می‌شود"),
 
         ["ServerGroup"] = ("Server", "سرور"),
         ["CustomServerLabel"] = ("Custom server host / IP", "میزبان یا IP سرور سفارشی"),
@@ -178,6 +298,8 @@ public sealed class Localizer : INotifyPropertyChanged
         ["StatusOnline"] = ("ONLINE", "متصل"),
         ["StatusOffline"] = ("OFFLINE", "قطع"),
         ["StatusConnecting"] = ("CONNECTING", "در حال اتصال"),
+        ["DisplayConnected"] = ("Connected", "متصل"),
+        ["DisplayConnecting"] = ("Connecting", "در حال اتصال"),
         ["ActionConnect"] = ("Connect", "اتصال"),
         ["ActionDisconnect"] = ("Disconnect", "قطع اتصال"),
         ["ActionConnecting"] = ("Connecting…", "در حال اتصال…"),
@@ -222,6 +344,8 @@ public sealed class Localizer : INotifyPropertyChanged
         ["TransportSend"] = ("Send", "ارسال"),
         ["TransportSending"] = ("Sending…", "در حال ارسال…"),
         ["TransportMax"] = ("Max", "حداکثر"),
+        ["TransportQuarter"] = ("25%", "۲۵٪"),
+        ["TransportHalf"] = ("50%", "۵۰٪"),
         ["TransportTaxLine"] = ("Tax {0} · {1}", "مالیات {0} · {1}"),
         ["TransportReceiveLine"] = ("the receiver gets {0}", "گیرنده {0} می‌گیرد"),
         ["TransportTargetSelf"] = ("this account itself", "خود همین اکانت"),
@@ -230,6 +354,7 @@ public sealed class Localizer : INotifyPropertyChanged
         ["TransportTargetRemaining"] = ("It can still receive {0} today", "امروز {0} دیگر می‌تواند دریافت کند"),
         ["TransportSupplyUsed"] = ("Sent today: {0} of {1}", "ارسال‌شدهٔ امروز: {0} از {1}"),
         ["TransportNeedTarget"] = ("Enter the Commander ID of the receiver.", "شناسهٔ فرماندهٔ گیرنده را وارد کن."),
+        ["TransportNeedAmount"] = ("Enter the amount to send first.", "ابتدا مقدار ارسال را وارد کن."),
         ["TransportTargetNoBuilding"] = ("The target does not have a Trading Post. Unable to send resources.",
             "گیرنده هنوز Trading Post ندارد و نمی‌تواند منابع بگیرد."),
         ["TransportTargetNotFound"] = ("That Commander is not among the castles this session loaded. Open the map around them once, then try again.",
@@ -269,14 +394,63 @@ public sealed class Localizer : INotifyPropertyChanged
         ["AutoFarmDeveloperMode"] = ("Developer Mode", "Developer Mode"),
         ["AutoFarmDeveloperModeTip"] = ("Show every march event in detail: dispatch, arrival, return, errors.",
             "نمایش جزئیات هر مارچ: خروج، رسیدن، بازگشت و خطاها."),
+        ["AutoFarmAutoDisconnect"] = ("Auto Disconnect For Next Farm", "قطع اتصال خودکار برای فارم بعدی"),
+        ["AutoFarmAutoDisconnectTip"] = ("Once every march is gathering, disconnect this account and reconnect shortly before the earliest march is due home, then farm on.",
+            "وقتی همه‌ی مارچ‌ها وارد مزرعه شدند، این اکانت را قطع می‌کند و کمی قبل از رسیدن زودترین مارچ به قلعه دوباره وصل می‌شود و فارم ادامه پیدا می‌کند."),
+        ["AutoCollectRewards"] = ("Auto Collect Rewards", "جمع‌آوری خودکار جوایز"),
+        ["AutoCollectRewardsTip"] = ("Open Auto Collect Rewards: every 30 minutes, collect Alliance Fort resources, alliance gifts, activity rewards and shop rewards on every connected account, one account at a time.",
+            "جمع‌آوری خودکار جوایز را باز کن: هر ۳۰ دقیقه منابع دژ اتحاد، هدایای اتحاد، جوایز اکتیویتی و جوایز فروشگاه را روی اکانت‌های متصل یکی‌یکی جمع می‌کند."),
+        ["AllianceGiftCollect"] = ("Alliance Gifts + Fort", "هدایای اتحاد + دژ"),
+        ["Apply"] = ("Apply", "اعمال"),
+        ["AutoCollectRewardsOn"] = ("Auto Collect Rewards is on: rewards are collected every 30 minutes on every connected account.",
+            "جمع‌آوری خودکار جوایز روشن است: جوایز هر ۳۰ دقیقه روی همه‌ی اکانت‌های متصل جمع‌آوری می‌شود."),
+        ["AutoCollectRewardsOff"] = ("Auto Collect Rewards is off.", "جمع‌آوری خودکار جوایز خاموش است."),
+        ["GiftCollectPassDone"] = ("Reward collection finished: {0} account(s) collected, {1} skipped, {2} failed.",
+            "جمع‌آوری جوایز تمام شد: {0} اکانت جمع‌آوری کرد، {1} رد شد، {2} ناموفق."),
+        ["GiftCollectResult"] = ("Reward collect ({0}): {1} alliance gifts, {2} activity rewards, {3} shop rewards, {4} Alliance Fort claims.",
+            "جمع‌آوری جوایز ({0}): {1} هدیه‌ی اتحاد، {2} جایزه‌ی اکتیویتی، {3} جایزه‌ی فروشگاه، {4} برداشت دژ اتحاد."),
+        ["AllianceTechnology"] = ("Alliance Technology", "تکنولوژی اتحاد"),
+        ["AllianceTechnologyTip"] = ("Open Alliance Technology: every hour, donate all available donation chances to the alliance-recommended (marked) technology on every connected account, one account at a time. If none is marked, a technology that is not full yet is used.",
+            "تکنولوژی اتحاد را باز کن: هر ساعت روی همه‌ی اکانت‌های متصل، همه‌ی چانس‌های دونیت موجود به تکنولوژی علامت‌خورده‌ی اتحاد یکی‌یکی دونیت می‌شود. اگر هیچ‌کدام علامت نخورده باشد، تکنولوژی‌ای که هنوز پر نیست انتخاب می‌شود."),
+        ["AllianceTechDonate"] = ("Alliance Technology Donate", "دونیت تکنولوژی اتحاد"),
+        ["AllianceTechnologyOn"] = ("Alliance Technology is on: every hour, all available donation chances will be donated to the marked technology on every connected account.",
+            "تکنولوژی اتحاد روشن است: هر ساعت همه‌ی چانس‌های دونیت موجود روی همه‌ی اکانت‌های متصل به تکنولوژی علامت‌خورده دونیت می‌شود."),
+        ["AllianceTechnologyOff"] = ("Alliance Technology is off.", "تکنولوژی اتحاد خاموش است."),
+        ["AllianceTechPassDone"] = ("Alliance Technology finished: {0} account(s) donated {1} time(s), {2} skipped, {3} failed.",
+            "تکنولوژی اتحاد تمام شد: {0} اکانت {1} بار دونیت کرد، {2} رد شد، {3} ناموفق."),
+        ["AllianceTechResult"] = ("Alliance Technology ({0}): {1} donation(s) to #{2}.",
+            "تکنولوژی اتحاد ({0}): {1} بار دونیت به #{2}."),
         ["AutoFarmMarchHome"] = ("Slot {0}: the march is back home; the slot can march again.",
             "اسلات {0}: نیرو به خانه برگشت؛ اسلات می‌تواند دوباره اعزام شود."),
         ["AutoFarmHumanWait"] = ("Slot {0}: waiting for the human-simulated pause ({1}).",
             "اسلات {0}: انتظار برای تاخیر شبیه‌ساز انسانی ({1})."),
-        ["AutoFarmVehicleSquareTip"] = ("Vehicle (optional) — drag one from the army list; until then no vehicle rides along.",
-            "ماشین (اختیاری) — یکی را از لیست ارتش بکش روی این مربع؛ تا انتخاب نکنی هیچ ماشینی همراه مارش نمی‌رود."),
+        ["AutoFarmVehicleSquareTip"] = ("Vehicle (optional) — click this square to select it, then click a vehicle in the army list; until then no vehicle rides along.",
+            "ماشین (اختیاری) — روی این مربع کلیک کن تا انتخاب شود، بعد در لیست ارتش روی یک ماشین کلیک کن؛ تا انتخاب نکنی هیچ ماشینی همراه مارش نمی‌رود."),
+        ["AutoFarmHeroSquareTip"] = ("Hero — click this square to select it, then click a hero in the list.",
+            "قهرمان — روی این مربع کلیک کن تا انتخاب شود، بعد در لیست روی یک قهرمان کلیک کن."),
+        ["AutoFarmTroopSquareTip"] = ("Troop — click this square to select it, then click a troop in the army list.",
+            "نیرو — روی این مربع کلیک کن تا انتخاب شود، بعد در لیست ارتش روی یک نیرو کلیک کن."),
+        ["AutoFarmPickHeroSquareFirst"] = ("Click a hero square on a card first (it gets a coloured box), then click a hero here to place it.",
+            "اول روی یکی از مربع‌های قهرمان کلیک کن (دورش کادر رنگی می‌آید)، بعد برای گذاشتنش روی یک قهرمان در لیست کلیک کن."),
+        ["AutoFarmPickTroopSquareFirst"] = ("Click the troop or vehicle square on a card first (it gets a coloured box), then click a unit here to place it.",
+            "اول روی مربع نیرو یا ماشین کلیک کن (دورش کادر رنگی می‌آید)، بعد برای گذاشتنش روی یک نیرو در لیست کلیک کن."),
+        ["AutoFarmSquarePickedHero"] = ("Slot {0} hero {1} selected — click a hero in the list to place it; click another hero to replace it.",
+            "اسلات {0} قهرمان {1} انتخاب شد — برای گذاشتن روی یک قهرمان در لیست کلیک کن؛ روی قهرمان دیگری کلیک کنی جایگزین می‌شود."),
+        ["AutoFarmSquarePickedTroop"] = ("Slot {0} troop selected — click a troop in the army list to place it; click another troop to replace it.",
+            "اسلات {0} نیرو انتخاب شد — برای گذاشتن روی یک نیرو در لیست کلیک کن؛ روی نیروی دیگری کلیک کنی جایگزین می‌شود."),
+        ["AutoFarmSquarePickedVehicle"] = ("Slot {0} vehicle selected — click a vehicle in the army list to place it; click another vehicle to replace it.",
+            "اسلات {0} ماشین انتخاب شد — برای گذاشتن روی یک ماشین در لیست کلیک کن؛ روی ماشین دیگری کلیک کنی جایگزین می‌شود."),
         ["AutoFarmVehicleOnly"] = ("Only a vehicle can sit on this square; that unit was ignored.",
             "روی این مربع فقط ماشین می‌نشیند؛ آن یونیت نادیده گرفته شد."),
+        ["AutoFarmSpecialVehicles"] = ("Special vehicles (Custom Hub)", "ماشین‌های ویژه (Custom Hub)"),
+        ["AutoFarmSpecialVehicleNote"] = ("Permanent · reusable in every march",
+            "دائمی · در هر اعزام قابل استفاده"),
+        ["AutoFarmSpecialVehicleNotOwned"] = ("That special vehicle is not owned by this account (Custom Hub vehicle missing); it was ignored.",
+            "آن ماشین ویژه متعلق به این اکانت نیست (ماشین Custom Hub موجود نیست)؛ نادیده گرفته شد."),
+        ["AutoFarmSpecialVehicleLineNamed"] = ("{0} #{1} · special",
+            "{0} #{1} · ویژه"),
+        ["AutoFarmSpecialVehicleLine"] = ("Special vehicle #{0}",
+            "ماشین ویژه #{0}"),
         ["AutoFarmTitle"] = ("Auto Farm", "فارم خودکار"),
         ["AutoFarmSubtitle"] = ("Auto Farm · {0}", "فارم خودکار · {0}"),
         ["AutoFarmPlan"] = ("AUTO FARM", "فارم خودکار"),
@@ -290,10 +464,6 @@ public sealed class Localizer : INotifyPropertyChanged
         ["AutoFarmSavedOff"] = ("Saved. Auto Farm is OFF.", "ذخیره شد. فارم خودکار خاموش است."),
         ["AutoFarmSaveFailed"] = ("Could not save the Auto Farm plan: {0}",
             "ذخیرهٔ برنامهٔ فارم خودکار ناموفق بود: {0}"),
-        ["AutoFarmAllianceOnly"] = ("Saved. This session is Alliance-only (world unavailable); Auto Farm cannot run here. Reconnect to the full world to use it.",
-            "ذخیره شد. این نشست فقط Alliance است (جهان در دسترس نیست)؛ فارم خودکار اینجا اجرا نمی‌شود. برای استفاده دوباره به جهان وصل شو."),
-        ["AutoFarmAllianceOnlySession"] = ("This session is Alliance-only — the world is unavailable, so Auto Farm cannot run. Reconnect to the full world to use it.",
-            "این نشست فقط Alliance است — جهان در دسترس نیست و فارم خودکار اجرا نمی‌شود. برای استفاده دوباره به جهان وصل شو."),
         ["AutoFarmDispatchPending"] = ("Slot {0}: waiting for the march to reach the node (the map shows it free until arrival).",
             "اسلات {0}: منتظر رسیدن اعزام به گره است (تا رسیدن، نقشه گره را آزاد نشان می‌دهد)."),
         ["AutoFarmSlotReturning"] = ("Slot {0}: the node is depleted; the march is on its way back.",
@@ -304,7 +474,15 @@ public sealed class Localizer : INotifyPropertyChanged
         ["AutoFarmSlotOn"] = ("ON", "روشن"),
         ["AutoFarmSlotOff"] = ("OFF", "خاموش"),
         ["AutoFarmSlotLocked"] = ("Unlocks at Castle Lv {0}", "از سطح قلعهٔ {0} باز می‌شود"),
+        ["AutoFarmInvalidField"] = ("Enter a valid {0}.", "{0} معتبر وارد کن."),
+        ["AutoFarmChooseResource"] = ("Choose a resource for every configured slot.", "برای هر اسلات پیکربندی‌شده یک منبع انتخاب کن."),
         ["AutoFarmCastleLevel"] = ("Castle level", "سطح قلعه"),
+        ["AutoFarmNodeLevel"] = ("Node level", "سطح گره"),
+        ["AutoFarmHeroOneId"] = ("Hero 1 ID", "شناسهٔ قهرمان ۱"),
+        ["AutoFarmHeroTwoId"] = ("Hero 2 ID", "شناسهٔ قهرمان ۲"),
+        ["AutoFarmTroopId"] = ("Troop ID", "شناسهٔ نیرو"),
+        ["AutoFarmVehicleId"] = ("Vehicle ID", "شناسهٔ وسیله"),
+        ["AutoFarmResourceField"] = ("Resource", "منبع"),
         ["AutoFarmVip"] = ("+1 slot (VIP 6+)", "+۱ اسلات (VIP ۶ به بالا)"),
         ["AutoFarmVipOn"] = ("VIP slot is counted", "اسلات VIP حساب شده"),
         ["AutoFarmSlots"] = ("{0} of {1} march slots open · one march carries {2}",
@@ -356,6 +534,8 @@ public sealed class Localizer : INotifyPropertyChanged
             "اسلات {0}: گره آزاد {1} در نمای نقشه پیدا نشد؛ دوباره تلاش می‌شود."),
         ["AutoFarmWaitingFormation"] = ("Slot {0}: waiting for its selected heroes, troops or vehicle to become available.",
             "اسلات {0}: منتظر آزاد شدن قهرمان، نیرو یا وسیلهٔ انتخاب‌شده است."),
+        ["AutoFarmWaitingMarchHome"] = ("Slot {0}: the previous march is still out; the next dispatch waits until it is home.",
+            "اسلات {0}: نیروی قبلی هنوز بیرون است؛ اعزام بعدی پس از بازگشت آن انجام می‌شود."),
         ["AutoFarmReturned"] = ("Slot {0}: the march returned; searching for another node.",
             "اسلات {0}: نیرو برگشت؛ جست‌وجو برای گره بعدی آغاز شد."),
         ["AutoFarmDispatchError"] = ("Slot {0}: {1}",
@@ -397,7 +577,8 @@ public sealed class Localizer : INotifyPropertyChanged
         ["DialogDisconnect"] = ("Disconnect", "قطع اتصال")
     };
 
-    private bool _isPersian;
+    private volatile bool _isPersian;
+    private SynchronizationContext? _uiContext;
 
     /// <summary>True when the window shows Persian.</summary>
     public bool IsPersian => _isPersian;
@@ -414,6 +595,32 @@ public sealed class Localizer : INotifyPropertyChanged
     /// <summary>Switches the language of the whole application.</summary>
     public void SetLanguage(bool persian)
     {
+        var currentContext = SynchronizationContext.Current;
+        if (currentContext is not null)
+            Interlocked.CompareExchange(ref _uiContext, currentContext, null);
+        var uiContext = Volatile.Read(ref _uiContext);
+
+        if (uiContext is not null &&
+            !ReferenceEquals(uiContext, currentContext))
+        {
+            // A dispatcher context from a NEWER UI session (headless tests
+            // recreate the application/dispatcher per test) must be adopted,
+            // not treated as a background caller posting to a dead context.
+            if (!IsDispatcherContext(currentContext))
+            {
+                uiContext.Post(
+                    static state =>
+                    {
+                        var request = (SetLanguageRequest)state!;
+                        request.Target.SetLanguage(request.Persian);
+                    },
+                    new SetLanguageRequest(this, persian));
+                return;
+            }
+
+            Volatile.Write(ref _uiContext, currentContext);
+        }
+
         var changed = _isPersian != persian;
         _isPersian = persian;
         // The notification is sent even when the language did not change: a
@@ -423,6 +630,20 @@ public sealed class Localizer : INotifyPropertyChanged
         if (changed)
             LanguageChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    // Core cannot reference the UI frameworks, so a dispatcher
+    // SynchronizationContext is recognized by type name: Avalonia's
+    // AvaloniaSynchronizationContext and WPF's
+    // System.Windows.Threading.DispatcherSynchronizationContext.
+    private static bool IsDispatcherContext(SynchronizationContext? context)
+    {
+        var name = context?.GetType().FullName;
+        return name is not null &&
+            (name.StartsWith("Avalonia", StringComparison.Ordinal) ||
+             name.Contains("DispatcherSynchronizationContext", StringComparison.Ordinal));
+    }
+
+    private sealed record SetLanguageRequest(Localizer Target, bool Persian);
 
     /// <summary>Picks one of two texts for code that is not bound to a key.</summary>
     public string T(string english, string persian) => _isPersian ? persian : english;

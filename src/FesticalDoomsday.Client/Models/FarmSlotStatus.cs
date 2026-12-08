@@ -13,17 +13,19 @@ public sealed class FarmSlotStatus : INotifyPropertyChanged
 {
     private string _text = string.Empty;
     private string _level = "info";
+    private Func<string>? _textFactory;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public string Text
     {
-        get => _text;
+        get => _textFactory?.Invoke() ?? _text;
         set
         {
-            if (_text == value)
+            if (_text == value && _textFactory is null)
                 return;
             _text = value;
+            _textFactory = null;
             Raise();
         }
     }
@@ -40,13 +42,22 @@ public sealed class FarmSlotStatus : INotifyPropertyChanged
         }
     }
 
-    public void Set(string text, string level)
+    public void Set(string text, string level, Func<string>? textFactory = null)
     {
-        Text = text;
+        _textFactory = textFactory;
+        _text = text;
+        Raise(nameof(Text));
         Level = level;
     }
 
-    public void Clear() => Set(string.Empty, "info");
+    public void Clear()
+    {
+        _textFactory = null;
+        Set(string.Empty, "info");
+    }
+
+    /// <summary>Re-render a factory-backed text in the current language.</summary>
+    public void RefreshLocalizedText() => Raise(nameof(Text));
 
     private void Raise([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));

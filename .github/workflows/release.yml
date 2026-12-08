@@ -9,8 +9,22 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    name: Test desktop frontends and Core
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore
+        run: dotnet restore FesticalDoomsdayClient.sln
+      - name: Test
+        run: dotnet test tests/FesticalDoomsday.Client.Tests/FesticalDoomsday.Client.Tests.csproj --configuration Release --no-restore
+
   publish:
     name: Publish ${{ matrix.name }}
+    needs: test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -20,26 +34,26 @@ jobs:
             os: windows-latest
             rid: win-x64
             folder: windows-x64
-            archive: FesticalDoomsdayClient-windows-x64.zip
-            cli_archive: FesticalDoomsdayClient.Cli-windows-x64.zip
+            archive: FesticalDoomsdayClient-windows-x64.7z
+            cli_archive: FesticalDoomsdayClient.Cli-windows-x64.7z
           - name: Linux x64
             os: ubuntu-latest
             rid: linux-x64
             folder: linux-x64
-            archive: FesticalDoomsdayClient-linux-x64.tar.gz
-            cli_archive: FesticalDoomsdayClient.Cli-linux-x64.tar.gz
+            archive: FesticalDoomsdayClient-linux-x64.7z
+            cli_archive: FesticalDoomsdayClient.Cli-linux-x64.7z
           - name: macOS arm64
             os: macos-latest
             rid: osx-arm64
             folder: macos-arm64
-            archive: FesticalDoomsdayClient-macos-arm64.tar.gz
-            cli_archive: FesticalDoomsdayClient.Cli-macos-arm64.tar.gz
+            archive: FesticalDoomsdayClient-macos-arm64.7z
+            cli_archive: FesticalDoomsdayClient.Cli-macos-arm64.7z
           - name: macOS x64
             os: macos-15-intel
             rid: osx-x64
             folder: macos-x64
-            archive: FesticalDoomsdayClient-macos-x64.tar.gz
-            cli_archive: FesticalDoomsdayClient.Cli-macos-x64.tar.gz
+            archive: FesticalDoomsdayClient-macos-x64.7z
+            cli_archive: FesticalDoomsdayClient.Cli-macos-x64.7z
 
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +61,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+
+      - name: Install 7-Zip on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y 7zip
+
+      - name: Install 7-Zip on macOS
+        if: runner.os == 'macOS'
+        run: brew install sevenzip
 
       - name: Publish (self contained, single file)
         run: >
@@ -57,6 +79,7 @@ jobs:
           -p:PublishSingleFile=true
           -p:IncludeNativeLibrariesForSelfExtract=true
           -p:DebugType=none
+          -p:PublishTrimmed=false
           --output artifacts/${{ matrix.folder }}
 
       - name: Publish CLI (self contained, single file)
@@ -74,18 +97,20 @@ jobs:
       - name: Package
         shell: bash
         run: |
+          set -euo pipefail
+          SEVENZIP="$(command -v 7z || command -v 7zz)"
+          APP_BINARY="FesticalDoomsdayClient"
+          CLI_BINARY="FesticalDoomsdayClient.Cli"
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            APP_BINARY="${APP_BINARY}.exe"
+            CLI_BINARY="${CLI_BINARY}.exe"
+          fi
           cd artifacts/${{ matrix.folder }}
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            7z a -tzip "../${{ matrix.archive }}" ./*
-          else
-            tar -czf "../${{ matrix.archive }}" ./*
-          fi
+          test -d "App Data/Il2CppDumper"
+          "$SEVENZIP" a -t7z "../${{ matrix.archive }}" "$APP_BINARY" "App Data"
           cd ../${{ matrix.folder }}-cli
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            7z a -tzip "../${{ matrix.cli_archive }}" ./*
-          else
-            tar -czf "../${{ matrix.cli_archive }}" ./*
-          fi
+          test -d "App Data/Il2CppDumper"
+          "$SEVENZIP" a -t7z "../${{ matrix.cli_archive }}" "$CLI_BINARY" "App Data"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -94,9 +119,11 @@ jobs:
           path: |
             artifacts/${{ matrix.archive }}
             artifacts/${{ matrix.cli_archive }}
+          if-no-files-found: error
 
   publish-wpf:
     name: Publish Windows WPF client
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -119,13 +146,23 @@ jobs:
 
       - name: Package WPF client
         shell: pwsh
-        run: Compress-Archive -Path artifacts/windows-x64-wpf/* -DestinationPath artifacts/FesticalDoomsdayClient.Wpf-windows-x64.zip -Force
+        run: |
+          Push-Location "artifacts/windows-x64-wpf"
+          if (-not (Test-Path "App Data/Il2CppDumper")) {
+            throw "App Data/Il2CppDumper is missing from the WPF publish output."
+          }
+          7z a -t7z "../FesticalDoomsdayClient.Wpf-windows-x64.7z" "FesticalDoomsdayClient.Wpf.exe" "App Data"
+          if ($LASTEXITCODE -ne 0) {
+            throw "7-Zip failed to create the WPF release archive."
+          }
+          Pop-Location
 
       - name: Upload WPF artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-x64-wpf
-          path: artifacts/FesticalDoomsdayClient.Wpf-windows-x64.zip
+          path: artifacts/FesticalDoomsdayClient.Wpf-windows-x64.7z
+          if-no-files-found: error
 
   release:
     needs: [publish, publish-wpf]

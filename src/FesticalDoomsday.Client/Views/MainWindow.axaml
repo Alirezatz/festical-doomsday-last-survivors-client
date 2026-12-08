@@ -5,7 +5,7 @@
         xmlns:views="clr-namespace:FesticalDoomsday.Client.Views;assembly=FesticalDoomsdayClient"
         x:Class="FesticalDoomsday.Client.Views.MainWindow"
         x:DataType="views:MainWindow"
-        Title="Festical Doomsday Last Survivors Client · v3.0.0"
+        Title="{loc:Loc Key=WindowTitle}"
         Width="1220" Height="940"
         MinWidth="980" MinHeight="700"
         Background="{StaticResource WindowBackgroundBrush}"
@@ -43,12 +43,12 @@
                         ClipToBounds="True">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <TextBlock Classes="brand" Text="{loc:Loc Key=Brand}" VerticalAlignment="Center" />
-                    <Border Background="{StaticResource SurfaceBrush}"
-                            BorderBrush="{StaticResource AccentBrush}" BorderThickness="1"
+                    <Border Background="{StaticResource VersionBadgeBrush}"
+                            BorderBrush="{StaticResource VersionBadgeBrush}" BorderThickness="1"
                             CornerRadius="6" Padding="6,1" VerticalAlignment="Center"
                             ToolTip.Tip="{loc:Loc Key=VersionTip}">
                         <TextBlock Text="{loc:Loc Key=Version}" FontSize="9.5" FontWeight="Bold"
-                                   Foreground="{StaticResource AccentLightTextBrush}"
+                                   Foreground="{StaticResource VersionBadgeTextBrush}"
                                    VerticalAlignment="Center" />
                     </Border>
                 </StackPanel>
@@ -179,12 +179,15 @@
                 <Border Grid.Row="1" Height="1" Background="{StaticResource AccentRuleBrush}"
                         Margin="0,14,0,0" />
 
-                <Grid Grid.Row="2" Margin="0,12,0,0" ColumnDefinitions="Auto,*">
+                <Grid Grid.Row="2" Margin="0,12,0,0" ColumnDefinitions="Auto,*,Auto">
                     <Border x:Name="StatusDot" Width="6" Height="6" CornerRadius="3"
                             Background="{StaticResource MutedBrush}" VerticalAlignment="Top"
                             Margin="0,5,0,0" />
                     <TextBlock x:Name="StatusLine" Grid.Column="1" Classes="caption"
                                TextWrapping="Wrap" Margin="9,0,0,0" />
+                    <Button x:Name="UpdateOpcodesButton" Grid.Column="2" Classes="secondary"
+                            Content="{loc:Loc Key=UpdateOpcodes}" Margin="12,0,0,0"
+                            Click="UpdateOpcodes_Click" />
                 </Grid>
             </Grid>
         </Border>
@@ -200,6 +203,8 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -230,17 +235,33 @@
                                  Checked="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeInstantTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeInstant}" />
+                    <RadioButton x:Name="HelpModeDisabledButton" GroupName="AllianceHelpMode"
+                                 Tag="disabled"
+                                 Content="{loc:Loc Key=HelpModeDisabled}" Margin="0,0,8,0"
+                                 Checked="HelpMode_Checked"
+                                 ToolTip.Tip="{loc:Loc Key=HelpModeDisabledTip}"
+                                 AutomationProperties.Name="{loc:Loc Key=HelpModeDisabled}" />
                 </StackPanel>
                 <Button x:Name="AutoBountyButton" Grid.Column="3" Classes="secondary"
                         Content="{loc:Loc Key=AutoBounty}" Margin="0,0,8,0"
                         Click="AutoBounty_Click"
                         ToolTip.Tip="{loc:Loc Key=AutoBountyTip}"
                         AutomationProperties.Name="{loc:Loc Key=AutoBounty}" />
-                <Button Grid.Column="4" x:Name="BuildCaptureButton" Classes="secondary"
+                <Button x:Name="AutoCollectRewardsButton" Grid.Column="4" Classes="secondary"
+                        Content="{loc:Loc Key=AutoCollectRewards}" Margin="0,0,8,0"
+                        Click="AutoCollectRewards_Click"
+                        ToolTip.Tip="{loc:Loc Key=AutoCollectRewardsTip}"
+                        AutomationProperties.Name="{loc:Loc Key=AutoCollectRewards}" />
+                <Button x:Name="AllianceTechnologyButton" Grid.Column="5" Classes="secondary"
+                        Content="{loc:Loc Key=AllianceTechnology}" Margin="0,0,8,0"
+                        Click="AllianceTechnology_Click"
+                        ToolTip.Tip="{loc:Loc Key=AllianceTechnologyTip}"
+                        AutomationProperties.Name="{loc:Loc Key=AllianceTechnology}" />
+                <Button Grid.Column="6" x:Name="BuildCaptureButton" Classes="secondary"
                         Content="{loc:Loc Key=BuildCapture}"
                         Margin="0,0,8,0" Click="BuildCapture_Click"
                         ToolTip.Tip="{loc:Loc Key=BuildCaptureTip}" />
-                <Button Grid.Column="5" Content="{loc:Loc Key=ImportAccounts}"
+                <Button Grid.Column="7" Content="{loc:Loc Key=ImportAccounts}"
                         Click="ImportAccount_Click" ToolTip.Tip="{loc:Loc Key=ImportAccountsTip}" />
             </Grid>
 
@@ -259,7 +280,7 @@
                                         Classes.connected="{Binding IsConnected}"
                                         Classes.connecting="{Binding IsConnecting}">
                                     <StackPanel Spacing="10">
-                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
+                                        <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto">
                                             <Border Classes="statusDot"
                                                     Classes.connected="{Binding IsConnected}"
                                                     Classes.connecting="{Binding IsConnecting}" />
@@ -274,7 +295,7 @@
                                                     ToolTip.Tip="{loc:Loc Key=InformationTip}"
                                                     Click="Information_Click" />
                                             <Button Grid.Column="3" Tag="{Binding}" Classes="ghost"
-                                                    Width="28" Height="27" Padding="0" Margin="2,0,0,0"
+                                                    Width="32" Height="32" Padding="0" Margin="2,0,0,0"
                                                     AutomationProperties.Name="{loc:Loc Key=Bag}"
                                                     ToolTip.Tip="{loc:Loc Key=BagTip}"
                                                     Click="Bag_Click">
@@ -284,7 +305,13 @@
                                                        Source="avares://FesticalDoomsdayClient/Assets/Backpack.png" />
                                             </Button>
                                             <Button Grid.Column="4" Tag="{Binding}" Classes="ghost"
-                                                    Content="✕" Width="26" Height="26" Padding="0"
+                                                    Content="📊" Width="32" Height="32" Padding="0"
+                                                    FontSize="14" Margin="2,0,0,0"
+                                                    AutomationProperties.Name="{loc:Loc Key=AccountStats}"
+                                                    ToolTip.Tip="{loc:Loc Key=AccountStatsTip}"
+                                                    Click="AccountStats_Click" />
+                                            <Button Grid.Column="5" Tag="{Binding}" Classes="ghost"
+                                                    Content="✕" Width="32" Height="32" Padding="0"
                                                     FontSize="12" Margin="2,0,0,0"
                                                     AutomationProperties.Name="{loc:Loc Key=RemoveAccount}"
                                                     ToolTip.Tip="{loc:Loc Key=RemoveAccountTip}"
@@ -379,7 +406,7 @@
                                                 </StackPanel>
                                             </Border>
                                         </Grid>
-                                        <Grid ColumnDefinitions="*,6,*">
+                                        <Grid ColumnDefinitions="*,4,*,4,*,4,*">
                                             <Button Tag="{Binding}" Classes="secondary"
                                                     Classes.missing="{Binding TransportMissing}"
                                                     Content="{loc:Loc Key=TransportTitle}"
@@ -389,6 +416,32 @@
                                                     AutomationProperties.Name="{loc:Loc Key=TransportTitle}"
                                                     ToolTip.Tip="{Binding TransportTip}" />
                                             <Button Grid.Column="2" Tag="{Binding}" Classes="secondary"
+                                                    Classes.active="{Binding GrowUpEnabled}"
+                                                    Click="GrowUp_Click"
+                                                    Padding="8,7" FontSize="10.5"
+                                                    HorizontalAlignment="Stretch"
+                                                    AutomationProperties.Name="{loc:Loc Key=GrowUpButton}"
+                                                    ToolTip.Tip="{Binding GrowUpTip}">
+                                                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                            Spacing="0">
+                                                    <TextBlock Text="{loc:Loc Key=GrowUpButton}" FontSize="10.5"
+                                                               HorizontalAlignment="Center" />
+                                                    <TextBlock Text="BETA" FontSize="6" FontWeight="Bold"
+                                                               Foreground="{StaticResource MutedStrongBrush}"
+                                                               HorizontalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="4" Tag="{Binding}" Classes="secondary"
+                                                    Classes.active="{Binding RefineryEnabled}"
+                                                    Classes.missing="{Binding RefineryMissing}"
+                                                    IsEnabled="{Binding RefineryUsable}"
+                                                    Content="{loc:Loc Key=RefineryButton}"
+                                                    Click="Refinery_Click"
+                                                    Padding="8,7" FontSize="10.5"
+                                                    HorizontalAlignment="Stretch"
+                                                    AutomationProperties.Name="{loc:Loc Key=RefineryButton}"
+                                                    ToolTip.Tip="{Binding RefineryTip}" />
+                                            <Button Grid.Column="6" Tag="{Binding}" Classes="secondary"
                                                     Classes.active="{Binding FarmRunning}"
                                                     Content="{loc:Loc Key=AutoFarmButton}"
                                                     Click="AutoFarm_Click"
@@ -551,7 +604,7 @@
                                                Classes.error="{Binding IsError}"
                                                Classes.debug="{Binding IsDebug}" />
                                     <SelectableTextBlock Grid.Column="2" Text="{Binding Message}"
-                                                       Classes="mono" TextWrapping="NoWrap"
+                                                       Classes="mono" TextWrapping="Wrap"
                                                        TextAlignment="Left"
                                                        FlowDirection="{Binding IsRtl, Converter={x:Static loc:BoolToFlowDirectionConverter.Instance}}" />
                                 </Grid>
@@ -595,7 +648,7 @@
                             <TextBlock Classes="socialPlatform" Text="{loc:Loc Key=TelegramPlatform}"
                                        Foreground="{StaticResource TelegramBrush}" />
                         </StackPanel>
-                        <TextBlock Classes="socialArrow" Text="→" />
+                        <TextBlock x:Name="TelegramArrow" Classes="socialArrow" Text="→" />
                     </StackPanel>
                 </Button>
 
@@ -614,7 +667,7 @@
                             <TextBlock Classes="socialPlatform" Text="{loc:Loc Key=YouTubePlatform}"
                                        Foreground="{StaticResource YouTubeBrush}" />
                         </StackPanel>
-                        <TextBlock Classes="socialArrow" Text="→" />
+                        <TextBlock x:Name="YouTubeArrow" Classes="socialArrow" Text="→" />
                     </StackPanel>
                 </Button>
 

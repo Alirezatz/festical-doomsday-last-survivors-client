@@ -30,6 +30,8 @@ public partial class TransportWindow : Window
     private ulong _amount;
     private bool _sending;
     private bool _syncing;
+    private int _sendGeneration;
+    private readonly System.ComponentModel.PropertyChangedEventHandler _accountHandler;
     private Func<string>? _statusText;
     private string _statusLevel = "info";
 
@@ -44,6 +46,27 @@ public partial class TransportWindow : Window
         Account = account;
         _requestCapacity = requestCapacity;
         _send = send;
+        _accountHandler = (_, args) =>
+        {
+            if (args.PropertyName != nameof(AccountSession.IsConnected) ||
+                (account?.IsConnected ?? false))
+                return;
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                ApplySnapshotMissing();
+            }
+            else
+            {
+                // PropertyChanged can be raised off the UI thread; controls
+                // must only be touched on it. Re-check inside the post: a
+                // reconnect may have beaten it.
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!(account?.IsConnected ?? false))
+                        ApplySnapshotMissing();
+                });
+            }
+        };
         InitializeComponent();
         if (account is not null)
             DataContext = account;
@@ -51,7 +74,14 @@ public partial class TransportWindow : Window
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         Localizer.Instance.LanguageChanged += LanguageChanged;
-        Closed += (_, _) => Localizer.Instance.LanguageChanged -= LanguageChanged;
+        if (account is not null)
+            account.PropertyChanged += _accountHandler;
+        Closed += (_, _) =>
+        {
+            Localizer.Instance.LanguageChanged -= LanguageChanged;
+            if (account is not null)
+                account.PropertyChanged -= _accountHandler;
+        };
         // The form has no window border; it is moved by pressing it anywhere.
         WindowDrag.Attach(this);
 
@@ -126,10 +156,19 @@ public partial class TransportWindow : Window
     /// <summary>The capacity reply of the receiver the form last asked about.</summary>
     public void ApplyCapacity(TransportCapacity capacity)
     {
+        // A late reply for a previously-entered receiver must not be shown
+        // (or used for caps) as if it described the current one.
+        if (capacity.TargetId != 0 && capacity.TargetId != _requestedTargetId)
+            return;
+        if (_requestedTargetId != 0 && TryReadTargetId(out var typedTargetId) && typedTargetId != _requestedTargetId)
+            return;
+
         _capacity = capacity;
-        _capacityTargetId = _requestedTargetId;
+        _capacityTargetId = capacity.TargetId != 0 ? capacity.TargetId : _requestedTargetId;
         ApplySupplyUsed();
         UpdateTargetStatus(_capacityTargetId);
+        if (capacity.ErrorCode != 0)
+            TargetStatus.Text = ErrorText(capacity.ErrorCode);
         RecomputeAmount();
         UpdateSendState();
     }
@@ -139,11 +178,18 @@ public partial class TransportWindow : Window
     {
         _snapshot = null;
         _capacity = null;
+        _capacityTargetId = 0;
+        _requestedTargetId = 0;
+        _sending = false;
+        _sendGeneration++;
+        NoBuildingBanner.IsVisible = false;
+        TargetList.ItemsSource = null;
+        NearbyEmpty.IsVisible = true;
+        TargetStatus.Text = Localizer.Instance["TransportNeedConnect"];
+        TargetBar.Value = 0;
         FoodValue.Text = WoodValue.Text = SteelValue.Text = OilValue.Text = "—";
         PerSendValue.Text = DailySupplyValue.Text = TaxRateValue.Text = SpeedValue.Text = "—";
         LevelText.Text = "—";
-        TargetStatus.Text = Localizer.Instance["TransportNeedConnect"];
-        TargetBar.Value = 0;
         RecomputeAmount();
         UpdateSendState();
     }
@@ -152,6 +198,7 @@ public partial class TransportWindow : Window
     public void ApplyResult(TransportReport report)
     {
         _sending = false;
+        _sendGeneration++; // invalidate this send's timeout timer
         if (report.Success)
         {
             var name = report.TargetName.Length == 0
@@ -183,7 +230,7 @@ public partial class TransportWindow : Window
                 WoodValue.Text = Number(_snapshot.Wood);
                 SteelValue.Text = Number(_snapshot.Steel);
                 OilValue.Text = Number(_snapshot.Oil);
-                _sentToday += report.Amount;
+                _sentToday = AddSaturating(_sentToday, report.Amount);
                 // The counters of the Check reply are from before this truck:
                 // move them too, or the daily bar and the next amount cap would
                 // be computed without what was just sent.
@@ -192,11 +239,12 @@ public partial class TransportWindow : Window
                     _capacity = new TransportCapacity
                     {
                         ErrorCode = capacity.ErrorCode,
+                        TargetId = capacity.TargetId,
                         Self = capacity.Self is { } self
-                            ? self with { SentToday = self.SentToday + report.Amount }
+                            ? self with { SentToday = AddSaturating(self.SentToday, report.Amount) }
                             : null,
                         Target = capacity.Target is { } target
-                            ? target with { ReceivedToday = target.ReceivedToday + report.Amount }
+                            ? target with { ReceivedToday = AddSaturating(target.ReceivedToday, report.Amount) }
                             : null
                     };
                     ApplySupplyUsed();
@@ -223,13 +271,20 @@ public partial class TransportWindow : Window
 
     private static ulong Subtract(ulong value, ulong amount) => amount >= value ? 0 : value - amount;
 
+    private static ulong AddSaturating(ulong left, ulong right) =>
+        left > ulong.MaxValue - right ? ulong.MaxValue : left + right;
+
     private string FailureText(TransportReport report) => report.Reason switch
     {
         "no_trading_post" => Localizer.Instance["TransportErrorNoBuilding"],
         "target_not_found" => Localizer.Instance["TransportTargetNotFound"],
         "over_capacity" => Localizer.Instance.Format("TransportOverCapacity", Number(_snapshot?.PerSend ?? 0)),
         "offline" => Localizer.Instance["TransportNeedConnect"],
-        "bad_amount" => Localizer.Instance["TransportNeedTarget"],
+        "bad_amount" => Localizer.Instance["TransportNeedAmount"],
+        "insufficient_balance" => Localizer.Instance["TransportErrorSupplyLimit"],
+        "self_target" => Localizer.Instance["TransportNeedTarget"],
+        "city_unknown" => Localizer.Instance["TransportNeedConnect"],
+        "unknown_level" => Localizer.Instance["TransportErrorTrading"],
         "bad_target" => Localizer.Instance["TransportNeedTarget"],
         "bad_resource" => Localizer.Instance["TransportErrorResource"],
         _ => report.Message.Length > 0 ? report.Message : Localizer.Instance["TransportErrorTrading"]
@@ -298,8 +353,9 @@ public partial class TransportWindow : Window
         }
 
         var name = NameOf(target.PlayerId);
-        var limit = _snapshot is { DailyReceive: > 0 } snapshot ? snapshot.DailyReceive : target.DailyReceive;
-        var remaining = target.ReceivedToday >= limit ? 0 : limit - target.ReceivedToday;
+        // The receiver's own daily receiving limit, not the sender's.
+        var limit = target.DailyReceive;
+        var remaining = limit == 0 || target.ReceivedToday >= limit ? 0 : limit - target.ReceivedToday;
         TargetStatus.Text = Localizer.Instance.Format("TransportTargetLine", name, target.Level) + " · " +
                             Localizer.Instance.Format("TransportTargetRemaining", Number(remaining));
         TargetBar.Maximum = limit == 0 ? 1 : limit;
@@ -312,13 +368,13 @@ public partial class TransportWindow : Window
 
     // ---- amount ------------------------------------------------------------
 
-    private ulong ResourceAmount(uint subType) => subType switch
+    private ulong ResourceAmount(uint subType)
     {
-        Protocol.WoodSubType => _snapshot?.Wood ?? 0,
-        Protocol.SteelSubType => _snapshot?.Steel ?? 0,
-        Protocol.OilSubType => _snapshot?.Oil ?? 0,
-        _ => _snapshot?.Food ?? 0
-    };
+        if (subType == Protocol.WoodSubType) return _snapshot?.Wood ?? 0;
+        if (subType == Protocol.SteelSubType) return _snapshot?.Steel ?? 0;
+        if (subType == Protocol.OilSubType) return _snapshot?.Oil ?? 0;
+        return _snapshot?.Food ?? 0;
+    }
 
     /// <summary>The longest the slider may be: resources, one transport, and today's supply.</summary>
     private ulong MaxAmount()
@@ -332,6 +388,23 @@ public partial class TransportWindow : Window
             var sent = _capacity?.Self?.SentToday ?? _sentToday;
             var left = sent >= snapshot.DailySupply ? 0 : snapshot.DailySupply - sent;
             max = Math.Min(max, left);
+        }
+
+        // The receiver's own limits, when the capacity reply is for the
+        // receiver currently typed into the box.
+        if (_capacity?.Target is { } target &&
+            _capacityTargetId != 0 && TryReadTargetId(out var typedTargetId) &&
+            typedTargetId == _capacityTargetId)
+        {
+            if (target.PerSend > 0)
+                max = Math.Min(max, target.PerSend);
+            if (target.DailyReceive > 0)
+            {
+                var receiveLeft = target.ReceivedToday >= target.DailyReceive
+                    ? 0
+                    : target.DailyReceive - target.ReceivedToday;
+                max = Math.Min(max, receiveLeft);
+            }
         }
 
         return max;
@@ -382,7 +455,10 @@ public partial class TransportWindow : Window
     private void UpdateAmountTexts()
     {
         var taxPermille = _snapshot?.TaxPermille ?? 0;
-        var tax = _amount * (ulong)Math.Max(taxPermille, 0) / 1000;
+        // Decompose so the multiplication cannot wrap on absurd amounts.
+        var permille = (ulong)Math.Max(taxPermille, 0);
+        var tax128 = (UInt128)(_amount / 1000) * permille + (UInt128)(_amount % 1000) * permille / 1000;
+        var tax = tax128 > ulong.MaxValue ? ulong.MaxValue : (ulong)tax128;
         TaxText.Text = Localizer.Instance.Format("TransportTaxLine", Percent(taxPermille), Number(tax));
         ReceiveText.Text = Localizer.Instance.Format("TransportReceiveLine", Number(Subtract(_amount, tax)));
     }
@@ -398,7 +474,8 @@ public partial class TransportWindow : Window
         // the authority on the level of the receiver and on the daily limits,
         // and whatever it answers lands in the status line below.
         SendButton.IsEnabled = !_sending && connected && hasBuilding &&
-                               TryReadTargetId(out _) && _amount > 0;
+                               TryReadTargetId(out _) && TryReadAmount(out var amount) &&
+                               amount == _amount && _amount > 0;
     }
 
     private void Send()
@@ -413,14 +490,17 @@ public partial class TransportWindow : Window
         }
 
         _sending = true;
+        var generation = ++_sendGeneration;
         SendButton.IsEnabled = false;
         SetStatus(() => Localizer.Instance["TransportSending"], "info");
         _send(account, targetId, _subType, Math.Min(_amount, MaxAmount()));
 
-        // A lost reply must not leave the button dead forever.
+        // A lost reply must not leave the button dead forever. The timer is
+        // generation-tagged: a result (or a newer send) invalidates it, so it
+        // can never cancel a later send that is still in flight.
         DispatcherTimer.RunOnce(() =>
         {
-            if (!_sending)
+            if (generation != _sendGeneration || !_sending)
                 return;
             _sending = false;
             SetStatus(() => Localizer.Instance["TransportErrorTrading"], "error");
@@ -475,6 +555,19 @@ public partial class TransportWindow : Window
         _requestCapacity?.Invoke(account, targetId);
     }
 
+    private void TargetBox_TextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (!TryReadTargetId(out var targetId) || targetId != _capacityTargetId)
+        {
+            _capacity = null;
+            _capacityTargetId = 0;
+            TargetStatus.Text = string.Empty;
+            TargetBar.Value = 0;
+        }
+
+        UpdateSendState();
+    }
+
     private void TargetList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (TargetList.SelectedItem is not TransportTarget target)
@@ -519,13 +612,21 @@ public partial class TransportWindow : Window
     {
         if (_syncing)
             return;
+        if (!TryReadAmount(out var amount))
+        {
+            UpdateSendState();
+            return;
+        }
+        SetAmount(amount);
+    }
+
+    private bool TryReadAmount(out ulong amount)
+    {
         var text = (AmountBox.Text ?? string.Empty)
             .Replace(",", string.Empty)
             .Replace(" ", string.Empty)
             .Trim();
-        if (!ulong.TryParse(text, out var amount))
-            return;
-        SetAmount(amount);
+        return ulong.TryParse(text, out amount);
     }
 
     private void Quarter_Click(object? sender, RoutedEventArgs e) => SetAmount(MaxAmount() / 4);

@@ -15,31 +15,42 @@ namespace FesticalDoomsday.Client.Views;
 
 /// <summary>
 /// The Auto Farm form of one account: five march cards, one per game march
-/// slot, and a roster to drag from. A hero portrait is dragged onto one of the
-/// two squares of a card, a troop icon onto the troop square, a vehicle onto
-/// the vehicle square (optional — nothing rides along until one is dragged
-/// there), and a slider sets how many of the stack march out. The card's live
-/// state chip comes from the backend's slot snapshot; a march out can be
-/// recalled from its card.
+/// slot, and a roster to pick from. Selection is click-to-place — no drag
+/// and drop (which does not work on every platform): clicking one of a
+/// card's squares (a hero, the troop, or the optional vehicle) marks it
+/// with a coloured box, and clicking a roster row then places that hero or
+/// unit into the marked square; clicking another row replaces it. A slider
+/// sets how many of the stack march out. The card's live state chip comes
+/// from the backend's slot snapshot; a march out can be recalled from its
+/// card.
 ///
 /// The rules the game enforces are mirrored here before the plan is sent: a
-/// hero leads only one march (a hero claimed by a slot is not draggable for
-/// the others — vehicles are exempt), and a troop stack's count is shared
+/// hero leads only one march (a hero claimed by a slot is dimmed for the
+/// others — vehicles are exempt), and a troop stack's count is shared
 /// (what one slot takes subtracts from what is left for the others). Untouched
 /// slots stay empty: the farm simply ignores them.
 /// </summary>
 public partial class AutoFarmWindow : Window
 {
-    private const string HeroFormat = "farm-hero";
-    private const string TroopFormat = "farm-troop";
-    /// <summary>The vehicle drop square of a card: 0 is the troop, 1/2 the heroes.</summary>
+    /// <summary>The vehicle square of a card: 0 is the troop, 1/2 the heroes.</summary>
     private const int VehicleSlot = 3;
+
+    /// <summary>
+    /// The square click-to-place is armed on: the card index and which square
+    /// of it (0 troop, 1/2 heroes, <see cref="VehicleSlot"/> vehicle), or
+    /// <c>-1</c> when nothing is picked. The picked square carries the
+    /// coloured box, and the roster row holding its current occupant is boxed
+    /// the same way.
+    /// </summary>
+    private int _pickedSlot = -1;
+    private int _pickedSquare;
 
     private readonly AccountSession? _account;
     private readonly AutoFarmSettings _fallback = new();
     private readonly EventHandler _languageHandler;
     private readonly PropertyChangedEventHandler _accountHandler;
     private readonly List<SlotUi> _slots = [];
+    private readonly List<TroopRosterRow> _troopRows = [];
     private bool _enabled;
     private bool _building;
     private bool _ready;
@@ -74,23 +85,13 @@ public partial class AutoFarmWindow : Window
 
         _accountHandler = (_, args) =>
         {
-            switch (args.PropertyName)
-            {
-                case nameof(AccountSession.HasFarmRoster):
-                case nameof(AccountSession.IsConnected):
-                    UpdatePlanCaption();
-                    UpdateAvailabilityBanner();
-                    RefreshAllSlots();
-                    BuildRosterList();
-                    break;
-                case nameof(AccountSession.WorldAvailable):
-                    UpdateAvailabilityBanner();
-                    break;
-                case nameof(AccountSession.FarmSlotStates):
-                case nameof(AccountSession.FarmSlotStatuses):
-                    RefreshSlotStates();
-                    break;
-            }
+            // PropertyChanged can be raised off the UI thread; the refresh
+            // touches controls, so it must run on the UI thread.
+            var propertyName = args.PropertyName;
+            if (Dispatcher.UIThread.CheckAccess())
+                OnAccountPropertyChanged(propertyName);
+            else
+                Dispatcher.UIThread.Post(() => OnAccountPropertyChanged(propertyName));
         };
         if (account is not null)
             account.PropertyChanged += _accountHandler;
@@ -98,12 +99,37 @@ public partial class AutoFarmWindow : Window
         _building = true;
         BuildSlots();
         LoadPlan();
-        UpdateAvailabilityBanner();
         RefreshSlotStates();
         BuildRosterList();
         _building = false;
         _ready = true;
         RefreshTexts();
+    }
+
+    private void OnAccountPropertyChanged(string? propertyName)
+    {
+        switch (propertyName)
+        {
+            case nameof(AccountSession.HasFarmRoster):
+            case nameof(AccountSession.IsConnected):
+                UpdatePlanCaption();
+                RefreshAllSlots();
+                BuildRosterList();
+                break;
+            case nameof(AccountSession.CastleLevel):
+                UpdatePlanCaption();
+                RefreshAllSlots();
+                BuildRosterList(); // a newly locked slot frees its claim/highlight
+                break;
+            case nameof(AccountSession.FarmRunning):
+                _enabled = _account?.FarmRunning ?? _enabled;
+                RefreshStartButton();
+                break;
+            case nameof(AccountSession.FarmSlotStates):
+            case nameof(AccountSession.FarmSlotStatuses):
+                RefreshSlotStates();
+                break;
+        }
     }
 
     /// <inheritdoc />
@@ -137,10 +163,57 @@ public partial class AutoFarmWindow : Window
     /// after they settle), so a running farm picks the change up on its next
     /// pass — there is no save button to press.
     /// </summary>
+    /// <summary>Live-plan sanity: no hero planned twice, no stack overcommitted (when the roster is known). Null means OK.</summary>
+    private string? ValidateLivePlan()
+    {
+        var slots = SlotCount();
+        var heroOwners = new Dictionary<ulong, int>();
+        for (var index = 0; index < slots; index++)
+        {
+            var slot = Plan.Slots[index];
+            if (!SlotParticipates(slot))
+                continue;
+            foreach (var hero in new[] { slot.Hero1, slot.Hero2 })
+            {
+                if (hero == 0)
+                    continue;
+                if (heroOwners.TryGetValue(hero, out var other))
+                {
+                    return Localizer.Instance.Format("AutoFarmHeroShared",
+                        FarmNameBook.Hero(hero) ?? $"#{hero}", other + 1, index + 1);
+                }
+
+                heroOwners[hero] = index;
+            }
+
+            if (_account?.HasFarmRoster == true &&
+                slot.TroopCount > TroopsStillFree(slot.TroopId, index))
+            {
+                return Localizer.Instance.Format("AutoFarmTroopsTaken", index + 1,
+                    Number(slot.TroopCount), Number(TroopsStillFree(slot.TroopId, index)));
+            }
+
+            if (_account?.SpecialVehiclesKnown == true &&
+                slot.VehicleId != 0 && FarmCatalog.IsSpecialVehicle(slot.VehicleId) &&
+                _account.FarmSpecialVehicles.All(vehicle => vehicle.Id != slot.VehicleId))
+            {
+                return Localizer.Instance["AutoFarmSpecialVehicleNotOwned"];
+            }
+        }
+
+        return null;
+    }
+
     private void SaveNow()
     {
         _savePending = false;
         _saveTimer?.Stop();
+        if (ValidateLivePlan() is { } error)
+        {
+            SetStatus(error, "error");
+            return;
+        }
+
         var args = new AutoFarmPlanSavedEventArgs();
         PlanSaved?.Invoke(this, args);
         if (args.ResultMessage is { Length: > 0 })
@@ -168,12 +241,6 @@ public partial class AutoFarmWindow : Window
     /// <summary>Re-renders the per-slot state chips from the account's latest snapshot.</summary>
     public void RefreshSlotStates() => RefreshAllSlots();
 
-    private void UpdateAvailabilityBanner()
-    {
-        AllianceOnlyBanner.IsVisible =
-            _account is { IsConnected: true, WorldAvailable: false };
-    }
-
     private AutoFarmSettings Plan => _account?.AutoFarm ?? _fallback;
 
     // ---- the castle the plan is made for -----------------------------------
@@ -188,8 +255,8 @@ public partial class AutoFarmWindow : Window
         return reported is > 0 and <= 40 ? (uint)reported : 1u;
     }
 
-    /// <summary>How many marches the game gives this castle level.</summary>
-    private uint SlotCount() => FarmCatalog.MarchSlots(PlannedCastleLevel(), vipBonus: false);
+    /// <summary>How many marches the game gives this castle level (including the plan's VIP slot).</summary>
+    private uint SlotCount() => FarmCatalog.MarchSlots(PlannedCastleLevel(), vipBonus: Plan.VipBonus);
 
     /// <summary>The load one march of this castle level can carry.</summary>
     private ulong MarchCapacity() => FarmCatalog.MarchCapacity(PlannedCastleLevel());
@@ -256,8 +323,9 @@ public partial class AutoFarmWindow : Window
 
     /// <summary>
     /// The troops of one stack that are still free: what the account owns minus
-    /// what the other participating slots already plan to send. A vehicle is not
-    /// counted — the same vehicle may carry every march.
+    /// what the other participating slots already plan to send. A vehicle is
+    /// reserved one-per-march by the backend, so each participating slot that
+    /// rides this vehicle subtracts one.
     /// </summary>
     private ulong TroopsStillFree(uint troopId, int excludeSlot)
     {
@@ -269,9 +337,12 @@ public partial class AutoFarmWindow : Window
             if (index == excludeSlot)
                 continue;
             var slot = Plan.Slots[index];
-            if (!SlotParticipates(slot) || slot.TroopId != troopId)
+            if (!SlotParticipates(slot))
                 continue;
-            planned += slot.TroopCount;
+            if (slot.TroopId == troopId)
+                planned += slot.TroopCount;
+            if (slot.VehicleId == troopId)
+                planned += 1;
         }
 
         return owned - Math.Min(owned, planned);
@@ -362,11 +433,11 @@ public partial class AutoFarmWindow : Window
         Grid.SetColumn(ui.Enable, 4);
         header.Children.Add(ui.Enable);
 
-        // ---- drop squares: two heroes, the troop and the vehicle ----
-        ui.Hero1Square = BuildDropSquare(index, heroSlot: 1);
-        ui.Hero2Square = BuildDropSquare(index, heroSlot: 2);
-        ui.TroopSquare = BuildDropSquare(index, heroSlot: 0);
-        ui.VehicleSquare = BuildDropSquare(index, VehicleSlot);
+        // ---- pick squares: two heroes, the troop and the vehicle ----
+        ui.Hero1Square = BuildSquare(index, squareKind: 1);
+        ui.Hero2Square = BuildSquare(index, squareKind: 2);
+        ui.TroopSquare = BuildSquare(index, squareKind: 0);
+        ui.VehicleSquare = BuildSquare(index, VehicleSlot);
 
         var squares = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         squares.Children.Add(ui.Hero1Square);
@@ -475,8 +546,8 @@ public partial class AutoFarmWindow : Window
 
     private static Control BuildSpacer() => new Border { Width = 8 };
 
-    /// <summary>One square drop target of a card: a hero (1 or 2) or the troop.</summary>
-    private Border BuildDropSquare(int index, int heroSlot)
+    /// <summary>One clickable pick square of a card: a hero (1 or 2), the troop (0), or the vehicle.</summary>
+    private Border BuildSquare(int index, int squareKind)
     {
         var square = new Border
         {
@@ -486,44 +557,143 @@ public partial class AutoFarmWindow : Window
             Background = Brush("SurfaceBrush"),
             BorderBrush = Brush("LineStrongBrush"),
             BorderThickness = new Thickness(1),
-            ClipToBounds = true
+            ClipToBounds = true,
+            Cursor = new Cursor(StandardCursorType.Hand)
         };
 
-        DragDrop.SetAllowDrop(square, true);
-        square.AddHandler(DragDrop.DropEvent, (_, e) =>
+        square.PointerPressed += (_, e) =>
         {
-            if (TryReadDrop(e.Data, heroSlot is 1 or 2, out var id))
-            {
-                AcceptDrop(index, heroSlot, id);
-                e.Handled = true;
-            }
-        }, RoutingStrategies.Bubble);
+            if (!e.GetCurrentPoint(square).Properties.IsLeftButtonPressed ||
+                IsInsideButton(e.Source))
+                return;
+            // Consumed here: the press must not start a window move drag.
+            e.Handled = true;
+            PickSquare(index, squareKind);
+        };
 
         return square;
     }
 
-    private static bool TryReadDrop(IDataObject data, bool hero, out ulong id)
+    /// <summary>Whether the press landed on a button inside the square (its clear button keeps its own click).</summary>
+    private static bool IsInsideButton(object? source)
     {
-        id = 0;
-        var format = hero ? HeroFormat : TroopFormat;
-        if (!data.Contains(format))
-            return false;
-        var text = data.Get(format) as string;
-        return ulong.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out id) && id != 0;
+        for (var control = source as Control;
+             control is not null and not Window;
+             control = control.Parent as Control)
+        {
+            if (control is Button)
+                return true;
+        }
+
+        return false;
     }
 
-    private void AcceptDrop(int index, int heroSlot, ulong id)
+    /// <summary>Arms (or disarms) one square as the click-to-place target and shows the matching roster tab.</summary>
+    private void PickSquare(int index, int squareKind)
+    {
+        if (_pickedSlot == index && _pickedSquare == squareKind)
+        {
+            _pickedSlot = -1;
+            RefreshAllSlots();
+            BuildRosterList();
+            SetStatus(Localizer.Instance[squareKind is 1 or 2
+                ? "AutoFarmPickHeroSquareFirst"
+                : "AutoFarmPickTroopSquareFirst"], "info");
+            return;
+        }
+
+        _pickedSlot = index;
+        _pickedSquare = squareKind;
+        // Show the list the square eats from: heroes for a hero square, the
+        // army stacks/vehicles for the troop and vehicle squares.
+        SetListMode(squareKind is not 1 and not 2);
+        RefreshAllSlots();
+        SetStatus(squareKind switch
+        {
+            1 or 2 => Localizer.Instance.Format("AutoFarmSquarePickedHero", index + 1, squareKind),
+            VehicleSlot => Localizer.Instance.Format("AutoFarmSquarePickedVehicle", index + 1),
+            _ => Localizer.Instance.Format("AutoFarmSquarePickedTroop", index + 1)
+        }, "info");
+    }
+
+    /// <summary>Whether this id is the current occupant of the picked square (its roster row gets the coloured box).</summary>
+    private bool IsPickedOccupant(ulong id)
+    {
+        if (_pickedSlot < 0)
+            return false;
+        var slot = Plan.Slots[_pickedSlot];
+        return _pickedSquare switch
+        {
+            1 => slot.Hero1 == id,
+            2 => slot.Hero2 == id,
+            VehicleSlot => slot.VehicleId == id,
+            _ => slot.TroopId == id
+        };
+    }
+
+    /// <summary>Paints the coloured box on the picked square (and the plain border everywhere else).</summary>
+    private void ApplySquareBorder(Border square, int index, int squareKind)
+    {
+        var picked = _pickedSlot == index && _pickedSquare == squareKind;
+        square.BorderBrush = Brush(picked ? "AccentBrush" : "LineStrongBrush");
+        square.BorderThickness = new Thickness(picked ? 3 : 1);
+    }
+
+    private void AssignPicked(int index, int squareKind, ulong id)
     {
         var slot = Plan.Slots[index];
-        if (heroSlot == 1)
-            slot.Hero1 = id;
-        else if (heroSlot == 2)
-            slot.Hero2 = id;
-        else if (heroSlot == VehicleSlot)
+        // Clicking the unit already in the picked square changes nothing
+        // (for a troop stack it would also wipe the chosen count).
+        var occupant = squareKind switch
         {
-            // Nothing rides along unless the user drags a vehicle here: a troop
-            // dropped on the vehicle square is refused, not converted.
-            if (id > uint.MaxValue || !FarmCatalog.IsVehicle((uint)id))
+            1 => slot.Hero1,
+            2 => slot.Hero2,
+            VehicleSlot => slot.VehicleId,
+            _ => slot.TroopId
+        };
+        if (occupant == id)
+            return;
+
+        if (squareKind is 1 or 2)
+        {
+            // A hero can lead only one march (and not both seats of it):
+            // refuse a pick that would duplicate a participating hero.
+            var other = SlotClaimingHero(id);
+            var sameSlotOther = squareKind == 1 ? slot.Hero2 : slot.Hero1;
+            if (id != 0 && (sameSlotOther == id || (other >= 0 && other != index)))
+            {
+                SetStatus(Localizer.Instance.Format("AutoFarmHeroShared",
+                    FarmNameBook.Hero(id) ?? $"#{id}", (other >= 0 ? other : index) + 1, index + 1), "error");
+                return;
+            }
+        }
+
+        if (squareKind == 1)
+            slot.Hero1 = id;
+        else if (squareKind == 2)
+            slot.Hero2 = id;
+        else if (squareKind == VehicleSlot)
+        {
+            // Nothing rides along unless the user picks a vehicle here: a
+            // troop picked for the vehicle square is refused, not converted.
+            // Both vehicle kinds belong here — consumable troop vehicles
+            // (Type 4) and the permanent special (Custom Hub) vehicles this
+            // account owns.
+            if (id > uint.MaxValue)
+            {
+                SetStatus(Localizer.Instance["AutoFarmVehicleOnly"], "warn");
+                return;
+            }
+
+            if (FarmCatalog.IsSpecialVehicle((uint)id))
+            {
+                if (_account?.FarmSpecialVehicles.All(vehicle => vehicle.Id != (uint)id) == true)
+                {
+                    SetStatus(Localizer.Instance["AutoFarmSpecialVehicleNotOwned"], "warn");
+                    return;
+                }
+            }
+            else if (!FarmCatalog.IsVehicle((uint)id))
             {
                 SetStatus(Localizer.Instance["AutoFarmVehicleOnly"], "warn");
                 return;
@@ -533,6 +703,14 @@ public partial class AutoFarmWindow : Window
         }
         else
         {
+            // A special vehicle is never a troop stack: it belongs on the
+            // vehicle square (sent as the march's scalar VehicleId field).
+            if (id <= uint.MaxValue && FarmCatalog.IsSpecialVehicle((uint)id))
+            {
+                SetStatus(Localizer.Instance["AutoFarmVehicleOnly"], "warn");
+                return;
+            }
+
             slot.TroopId = (uint)id;
             slot.TroopCount = 0; // the slider picks the amount next
         }
@@ -548,16 +726,31 @@ public partial class AutoFarmWindow : Window
     {
         var ui = _slots[index];
         var slot = Plan.Slots[index];
+        var locked = index >= SlotCount();
+        // A picked square on a slot that just turned off (or locked) is no
+        // longer a target: drop the pick so the roster boxes stay honest.
+        if (_pickedSlot == index && (locked || !slot.Enabled))
+            _pickedSlot = -1;
 
-        FillSquare(ui.Hero1Square, slot.Hero1, hero: true, index);
-        FillSquare(ui.Hero2Square, slot.Hero2, hero: true, index);
-        FillSquare(ui.TroopSquare, slot.TroopId, hero: false, index);
-        // The optional vehicle: empty until the user drags one from the roster.
-        FillSquare(ui.VehicleSquare!, slot.VehicleId, hero: false, index,
+        FillSquare(ui.Hero1Square, slot.Hero1, hero: true, squareKind: 1, index);
+        FillSquare(ui.Hero2Square, slot.Hero2, hero: true, squareKind: 2, index);
+        FillSquare(ui.TroopSquare, slot.TroopId, hero: false, squareKind: 0, index);
+        // The optional vehicle: empty until the user picks one from the roster.
+        FillSquare(ui.VehicleSquare!, slot.VehicleId, hero: false, squareKind: VehicleSlot, index,
             onClear: () => slot.VehicleId = 0);
+        ApplySquareBorder(ui.Hero1Square, index, 1);
+        ApplySquareBorder(ui.Hero2Square, index, 2);
+        ApplySquareBorder(ui.TroopSquare, index, 0);
+        ApplySquareBorder(ui.VehicleSquare!, index, VehicleSlot);
+        ToolTip.SetTip(ui.Hero1Square, Localizer.Instance["AutoFarmHeroSquareTip"]);
+        ToolTip.SetTip(ui.Hero2Square, Localizer.Instance["AutoFarmHeroSquareTip"]);
+        ToolTip.SetTip(ui.TroopSquare, Localizer.Instance["AutoFarmTroopSquareTip"]);
         ToolTip.SetTip(ui.VehicleSquare!, Localizer.Instance["AutoFarmVehicleSquareTip"]);
 
-        // the slider range: what this march can still carry of the chosen stack
+        // The slider range: what this march can still carry of the chosen
+        // stack. Refreshing a card must NEVER mutate the plan: while the
+        // roster is unknown (offline / not loaded yet) the free count is 0,
+        // and clamping the plan to it silently zeroed every saved count.
         var maximum = Math.Min(MaximumTroops(index), uint.MaxValue);
         if (slot.TroopId == 0)
         {
@@ -567,34 +760,55 @@ public partial class AutoFarmWindow : Window
         }
         else
         {
-            var free = TroopsStillFree(slot.TroopId, index);
-            maximum = Math.Min(maximum, free);
-            ui.Slider!.Maximum = maximum;
-            ui.Slider.IsEnabled = maximum > 0;
-            if (slot.TroopCount > maximum)
+            if (_account?.HasFarmRoster != true)
             {
-                slot.TroopCount = maximum;
-                _building = true;
+                // No roster yet: the castle capacity is the only ceiling, and
+                // the saved count itself must always be reachable.
+                var perUnit = FarmCatalog.LoadOf(slot.TroopId);
+                var capacity = MarchCapacity();
+                var capacityLimit = perUnit > 0 && capacity > 0
+                    ? Math.Min(capacity / perUnit, (ulong)uint.MaxValue)
+                    : (ulong)uint.MaxValue;
+                maximum = Math.Min(Math.Max(capacityLimit, slot.TroopCount), (ulong)uint.MaxValue);
+                if (maximum < slot.TroopCount)
+                    maximum = (ulong)uint.MaxValue;
+            }
+            else
+            {
+                maximum = Math.Min(maximum, TroopsStillFree(slot.TroopId, index));
             }
 
-            ui.Slider.Value = slot.TroopCount;
-            ui.CountText.Text = $"×{Number(slot.TroopCount)}";
-            if (_building)
+            ui.Slider!.Maximum = maximum;
+            ui.Slider.IsEnabled = maximum > 0 || _account?.HasFarmRoster != true;
+            _building = true;
+            try
+            {
+                ui.Slider.Value = Math.Min(slot.TroopCount, maximum);
+            }
+            finally
+            {
                 _building = false;
+            }
+
+            ui.CountText.Text = $"×{Number(slot.TroopCount)}";
         }
 
         foreach (var (type, pick) in ui.Resources)
             pick.IsChecked = slot.Resource == type;
 
-        ui.Body!.IsEnabled = slot.Enabled;
+        ui.Lock.Text = locked
+            ? Localizer.Instance.Format("AutoFarmSlotLocked", FarmCatalog.CastleForSlots((uint)index + 1))
+            : string.Empty;
+        ui.Enable!.IsEnabled = !locked;
+        ui.Body!.IsEnabled = slot.Enabled && !locked;
         ui.EnableText!.Text = slot.Enabled ? "ON" : "OFF";
-        ui.Enable!.Classes.Set("active", slot.Enabled);
-        ui.Card!.Opacity = slot.Enabled ? 1.0 : 0.6;
+        ui.Enable.Classes.Set("active", slot.Enabled);
+        ui.Card!.Opacity = slot.Enabled && !locked ? 1.0 : 0.6;
 
         RefreshSummary(index);
     }
 
-    private void FillSquare(Border square, ulong id, bool hero, int index, Action? onClear = null)
+    private void FillSquare(Border square, ulong id, bool hero, int squareKind, int index, Action? onClear = null)
     {
         if (id == 0)
         {
@@ -609,12 +823,21 @@ public partial class AutoFarmWindow : Window
             return;
         }
 
-        var picture = hero ? Portraits.Hero(id) : Portraits.Troop((uint)id);
+        var picture = hero
+            ? Portraits.Hero(id)
+            : id <= uint.MaxValue && FarmCatalog.IsSpecialVehicle((uint)id)
+                ? Portraits.Vehicle((uint)id)
+                : Portraits.Troop((uint)id);
+        var fallbackName = hero
+            ? FarmNameBook.Hero(id) ?? $"#{id}"
+            : id <= uint.MaxValue && FarmCatalog.IsSpecialVehicle((uint)id)
+                ? FarmCatalog.SpecialVehicleName((uint)id) ?? $"#{id}"
+                : FarmNameBook.Troop((uint)id) ?? $"#{id}";
         Control content = picture is not null
             ? new Image { Source = picture, Width = 48, Height = 48 }
             : new TextBlock
             {
-                Text = hero ? FarmNameBook.Hero(id) ?? $"#{id}" : FarmNameBook.Troop((uint)id) ?? $"#{id}",
+                Text = fallbackName,
                 FontSize = 9,
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
@@ -640,13 +863,10 @@ public partial class AutoFarmWindow : Window
             var slot = Plan.Slots[index];
             if (onClear is not null)
                 onClear();
-            else if (hero)
-            {
-                if (slot.Hero1 == id && ReferenceEquals(square, _slots[index].Hero1Square))
-                    slot.Hero1 = 0;
-                else
-                    slot.Hero2 = 0;
-            }
+            else if (squareKind == 1)
+                slot.Hero1 = 0;
+            else if (squareKind == 2)
+                slot.Hero2 = 0;
             else
             {
                 slot.TroopId = 0;
@@ -668,7 +888,7 @@ public partial class AutoFarmWindow : Window
         square.Child = overlay;
     }
 
-    // ---- the roster to drag from -------------------------------------------
+    // ---- the roster to pick from -------------------------------------------
 
     private void HeroesTab_Click(object? sender, RoutedEventArgs e) => SetListMode(false);
 
@@ -682,19 +902,52 @@ public partial class AutoFarmWindow : Window
         BuildRosterList();
     }
 
-    /// <summary>Rebuilds the draggable roster list (heroes or troops).</summary>
+    /// <summary>Rebuilds the clickable roster list (heroes or troops).</summary>
     private void BuildRosterList()
     {
         if (RosterList is null)
             return;
         RosterList.Children.Clear();
+        _troopRows.Clear();
         HeroesTab!.Content = Localizer.Instance["AutoFarmHeroesTab"];
         TroopsTab!.Content = Localizer.Instance["AutoFarmTroopsTab"];
 
         if (_troopsMode)
         {
             foreach (var troop in _account?.FarmArmy ?? [])
-                RosterList.Children.Add(BuildTroopRow(troop.Id, troop.Count, troop.Line));
+            {
+                var row = BuildTroopRow(troop.Id, troop.Count, troop.Line);
+                _troopRows.Add(row);
+                RosterList.Children.Add(row.Root);
+            }
+
+            // Last in the list: the permanent special (Custom Hub) vehicles.
+            // They are not stacks — the same vehicle can ride in every march —
+            // so they belong on the vehicle square exactly like troop vehicles.
+            if (_account?.SpecialVehiclesKnown == true)
+            {
+                RosterList.Children.Add(new TextBlock
+                {
+                    Text = Localizer.Instance["AutoFarmSpecialVehicles"],
+                    FontSize = 11,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = Brush("MutedStrongBrush"),
+                    Margin = new Thickness(2, 10, 0, 2)
+                });
+                if (_account.FarmSpecialVehicles.Count == 0)
+                {
+                    var noneText = new TextBlock
+                    {
+                        Text = Localizer.Instance["AutoFarmNone"],
+                        Margin = new Thickness(2, 0, 0, 0)
+                    };
+                    noneText.Classes.Add("caption");
+                    RosterList.Children.Add(noneText);
+                }
+
+                foreach (var vehicle in _account.FarmSpecialVehicles)
+                    RosterList.Children.Add(BuildSpecialVehicleRow(vehicle.Id, vehicle.Line));
+            }
         }
         else
         {
@@ -705,38 +958,52 @@ public partial class AutoFarmWindow : Window
 
     private Control BuildHeroRow(ulong heroId, string line)
     {
+        // The hero already sitting in the picked square gets the coloured
+        // box; a hero claimed by any other participating slot stays dimmed.
+        var occupant = IsPickedOccupant(heroId);
         var claimedBy = SlotClaimingHero(heroId);
-        var row = BuildDragRow(Portraits.Hero(heroId), line,
-            claimedBy >= 0
-                ? Localizer.Instance.Format("AutoFarmHeroClaimed", claimedBy + 1)
-                : null,
-            claimedBy >= 0 ? 0.35 : 1.0);
-        if (claimedBy < 0)
-            AttachDrag(row, HeroFormat, heroId);
+        var row = BuildRosterRow(Portraits.Hero(heroId), line,
+            occupant || claimedBy < 0
+                ? null
+                : Localizer.Instance.Format("AutoFarmHeroClaimed", claimedBy + 1),
+            occupant || claimedBy < 0 ? 1.0 : 0.35, occupant, out _, out _);
+        AttachRowClick(row, heroRow: true, heroId);
         return row;
     }
 
-    private Control BuildTroopRow(uint troopId, ulong owned, string line)
+    private Control BuildSpecialVehicleRow(uint vehicleId, string line)
+    {
+        var occupant = IsPickedOccupant(vehicleId);
+        var row = BuildRosterRow(Portraits.Vehicle(vehicleId),
+            $"{line} · {Localizer.Instance["AutoFarmSpecialVehicleNote"]}",
+            null, 1.0, occupant, out _, out _);
+        AttachRowClick(row, heroRow: false, vehicleId, ignoreStackFree: true);
+        return row;
+    }
+
+    private TroopRosterRow BuildTroopRow(uint troopId, ulong owned, string line)
     {
         var free = TroopsStillFree(troopId, -1);
-        var row = BuildDragRow(Portraits.Troop(troopId), $"{line} · {Number(free)}/{Number(owned)}",
-            free == 0 ? Localizer.Instance["AutoFarmStackSpent"] : null,
-            free == 0 ? 0.35 : 1.0);
-        if (free > 0)
-            AttachDrag(row, TroopFormat, troopId);
-        return row;
+        var occupant = IsPickedOccupant(troopId);
+        var row = BuildRosterRow(Portraits.Troop(troopId), $"{line} · {Number(free)}/{Number(owned)}",
+            occupant || free > 0 ? null : Localizer.Instance["AutoFarmStackSpent"],
+            occupant || free > 0 ? 1.0 : 0.35, occupant, out var detailText, out var noteText, keepNote: true);
+        AttachRowClick(row, heroRow: false, troopId);
+        return new TroopRosterRow(troopId, owned, line, (Border)row, detailText, noteText!);
     }
 
-    private Control BuildDragRow(IImage? picture, string line, string? note, double opacity)
+    private Control BuildRosterRow(IImage? picture, string line, string? note, double opacity, bool selected,
+        out TextBlock detailText, out TextBlock? noteText, bool keepNote = false)
     {
         var row = new Border
         {
             Background = Brush("SurfaceBrush"),
-            BorderBrush = Brush("LineBrush"),
-            BorderThickness = new Thickness(1),
+            BorderBrush = Brush(selected ? "AccentBrush" : "LineBrush"),
+            BorderThickness = new Thickness(selected ? 3 : 1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(8, 6),
-            Opacity = opacity
+            Opacity = opacity,
+            Cursor = new Cursor(StandardCursorType.Hand)
         };
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (picture is not null)
@@ -770,23 +1037,27 @@ public partial class AutoFarmWindow : Window
         }
 
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(new TextBlock
+        detailText = new TextBlock
         {
             Text = line,
             FontSize = 10,
             TextWrapping = TextWrapping.Wrap,
             MaxWidth = 130
-        });
-        if (note is not null)
+        };
+        text.Children.Add(detailText);
+        noteText = null;
+        if (note is not null || keepNote)
         {
-            text.Children.Add(new TextBlock
+            noteText = new TextBlock
             {
-                Text = note,
+                Text = note ?? string.Empty,
+                IsVisible = note is not null,
                 FontSize = 9,
                 Foreground = Brush("WarnBrush"),
                 TextWrapping = TextWrapping.Wrap,
                 MaxWidth = 130
-            });
+            };
+            text.Children.Add(noteText);
         }
 
         panel.Children.Add(text);
@@ -794,16 +1065,46 @@ public partial class AutoFarmWindow : Window
         return row;
     }
 
-    private void AttachDrag(Control row, string format, ulong id)
+    /// <summary>Click-to-place wiring of one roster row: a plain press places the row's unit into the picked square.</summary>
+    private void AttachRowClick(Control row, bool heroRow, ulong id, bool ignoreStackFree = false)
     {
         row.PointerPressed += (_, e) =>
         {
             if (!e.GetCurrentPoint(row).Properties.IsLeftButtonPressed)
                 return;
-            var payload = new DataObject();
-            payload.Set(format, id.ToString(CultureInfo.InvariantCulture));
-            DragDrop.DoDragDrop(e, payload, DragDropEffects.Move);
+            // Consumed here: the press must not start a window move drag.
+            e.Handled = true;
+            OnRosterRowClicked(heroRow, id, ignoreStackFree);
         };
+    }
+
+    private void OnRosterRowClicked(bool heroRow, ulong id, bool ignoreStackFree)
+    {
+        var hintKey = heroRow ? "AutoFarmPickHeroSquareFirst" : "AutoFarmPickTroopSquareFirst";
+        if (_pickedSlot < 0)
+        {
+            SetStatus(Localizer.Instance[hintKey], "warn");
+            return;
+        }
+
+        // Heroes only fit hero squares; stacks/vehicles fit the troop and
+        // vehicle squares (the assignment itself validates which is which).
+        if (heroRow != (_pickedSquare is 1 or 2))
+        {
+            SetStatus(Localizer.Instance[hintKey], "warn");
+            return;
+        }
+
+        if (IsPickedOccupant(id))
+            return; // already in the picked square; clicking another row replaces it
+
+        if (!heroRow && !ignoreStackFree && TroopsStillFree((uint)id, _pickedSlot) == 0)
+        {
+            SetStatus(Localizer.Instance["AutoFarmStackSpent"], "warn");
+            return;
+        }
+
+        AssignPicked(_pickedSlot, _pickedSquare, id);
     }
 
     // ---- edits -------------------------------------------------------------
@@ -817,8 +1118,31 @@ public partial class AutoFarmWindow : Window
         var ui = _slots[index];
         ui.CountText!.Text = $"×{Number(slot.TroopCount)}";
         RefreshSummary(index);
-        BuildRosterList(); // the free counts of the other rows changed
+        RefreshTroopRows();
+        // Other slots' slider maxima depend on this slot's count: recompute
+        // every card's range (display-only), not just this one's text.
+        for (var other = 0; other < _slots.Count; other++)
+        {
+            if (other != index)
+                RefreshCard(other);
+        }
+
         ScheduleSave();
+    }
+
+    private void RefreshTroopRows()
+    {
+        if (!_troopsMode)
+            return;
+
+        foreach (var troop in _troopRows)
+        {
+            var free = TroopsStillFree(troop.Id, -1);
+            var occupant = IsPickedOccupant(troop.Id);
+            troop.DetailText.Text = $"{troop.Line} · {Number(free)}/{Number(troop.Owned)}";
+            troop.NoteText.IsVisible = free == 0 && !occupant;
+            troop.Root.Opacity = occupant || free > 0 ? 1.0 : 0.35;
+        }
     }
 
     private void PickResource(int index, uint resource)
@@ -844,6 +1168,22 @@ public partial class AutoFarmWindow : Window
     private void ToggleSlot(int index)
     {
         var slot = Plan.Slots[index];
+        if (!slot.Enabled)
+        {
+            // Re-arming a slot must not save a plan the backend will reject
+            // wholesale (a hero another participating slot already leads).
+            var wasEnabled = slot.Enabled;
+            slot.Enabled = true;
+            var error = ValidateLivePlan();
+            slot.Enabled = wasEnabled;
+            if (error is not null)
+            {
+                SetStatus(error, "error");
+                RefreshCard(index);
+                return;
+            }
+        }
+
         slot.Enabled = !slot.Enabled;
         // Turning the last participating slot off stops the whole farm: the
         // backend rejects a plan that marches nothing, so the master switch
@@ -855,6 +1195,7 @@ public partial class AutoFarmWindow : Window
         }
 
         RefreshCard(index);
+        RefreshAllSlots(); // other cards' ranges/claims changed with this toggle
         RefreshStateLine(index);
         BuildRosterList(); // the freed or claimed heroes/troops change the dimming
         RefreshStartButton();
@@ -890,10 +1231,11 @@ public partial class AutoFarmWindow : Window
         var slot = Plan.Slots[index];
         var ui = _slots[index];
         // The chosen vehicle rides along; its own load counts toward the march.
-        var load = slot.TroopCount * FarmCatalog.LoadOf(slot.TroopId) +
-                   (slot.VehicleId != 0 && slot.VehicleId != slot.TroopId
-                       ? FarmCatalog.LoadOf(slot.VehicleId)
-                       : 0);
+        var load128 = (UInt128)slot.TroopCount * FarmCatalog.LoadOf(slot.TroopId) +
+                      (slot.VehicleId != 0 && slot.VehicleId != slot.TroopId
+                          ? FarmCatalog.LoadOf(slot.VehicleId)
+                          : 0);
+        var load = load128 > ulong.MaxValue ? ulong.MaxValue : (ulong)load128;
         var node = FarmCatalog.Node(slot.Resource, NodeLevelFor(slot));
         var seconds = node is { Hourly: > 0 } && load > 0
             ? (double)load / node.Hourly * 3600
@@ -1007,7 +1349,20 @@ public partial class AutoFarmWindow : Window
     {
         var plan = Plan;
         _enabled = plan.Enabled;
-        plan.VipBonus = false; // the panel no longer asks about VIP levels
+        // Normalize a stored percent into an absolute count once, so the
+        // panel and the dispatched plan always agree on the troop count.
+        foreach (var slot in plan.Slots)
+        {
+            var percent = (ulong)Math.Clamp(slot.TargetPercent, 10, 100);
+            if (percent < 100 && slot.TroopCount > 0)
+            {
+                slot.TroopCount = slot.TroopCount / 100 * percent +
+                                  (slot.TroopCount % 100 * percent + 99) / 100;
+            }
+
+            slot.TargetPercent = 100;
+        }
+
         UpdatePlanCaption();
     }
 
@@ -1022,8 +1377,10 @@ public partial class AutoFarmWindow : Window
         _building = true;
         HumanSimCheck!.Content = Localizer.Instance["AutoFarmHumanSimulate"];
         DevModeCheck!.Content = Localizer.Instance["AutoFarmDeveloperMode"];
+        AutoDisconnectCheck!.Content = Localizer.Instance["AutoFarmAutoDisconnect"];
         HumanSimCheck.IsChecked = Plan.HumanSimulate;
         DevModeCheck.IsChecked = Plan.DeveloperMode;
+        AutoDisconnectCheck.IsChecked = Plan.AutoDisconnectNextFarm;
         _building = false;
         for (var index = 0; index < _slots.Count; index++)
         {
@@ -1083,6 +1440,15 @@ public partial class AutoFarmWindow : Window
         ScheduleSave();
     }
 
+    /// <summary>Auto Disconnect For Next Farm: sleep the account while its marches gather.</summary>
+    private void AutoDisconnectChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_building)
+            return;
+        Plan.AutoDisconnectNextFarm = AutoDisconnectCheck.IsChecked == true;
+        ScheduleSave();
+    }
+
     /// <summary>Whether the cards show the calm "Gathering" chips instead of the live machinery.</summary>
     private bool CalmMode => Plan.Enabled && !Plan.DeveloperMode;
 
@@ -1096,7 +1462,7 @@ public partial class AutoFarmWindow : Window
             return;
         }
 
-        if (_enabled && _account is { IsConnected: true } connected &&
+        if (!_enabled && _account is { IsConnected: true } connected &&
             (connected.FarmHeroes.Count == 0 || connected.FarmArmy.Count == 0))
         {
             SetStatus(Localizer.Instance["AutoFarmNeedRoster"], "error");
@@ -1200,6 +1566,9 @@ public partial class AutoFarmWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        // Flush a debounced save instead of discarding the last edit.
+        if (_savePending)
+            SaveNow();
         _saveTimer?.Stop();
         Localizer.Instance.LanguageChanged -= _languageHandler;
         if (_account is not null)
@@ -1236,4 +1605,12 @@ public partial class AutoFarmWindow : Window
         public Dictionary<uint, ToggleButton> Resources { get; } = [];
         public TextBlock Summary = null!;
     }
+
+    private sealed record TroopRosterRow(
+        uint Id,
+        ulong Owned,
+        string Line,
+        Border Root,
+        TextBlock DetailText,
+        TextBlock NoteText);
 }

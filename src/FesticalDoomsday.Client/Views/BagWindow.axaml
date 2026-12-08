@@ -35,7 +35,7 @@
                 <TextBlock Text="{Binding PlayerNameText}" Classes="caption" Margin="0,2,0,0"
                            FontSize="12" TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <Button Grid.Column="2" Classes="ghost" Content="✕" Width="30" Height="30" Padding="0"
+            <Button Grid.Column="2" Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
                     FontSize="12" Click="Close_Click"
                     AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
                     ToolTip.Tip="{loc:Loc Key=CloseWindow}" />

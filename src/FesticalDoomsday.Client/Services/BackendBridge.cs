@@ -12,7 +12,7 @@ public sealed class BackendBridge : IDisposable
 {
     private readonly BackendService _service = new();
     private readonly Action<JsonElement> _onEvent;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public BackendBridge(Action<JsonElement> onEvent)
     {
@@ -33,13 +33,18 @@ public sealed class BackendBridge : IDisposable
 
     private void HandleOutput(string line)
     {
+        if (_disposed)
+            return;
         try
         {
             using var document = JsonDocument.Parse(line);
-            _onEvent(document.RootElement.Clone());
+            if (!_disposed)
+                _onEvent(document.RootElement.Clone());
         }
         catch (JsonException)
         {
+            if (_disposed)
+                return;
             using var document = JsonDocument.Parse(JsonSerializer.Serialize(new
             {
                 type = "log",
@@ -51,9 +56,8 @@ public sealed class BackendBridge : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, true))
             return;
-        _disposed = true;
         _service.Output -= HandleOutput;
         _service.Dispose();
     }

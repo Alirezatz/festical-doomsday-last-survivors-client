@@ -62,8 +62,18 @@ public sealed class BagStack : INotifyPropertyChanged
     /// <summary>"× 34".</summary>
     public string CountText => "× " + _count.ToString("N0", CultureInfo.InvariantCulture);
 
+    /// <summary>Amount × count, saturating at ulong.MaxValue instead of wrapping.</summary>
+    public ulong TotalValue
+    {
+        get
+        {
+            var total = (UInt128)_definition.Amount * _count;
+            return total > ulong.MaxValue ? ulong.MaxValue : (ulong)total;
+        }
+    }
+
     /// <summary>What the whole stack is worth, for example "34,000".</summary>
-    public string TotalText => (_definition.Amount * _count).ToString("N0", CultureInfo.InvariantCulture);
+    public string TotalText => TotalValue.ToString("N0", CultureInfo.InvariantCulture);
 
     public bool CanUseAll => _count > 1;
 

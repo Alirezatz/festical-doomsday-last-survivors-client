@@ -50,3 +50,22 @@ public sealed class AutoFarmTroopRow
 
     public override string ToString() => Line;
 }
+
+/// <summary>
+/// One special (Custom Hub) vehicle the account owns, as the game reported
+/// it. Unlike troop vehicles these are permanent: the same vehicle can ride
+/// in every march and is never consumed.
+/// </summary>
+public sealed class AutoFarmSpecialVehicleRow
+{
+    public uint Id { get; init; }
+
+    /// <summary>The vehicle's in-game name, when the catalog knows it.</summary>
+    public string? Name => FarmCatalog.SpecialVehicleName(Id);
+
+    public string Line => Name is { } name
+        ? Localizer.Instance.Format("AutoFarmSpecialVehicleLineNamed", name, Id)
+        : Localizer.Instance.Format("AutoFarmSpecialVehicleLine", Id);
+
+    public override string ToString() => Line;
+}

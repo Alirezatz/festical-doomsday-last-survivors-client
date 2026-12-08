@@ -22,5 +22,19 @@ desktop.ini
 !src/FesticalDoomsday.Client/Assets/edge_servers.json
 !src/FesticalDoomsday.Client/Assets/farm_catalog.json
 !src/FesticalDoomsday.Client/Assets/name_book.json
+!src/FesticalDoomsday.Client/Assets/item_catalog.json
+!src/FesticalDoomsday.Client/Assets/city_growth_catalog.json
+!src/FesticalDoomsday.Client/Assets/city_buildings.json
+!src/FesticalDoomsday.Client/Assets/science_catalog.json
+!src/FesticalDoomsday.Client/Assets/buff_catalog.json
+!src/FesticalDoomsday.Client/Assets/alliance_tech_catalog.json
+!src/FesticalDoomsday.Client/Assets/trading_post_levels.json
+!src/FesticalDoomsday.Client/Assets/bounty_catalog.json
+!src/FesticalDoomsday.Client/App Data/Il2CppDumper/config.json
+!src/FesticalDoomsday.Client/App Data/Il2CppDumper/Il2CppDumper.deps.json
+!src/FesticalDoomsday.Client/App Data/Il2CppDumper/Il2CppDumper.runtimeconfig.json
+src/FesticalDoomsday.Client/Assets/city_growth_catalog.local.json
 accounts.json
 captured_f3.json
+*.bak
+tools/FesticalDoomsday.Cli/cache/

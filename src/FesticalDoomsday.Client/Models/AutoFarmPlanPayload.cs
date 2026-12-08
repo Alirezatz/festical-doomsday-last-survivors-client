@@ -21,6 +21,14 @@ public sealed class AutoFarmPlanPayload
     [JsonPropertyName("developer_mode")]
     public bool DeveloperMode { get; set; }
 
+    /// <summary>
+    /// Auto Disconnect For Next Farm: once every enabled slot's march is
+    /// gathering and its finish time is known, disconnect this account and
+    /// reconnect shortly before the earliest march is due home, then farm on.
+    /// </summary>
+    [JsonPropertyName("auto_disconnect_next_farm")]
+    public bool AutoDisconnectNextFarm { get; set; }
+
     [JsonPropertyName("slots")]
     public List<AutoFarmSlotPayload> Slots { get; set; } = [];
 }

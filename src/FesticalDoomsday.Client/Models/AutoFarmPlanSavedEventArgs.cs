@@ -4,7 +4,7 @@ namespace FesticalDoomsday.Client.Models;
 /// Raised by the Auto Farm form when the user saves the plan. Handlers fill in
 /// <see cref="ResultMessage"/> and <see cref="ResultLevel"/> so the form can tell
 /// the truth about what happened (saved on disk, deferred to next connect,
-/// Alliance-only session, or storage failure).
+/// or storage failure).
 /// </summary>
 public sealed class AutoFarmPlanSavedEventArgs : EventArgs
 {

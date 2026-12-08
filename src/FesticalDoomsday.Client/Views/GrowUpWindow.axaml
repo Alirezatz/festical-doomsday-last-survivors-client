@@ -1,0 +1,89 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:models="clr-namespace:FesticalDoomsday.Client.Models;assembly=FesticalDoomsday.Client.Core"
+        xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
+        x:Class="FesticalDoomsday.Client.Views.GrowUpWindow"
+        x:DataType="models:AccountSession"
+        Title="{loc:Loc Key=GrowUpTitle}"
+        Width="560" Height="470"
+        MinWidth="480" MinHeight="380"
+        SystemDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        Foreground="{StaticResource InkBrush}"
+        FontFamily="Inter"
+        WindowStartupLocation="CenterOwner">
+    <!-- One rounded card, like the other account forms: the corners are the
+         shape of the window itself because there is no window border. -->
+    <Border CornerRadius="16" ClipToBounds="True"
+            Background="{StaticResource WindowBackgroundBrush}">
+    <Grid Margin="20" RowDefinitions="Auto,14,*,12,Auto">
+
+        <!-- ===== header ===== -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+            <Border Width="50" Height="50" CornerRadius="15"
+                    Background="{StaticResource AccentLightBrush}"
+                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                <TextBlock Text="▲" FontSize="22" FontWeight="Bold"
+                           Foreground="{StaticResource AccentLightTextBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center">
+                <TextBlock Text="{loc:Loc Key=GrowUpTitle}" FontSize="20" FontWeight="Bold"
+                           Foreground="{StaticResource InkBrush}" />
+                <TextBlock Text="{Binding PlayerNameText}" Classes="caption" Margin="0,2,0,0"
+                           FontSize="12" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <Button Grid.Column="2" Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
+                    FontSize="12" Click="Close_Click"
+                    AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
+                    ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
+        </Grid>
+
+        <!-- ===== targets and live status ===== -->
+        <Border Grid.Row="2" Background="{StaticResource CardGradientBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="14" Padding="16,14">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="12">
+                <TextBlock Text="{loc:Loc Key=GrowUpDescription}" Classes="caption"
+                           TextWrapping="Wrap" FontSize="12" />
+                <CheckBox x:Name="CityCheck" Content="{loc:Loc Key=GrowUpCity}"
+                          IsChecked="True" IsCheckedChanged="TargetCheck_Changed"
+                          AutomationProperties.Name="{loc:Loc Key=GrowUpCity}" />
+                <CheckBox x:Name="ResearchCheck" Content="{loc:Loc Key=GrowUpResearch}"
+                          IsChecked="True" IsCheckedChanged="TargetCheck_Changed"
+                          AutomationProperties.Name="{loc:Loc Key=GrowUpResearch}" />
+                <CheckBox x:Name="HeroesCheck" Content="{loc:Loc Key=GrowUpHeroes}"
+                          IsChecked="True" IsCheckedChanged="TargetCheck_Changed"
+                          AutomationProperties.Name="{loc:Loc Key=GrowUpHeroes}" />
+                <Border Height="1" Background="{StaticResource LineBrush}" />
+                <TextBlock x:Name="StatusText" TextWrapping="Wrap" FontSize="12.5"
+                           Foreground="{StaticResource MutedStrongBrush}" />
+                <TextBlock x:Name="BuffText" Classes="caption" TextWrapping="Wrap"
+                           FontSize="11.5" IsVisible="False" />
+                <Border Height="1" Background="{StaticResource LineBrush}" />
+                <TextBlock Text="{loc:Loc Key=GrowUpHistory}" Classes="caption"
+                           FontSize="11" FontWeight="Bold" />
+                <TextBlock x:Name="HistoryText" TextWrapping="Wrap" FontSize="11.5"
+                           FontFamily="Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono"
+                           Foreground="{StaticResource MutedStrongBrush}" />
+            </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- ===== start: always in reach, under the card ===== -->
+        <Border Grid.Row="4" Background="{StaticResource CardGradientBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="14" Padding="14,11">
+            <Grid ColumnDefinitions="*,10,Auto">
+                <TextBlock x:Name="AccountStatusHint" VerticalAlignment="Center" TextWrapping="Wrap"
+                           FontSize="12" Foreground="{StaticResource MutedStrongBrush}" />
+                <Button Grid.Column="2" x:Name="StartButton" Content="{loc:Loc Key=GrowUpStart}"
+                        MinWidth="150" Click="StartButton_Click"
+                        AutomationProperties.Name="{loc:Loc Key=GrowUpStart}" />
+            </Grid>
+        </Border>
+    </Grid>
+    </Border>
+</Window>

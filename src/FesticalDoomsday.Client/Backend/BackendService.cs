@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO;
 using System.Net.Sockets;
 using System.Net;
@@ -19,14 +20,29 @@ internal sealed class BackendCommand
     public string? CustomServerHost { get; init; }
     public bool? Enabled { get; init; }
     public string? Mode { get; init; }
+    /// <summary>GrowUP target: also run the Research Lab queue.</summary>
+    public bool? Research { get; init; }
+    /// <summary>GrowUP target: also feed hero EXP manuals to the roster heroes.</summary>
+    public bool? Heroes { get; init; }
     public ulong? GuildId { get; init; }
     public string? GuildName { get; init; }
     public uint? ItemId { get; init; }
     public uint? Count { get; init; }
     public ulong? TargetId { get; init; }
+    public ulong? BuildingId { get; init; }
+    public uint? QueueIndex { get; init; }
     public uint? SubType { get; init; }
     public ulong? Amount { get; init; }
     public JsonElement? FarmPlan { get; init; }
+
+    /// <summary>Generation token of an internal auto-disconnect/reconnect cycle command (0 = not a cycle command).</summary>
+    public int AutoCycleGeneration { get; init; }
+
+    /// <summary>Generation token of an internal fleet reward-collection command (0 = not a collect command).</summary>
+    public int GiftCollectGeneration { get; init; }
+
+    /// <summary>Generation token of an internal fleet alliance-technology donation command (0 = not a donation command).</summary>
+    public int AllianceTechGeneration { get; init; }
 
     public static BackendCommand? Parse(string line)
     {
@@ -56,6 +72,14 @@ internal sealed class BackendCommand
                     ? enabled.GetBoolean()
                     : null,
                 Mode = GetString(root, "mode"),
+                Research = root.TryGetProperty("research", out var research) &&
+                           research.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? research.GetBoolean()
+                    : null,
+                Heroes = root.TryGetProperty("heroes", out var heroes) &&
+                         heroes.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? heroes.GetBoolean()
+                    : null,
                 GuildId = root.TryGetProperty("guild_id", out var guildId) &&
                           guildId.ValueKind == JsonValueKind.Number &&
                           guildId.TryGetUInt64(out var id)
@@ -65,6 +89,8 @@ internal sealed class BackendCommand
                 ItemId = ReadUInt(root, "item_id"),
                 Count = ReadUInt(root, "count"),
                 TargetId = ReadULong(root, "target_id"),
+                BuildingId = ReadULong(root, "building_id"),
+                QueueIndex = ReadUInt(root, "queue_index"),
                 SubType = ReadUInt(root, "sub_type"),
                 Amount = ReadULong(root, "amount"),
                 FarmPlan = root.TryGetProperty("plan", out var farmPlan) &&
@@ -130,12 +156,13 @@ internal sealed class BackendCommand
 /// </summary>
 internal sealed class BackendService : IDisposable
 {
-    // The human-like alliance help pacing, and the mode names the speed picker
-    // in the UI sends down. "human" keeps the game-looking cadence, "fast"
-    // randomizes a short delay, "instant" sends as soon as the list arrives.
+    // The alliance help modes selected by the UI. "human" keeps the
+    // game-looking cadence, "fast" randomizes a short delay, and "instant"
+    // sends as soon as the list arrives.
     private const string AllianceHelpModeHuman = "human";
     private const string AllianceHelpModeFast = "fast";
     private const string AllianceHelpModeInstant = "instant";
+    private const string AllianceHelpModeDisabled = "disabled";
     private const double AllianceListRequestInterval = 2.0;
     private const double AllianceHelpCooldown = 5.0;
     private const double AllianceHelpFastMinDelay = 0.1;
@@ -158,7 +185,37 @@ internal sealed class BackendService : IDisposable
     private readonly object _accountsLock = new();
     private Thread? _mainThread;
     private volatile bool _running;
+    private readonly object _startLock = new();
     private bool _disposed;
+
+    // ---- fleet reward collection (Auto Collect Rewards) ---------------------
+    // One scheduler thread for the whole fleet: every GiftCollectInterval it
+    // walks the connected accounts one by one (never burst-collecting every
+    // account at once) and waits for each account's collect sequence to
+    // finish before moving to the next.
+    private const double GiftCollectIntervalSeconds = 1800;
+    private readonly object _giftCollectLock = new();
+    private volatile bool _giftCollectEnabled;
+    private volatile bool _giftCollectStop = true;
+    private int _giftCollectGeneration;
+    private double _giftCollectNextRunAt;
+    private Thread? _giftCollectThread;
+    private readonly ManualResetEventSlim _giftCollectWake = new(false);
+
+    // ---- fleet alliance technology donation ----------------------------------
+    // One scheduler thread for the whole fleet: every AllianceTechInterval it
+    // walks the connected accounts one by one and waits for each account's
+    // donation sequence to finish before moving to the next. Donation
+    // chances regenerate one per 20 minutes (see AllianceTechCatalog), so an
+    // hourly pass donates whatever accumulated since the last one.
+    private const double AllianceTechIntervalSeconds = 3600;
+    private readonly object _allianceTechLock = new();
+    private volatile bool _allianceTechEnabled;
+    private volatile bool _allianceTechStop = true;
+    private int _allianceTechGeneration;
+    private double _allianceTechNextRunAt;
+    private Thread? _allianceTechThread;
+    private readonly ManualResetEventSlim _allianceTechWake = new(false);
 
     /// <summary>Raised for every event; the payload is one JSON line.</summary>
     public event Action<string>? Output;
@@ -167,11 +224,29 @@ internal sealed class BackendService : IDisposable
 
     public void Start()
     {
-        if (_running)
-            return;
-        _running = true;
-        _mainThread = new Thread(MainLoop) { IsBackground = true, Name = "backend-commands" };
-        _mainThread.Start();
+        lock (_startLock)
+        {
+            if (_running)
+                return;
+            _running = true;
+            _mainThread = new Thread(MainLoop) { IsBackground = true, Name = "backend-commands" };
+            _mainThread.Start();
+        }
+
+        lock (_giftCollectLock)
+        {
+            _giftCollectEnabled = AppLog.GiftCollectEnabled;
+            _giftCollectNextRunAt = Monotonic.Now + (AppLog.GiftCollectEnabled ? 30 : GiftCollectIntervalSeconds);
+        }
+        EnsureGiftCollectWorker();
+
+        lock (_allianceTechLock)
+        {
+            _allianceTechEnabled = AppLog.AllianceTechEnabled;
+            _allianceTechNextRunAt = Monotonic.Now + (AppLog.AllianceTechEnabled ? 30 : AllianceTechIntervalSeconds);
+        }
+        EnsureAllianceTechWorker();
+
         Emit("ready", null);
     }
 
@@ -197,6 +272,10 @@ internal sealed class BackendService : IDisposable
             return;
         _disposed = true;
         _running = false;
+        _giftCollectStop = true;
+        _giftCollectWake.Set();
+        _allianceTechStop = true;
+        _allianceTechWake.Set();
         try
         {
             _commands.CompleteAdding();
@@ -246,7 +325,14 @@ internal sealed class BackendService : IDisposable
         // reach the interface in the order they were produced.
         lock (_outputLock)
         {
-            Output?.Invoke(line);
+            try
+            {
+                Output?.Invoke(line);
+            }
+            catch (Exception)
+            {
+                // A failing UI subscriber must never kill a backend/reader thread.
+            }
         }
     }
 
@@ -273,6 +359,36 @@ internal sealed class BackendService : IDisposable
                 if (command.Action == "ping")
                 {
                     Emit("pong", null);
+                    continue;
+                }
+
+                if (command.Action == "gift_collect_set")
+                {
+                    if (command.Enabled is null)
+                    {
+                        Emit("error", null, new JsonObject
+                        {
+                            ["message"] = "gift_collect_set needs an enabled flag."
+                        });
+                        continue;
+                    }
+
+                    SetGiftCollectEnabled(command.Enabled.Value);
+                    continue;
+                }
+
+                if (command.Action == "alliance_tech_set")
+                {
+                    if (command.Enabled is null)
+                    {
+                        Emit("error", null, new JsonObject
+                        {
+                            ["message"] = "alliance_tech_set needs an enabled flag."
+                        });
+                        continue;
+                    }
+
+                    SetAllianceTechEnabled(command.Enabled.Value);
                     continue;
                 }
 
@@ -311,6 +427,11 @@ internal sealed class BackendService : IDisposable
         }
         finally
         {
+            _running = false;
+            _giftCollectStop = true;
+            _giftCollectWake.Set();
+            _allianceTechStop = true;
+            _allianceTechWake.Set();
             ShutdownAll();
         }
     }
@@ -321,7 +442,11 @@ internal sealed class BackendService : IDisposable
         {
             if (_accounts.TryGetValue(accountId, out var account))
                 return account;
-            account = new Account(accountId, Emit);
+            account = new Account(accountId, Emit, () =>
+            {
+                GiftCollectNoteAccountConnected();
+                AllianceTechNoteAccountConnected();
+            });
             _accounts[accountId] = account;
             return account;
         }
@@ -349,6 +474,410 @@ internal sealed class BackendService : IDisposable
         return true;
     }
 
+    // ---- fleet reward collection (Auto Collect Rewards) --------------------
+
+    private void SetGiftCollectEnabled(bool enabled)
+    {
+        lock (_giftCollectLock)
+        {
+            _giftCollectEnabled = enabled;
+            _giftCollectGeneration++;
+            if (enabled)
+                _giftCollectNextRunAt = Monotonic.Now + 10;
+        }
+
+        AppLog.SaveGiftCollect(enabled);
+        EnsureGiftCollectWorker();
+        _giftCollectWake.Set();
+        Emit("gift_collect_state", null, new JsonObject
+        {
+            ["enabled"] = enabled,
+            ["state"] = enabled ? "waiting" : "off"
+        });
+        Emit("log", null, new JsonObject
+        {
+            ["level"] = "info",
+            ["message"] = enabled
+                ? "Auto Collect Rewards enabled: rewards will be collected on every connected account every 30 minutes."
+                : "Auto Collect Rewards disabled."
+        });
+    }
+
+    private void GiftCollectNoteAccountConnected()
+    {
+        if (!_giftCollectEnabled)
+            return;
+        lock (_giftCollectLock)
+        {
+            var due = Monotonic.Now + 10;
+            if (due < _giftCollectNextRunAt)
+                _giftCollectNextRunAt = due;
+        }
+
+        _giftCollectWake.Set();
+    }
+
+    private void EnsureGiftCollectWorker()
+    {
+        _giftCollectStop = false;
+        if (_giftCollectThread is { IsAlive: true })
+            return;
+        _giftCollectThread = new Thread(GiftCollectLoop) { IsBackground = true, Name = "gift-collect" };
+        _giftCollectThread.Start();
+    }
+
+    private void GiftCollectLoop()
+    {
+        while (!_giftCollectStop)
+        {
+            try
+            {
+                double waitSeconds;
+                bool enabled;
+                lock (_giftCollectLock)
+                {
+                    enabled = _giftCollectEnabled;
+                    if (!enabled)
+                    {
+                        // Park until toggled. Resetting under the same lock the
+                        // toggle takes for its state change (it Sets the event
+                        // right after) means no wake-up can be lost — and the
+                        // manual-reset event does not stay perpetually set,
+                        // which would make Wait() return instantly and spin
+                        // this thread while collection is off.
+                        _giftCollectWake.Reset();
+                        waitSeconds = -1;
+                    }
+                    else
+                    {
+                        waitSeconds = _giftCollectNextRunAt - Monotonic.Now;
+                        if (waitSeconds > 0)
+                            _giftCollectWake.Reset();
+                    }
+                }
+
+                if (!enabled)
+                {
+                    _giftCollectWake.Wait();
+                    continue;
+                }
+
+                if (waitSeconds > 0)
+                {
+                    _giftCollectWake.Wait(TimeSpan.FromSeconds(waitSeconds));
+                    continue;
+                }
+
+                RunGiftCollectPass();
+                lock (_giftCollectLock)
+                    _giftCollectNextRunAt = Monotonic.Now + GiftCollectIntervalSeconds;
+            }
+            catch (Exception exception)
+            {
+                // A bad pass must never kill the scheduler thread. Push the
+                // next attempt out instead of retrying in a hot loop.
+                try
+                {
+                    Emit("log", null, new JsonObject
+                    {
+                        ["level"] = "warn",
+                        ["message"] = $"Reward collection pass failed: {exception.Message}"
+                    });
+                }
+                catch (Exception)
+                {
+                }
+
+                lock (_giftCollectLock)
+                {
+                    var retryAt = Monotonic.Now + 60;
+                    if (_giftCollectNextRunAt < retryAt)
+                        _giftCollectNextRunAt = retryAt;
+                }
+
+                Thread.Sleep(5000);
+            }
+        }
+    }
+
+    private void RunGiftCollectPass()
+    {
+        int generation;
+        lock (_giftCollectLock)
+            generation = _giftCollectGeneration;
+
+        Emit("gift_collect_state", null, new JsonObject
+        {
+            ["enabled"] = true,
+            ["state"] = "running"
+        });
+
+        List<Account> accounts;
+        lock (_accountsLock)
+            accounts = _accounts.Values.ToList();
+        accounts.Sort((left, right) => string.Compare(left.Id, right.Id, StringComparison.Ordinal));
+
+        var collectedAccounts = 0;
+        var skipped = 0;
+        var failed = 0;
+        foreach (var account in accounts)
+        {
+            if (_giftCollectStop || !_giftCollectEnabled)
+                break;
+            lock (_giftCollectLock)
+            {
+                if (generation != _giftCollectGeneration)
+                    break;
+            }
+
+            // The snapshot may hold an account that was removed meanwhile;
+            // never queue work onto a profile that is gone.
+            if (!ReferenceEquals(FindAccount(account.Id), account) || !account.IsConnected)
+            {
+                skipped++;
+                continue;
+            }
+
+            Account.GiftCollectOutcome? outcome;
+            try
+            {
+                outcome = account.EnqueueGiftCollect(generation);
+            }
+            catch (Exception exception)
+            {
+                failed++;
+                Emit("log", null, new JsonObject
+                {
+                    ["level"] = "warn",
+                    ["message"] = $"Reward collection failed for {account.Id}: {exception.Message}"
+                });
+                continue;
+            }
+
+            if (outcome is null)
+            {
+                failed++;
+            }
+            else
+            {
+                collectedAccounts++;
+                // Human-like pacing between accounts: never burst every
+                // account in the same second.
+                _giftCollectWake.Wait(TimeSpan.FromSeconds(1 + Random.Shared.NextDouble() * 4));
+            }
+        }
+
+        Emit("gift_collect_state", null, new JsonObject
+        {
+            ["enabled"] = _giftCollectEnabled,
+            ["state"] = "completed",
+            ["collected_accounts"] = collectedAccounts,
+            ["skipped_accounts"] = skipped,
+            ["failed_accounts"] = failed
+        });
+    }
+
+    // ---- fleet alliance technology donation ----------------------------------
+
+    private void SetAllianceTechEnabled(bool enabled)
+    {
+        lock (_allianceTechLock)
+        {
+            _allianceTechEnabled = enabled;
+            _allianceTechGeneration++;
+            if (enabled)
+                _allianceTechNextRunAt = Monotonic.Now + 10;
+        }
+
+        AppLog.SaveAllianceTech(enabled);
+        EnsureAllianceTechWorker();
+        _allianceTechWake.Set();
+        Emit("alliance_tech_state", null, new JsonObject
+        {
+            ["enabled"] = enabled,
+            ["state"] = enabled ? "waiting" : "off"
+        });
+        Emit("log", null, new JsonObject
+        {
+            ["level"] = "info",
+            ["message"] = enabled
+                ? "Alliance Technology enabled: every hour, all available donation chances will be donated to the marked technology on every connected account, one account at a time."
+                : "Alliance Technology disabled."
+        });
+    }
+
+    private void AllianceTechNoteAccountConnected()
+    {
+        if (!_allianceTechEnabled)
+            return;
+        lock (_allianceTechLock)
+        {
+            var due = Monotonic.Now + 10;
+            if (due < _allianceTechNextRunAt)
+                _allianceTechNextRunAt = due;
+        }
+
+        _allianceTechWake.Set();
+    }
+
+    private void EnsureAllianceTechWorker()
+    {
+        _allianceTechStop = false;
+        if (_allianceTechThread is { IsAlive: true })
+            return;
+        _allianceTechThread = new Thread(AllianceTechLoop) { IsBackground = true, Name = "alliance-tech" };
+        _allianceTechThread.Start();
+    }
+
+    private void AllianceTechLoop()
+    {
+        while (!_allianceTechStop)
+        {
+            try
+            {
+                double waitSeconds;
+                lock (_allianceTechLock)
+                {
+                    if (!_allianceTechEnabled)
+                    {
+                        // Park until toggled. Resetting under the same lock
+                        // the toggle takes for its state change (it Sets the
+                        // event right after) means no wake-up can be lost.
+                        _allianceTechWake.Reset();
+                        waitSeconds = -1;
+                    }
+                    else
+                    {
+                        waitSeconds = _allianceTechNextRunAt - Monotonic.Now;
+                        if (waitSeconds > 0)
+                            _allianceTechWake.Reset();
+                    }
+                }
+
+                if (!_allianceTechEnabled)
+                {
+                    _allianceTechWake.Wait();
+                    continue;
+                }
+
+                if (waitSeconds > 0)
+                {
+                    _allianceTechWake.Wait(TimeSpan.FromSeconds(waitSeconds));
+                    continue;
+                }
+
+                RunAllianceTechPass();
+                lock (_allianceTechLock)
+                    _allianceTechNextRunAt = Monotonic.Now + AllianceTechIntervalSeconds;
+            }
+            catch (Exception exception)
+            {
+                // A bad pass must never kill the scheduler thread. Push the
+                // next attempt out instead of retrying in a hot loop.
+                try
+                {
+                    Emit("log", null, new JsonObject
+                    {
+                        ["level"] = "warn",
+                        ["message"] = $"Alliance Technology pass failed: {exception.Message}"
+                    });
+                }
+                catch (Exception)
+                {
+                }
+
+                lock (_allianceTechLock)
+                {
+                    var retryAt = Monotonic.Now + 60;
+                    if (_allianceTechNextRunAt < retryAt)
+                        _allianceTechNextRunAt = retryAt;
+                }
+
+                Thread.Sleep(5000);
+            }
+        }
+    }
+
+    private void RunAllianceTechPass()
+    {
+        int generation;
+        lock (_allianceTechLock)
+            generation = _allianceTechGeneration;
+
+        Emit("alliance_tech_state", null, new JsonObject
+        {
+            ["enabled"] = true,
+            ["state"] = "running"
+        });
+
+        List<Account> accounts;
+        lock (_accountsLock)
+            accounts = _accounts.Values.ToList();
+        accounts.Sort((left, right) => string.Compare(left.Id, right.Id, StringComparison.Ordinal));
+
+        var donatedAccounts = 0;
+        var totalDonated = 0;
+        var skipped = 0;
+        var failed = 0;
+        foreach (var account in accounts)
+        {
+            if (_allianceTechStop || !_allianceTechEnabled)
+                break;
+            lock (_allianceTechLock)
+            {
+                if (generation != _allianceTechGeneration)
+                    break;
+            }
+
+            // The snapshot may hold an account that was removed meanwhile;
+            // never queue work onto a profile that is gone.
+            if (!ReferenceEquals(FindAccount(account.Id), account) || !account.IsConnected)
+            {
+                skipped++;
+                continue;
+            }
+
+            Account.AllianceTechOutcome? outcome;
+            try
+            {
+                outcome = account.EnqueueAllianceTechDonate(generation);
+            }
+            catch (Exception exception)
+            {
+                failed++;
+                Emit("log", null, new JsonObject
+                {
+                    ["level"] = "warn",
+                    ["message"] = $"Alliance Technology donation failed for {account.Id}: {exception.Message}"
+                });
+                continue;
+            }
+
+            if (outcome is null || outcome.Error is not null)
+            {
+                failed++;
+            }
+            else if (outcome.Donated > 0)
+            {
+                donatedAccounts++;
+                totalDonated += outcome.Donated;
+                // Human-like pacing between accounts: never burst every
+                // account in the same second.
+                Thread.Sleep(Random.Shared.Next(1000, 5000));
+            }
+        }
+
+        Emit("alliance_tech_state", null, new JsonObject
+        {
+            ["enabled"] = _allianceTechEnabled,
+            ["state"] = "completed",
+            ["donated_accounts"] = donatedAccounts,
+            ["total_donated"] = totalDonated,
+            ["skipped_accounts"] = skipped,
+            ["failed_accounts"] = failed
+        });
+    }
+
     private void ShutdownAll()
     {
         List<Account> accounts;
@@ -369,9 +898,11 @@ internal sealed class BackendService : IDisposable
         if (string.IsNullOrEmpty(value) || !value.Contains(':'))
             throw new ArgumentException("Invalid server address in capture.", nameof(value));
         var index = value.LastIndexOf(':');
-        var host = value[..index];
+        var host = value[..index].Trim();
+        if (host.StartsWith('[') && host.EndsWith(']'))
+            host = host[1..^1];
         var portText = value[(index + 1)..];
-        if (!int.TryParse(portText, out var port))
+        if (string.IsNullOrEmpty(host) || !int.TryParse(portText, out var port) || port is < 1 or > 65535)
             throw new ArgumentException("Invalid server address in capture.", nameof(value));
         return (host, port);
     }
@@ -406,7 +937,12 @@ internal sealed class BackendService : IDisposable
         if (IPAddress.TryParse(host, out var address))
             return address.ToString();
         const string label = @"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
-        if (host.Length > 253 || !Regex.IsMatch(host, $"^{label}(?:\\.{label})*\\.?$"))
+        if (host.Length > 253 ||
+            !Regex.IsMatch(
+                host,
+                $"^{label}(?:\\.{label})*\\.?$",
+                RegexOptions.CultureInvariant,
+                TimeSpan.FromMilliseconds(250)))
             throw new ArgumentException("Custom server must be a hostname or IP address without a port.");
         return host;
     }
@@ -508,13 +1044,25 @@ internal sealed class BackendService : IDisposable
         throw new ArgumentException("LoginServer and capture did not provide a GameServer address.");
     }
 
+    /// <summary>
+    /// Errors 16605/16620 refuse the configured vehicle itself (equip/open
+    /// failures) — but only when the slot actually configured one. Shared
+    /// with the dispatch path so the code test stays unit-testable.
+    /// </summary>
+    internal static bool IsVehicleEquipRejection(int errorCode, uint vehicleId) =>
+        (errorCode is 16605 or 16620) && vehicleId != 0;
+
     /// <summary>Find the alliance whose TAG (or [TAG]Name) matches the user's input.</summary>
     internal static GuildInfo FindSearchedGuild(string name, List<GuildInfo> guilds)
     {
         var value = name.Trim();
         if (value.Length == 0)
             throw new ArgumentException("Enter an Alliance TAG.");
-        var taggedMatch = Regex.Match(value, @"\[([^\]]+)\]\s*(.+)");
+        var taggedMatch = Regex.Match(
+            value,
+            @"\[([^\]]+)\]\s*(.+)",
+            RegexOptions.CultureInvariant,
+            TimeSpan.FromMilliseconds(250));
         List<GuildInfo> matches;
         if (taggedMatch.Success)
         {
@@ -554,11 +1102,15 @@ internal sealed class BackendService : IDisposable
         private volatile GameClient? _game;
         private Thread? _reader;
         private volatile bool _stopReader;
+        private int _sessionGeneration;
+        private volatile bool _shutdown;
         private bool _helpEnabled;
         private string _helpMode = AllianceHelpModeHuman;
         private double _lastListRequest;
         private double _lastHelpRequest;
         private double _lastGuildRequest;
+        private double _helpRetryAt;
+        private int _helpRetryCount;
         private readonly object _guildLock = new();
         private GuildState _guild = GuildState.Unknown;
 
@@ -566,6 +1118,14 @@ internal sealed class BackendService : IDisposable
         private readonly object _bountyLock = new();
         private readonly List<HeroRecord> _heroes = new();
         private readonly List<TroopRecord> _troops = new();
+        /// <summary>
+        /// Owned special (Custom Hub) vehicle config ids from the latest
+        /// CarportVehicleBaseNotice, and whether that notice has arrived at
+        /// all this session. Guarded by <see cref="_bountyLock"/> like the
+        /// hero/troop rosters.
+        /// </summary>
+        private readonly List<uint> _specialVehicles = new();
+        private bool _specialVehiclesKnown;
         private EatChickenArmy? _bountySavedArmy;
         private EatChickenArmy? _bountyArmy;
         private BountyPhase _bountyPhase = BountyPhase.Off;
@@ -590,6 +1150,10 @@ internal sealed class BackendService : IDisposable
         private readonly object _playerLock = new();
         private PlayerBaseInfo? _playerBase;
 
+        // ---- per-session statistics (📊 form) --------------------------------
+        /// <summary>Baseline/power/gather/upgrade tracking for this session.</summary>
+        private readonly SessionStats _stats = new();
+
         // ---- Trading Post (sending resources to another Commander) ----------
         /// <summary>Every castle of the loaded view, by player id.</summary>
         private readonly object _transportLock = new();
@@ -597,6 +1161,89 @@ internal sealed class BackendService : IDisposable
         private uint _tradingPostLevel;
         private bool _tradingPostKnown;
         private bool _cityInfoRequested;
+
+        // ---- city growth ---------------------------------------------------
+        private readonly object _cityGrowthLock = new();
+        private CityInfoSnapshot? _citySnapshot;
+        private bool _cityGrowthEnabled;
+        private bool _cityGrowthProbePending;
+
+        // ---- GrowUP (automatic city building upgrades) ---------------------
+        /// <summary>
+        /// Bumped under <see cref="_cityGrowthLock"/> every time the city
+        /// snapshot changes (info reply, queue notice, building update), so
+        /// the GrowUP loop can tell fresh server state from a stale copy.
+        /// </summary>
+        private int _growUpSnapshotVersion;
+        private readonly object _growUpLock = new();
+        private volatile bool _growUpEnabled;
+        private bool _growUpProbePending;
+        private double _growUpNextActionAt;
+        private int _growUpPlannedVersion = -1;
+        private int _growUpUpgradeFailures;
+        private (uint Type, uint Level)? _growUpSent;
+        private string _growUpLastStatusKey = string.Empty;
+        private KingdomBuffInfo? _kingdomBuff;
+        private double _growUpKingdomBuffNextRequestAt;
+        private CityGrowthCatalog? _growUpCityCatalog;
+        private BuffCatalog? _growUpBuffCatalog;
+        private Thread? _growUpWorker;
+        private volatile bool _growUpWorkerStop;
+
+        // GrowUP targets chosen at start (city buildings always run when the
+        // legacy mode names them; research/heroes are independent sub-loops
+        // on the same worker so one target failing never stops the others).
+        private bool _growUpCityEnabled;
+        private bool _growUpResearchEnabled;
+        private bool _growUpHeroesEnabled;
+        private (uint Type, int X, int Y)? _growUpSentCreate;
+        private int _growUpCreateFailures;
+        private readonly HashSet<(uint BuildingType, int X, int Y)> _growUpRejectedCoords = new();
+        private CityBuildingCatalog? _growUpBuildingCatalog;
+        private ScienceCatalog? _growUpScienceCatalog;
+
+        // Personal research state pushed by MsgGS2CLAllTechNotice (guarded by _growUpLock).
+        private readonly Dictionary<uint, uint> _techLevels = new();
+        private ResearchWorkInfo? _techWork;
+        private bool _techKnown;
+        private double _growUpResearchNextAt;
+        private int _growUpResearchFailures;
+        private uint _growUpResearchSentTech;
+        private double _growUpResearchSentAt;
+        private ulong _growUpResearchSentSeconds;
+        private bool _growUpDealSent;
+
+        // Managed hero EXP feeding state (guarded by _growUpLock).
+        private double _growUpHeroNextAt;
+        private readonly HashSet<ulong> _growUpHeroCapped = new();
+        private readonly Dictionary<ulong, int> _growUpHeroFailures = new();
+        private (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? _growUpHeroPending;
+        private bool _growUpHeroUseAcknowledged;
+
+        // ---- Refinery (Smelting Vat, building 1074) -------------------------
+        // The server is authoritative: every Query/Plant/Harvest reply carries
+        // the whole TroopEquipFarmInfo, and a notice pushes it when it changes.
+        // The loop only ever sends one request at a time and waits for its
+        // reply (or a timeout) before deciding the next step.
+        private readonly object _refineryLock = new();
+        private RefineryInfo? _refineryInfo;
+        private int _refineryVersion;
+        /// <summary>Whether the server has told us this account's city (building presence known).</summary>
+        private bool _refineryBuildingKnown;
+        /// <summary>Whether the Refinery building (type 1074) stands in the account's city.</summary>
+        private bool _refineryBuildingPresent;
+        private volatile bool _refineryEnabled;
+        private bool _refineryAutoPlant = true;
+        private bool _refineryAutoHarvest = true;
+        private bool _refineryAutoLevel = true;
+        private string? _refineryPendingAction;
+        private double _refineryPendingSince;
+        private double _refineryNextActionAt;
+        private int _refineryFailures;
+        private string _refineryLastStatusKey = string.Empty;
+        private (uint Level, ulong Exp)? _refineryUplevAttempted;
+        private Thread? _refineryWorker;
+        private volatile bool _refineryWorkerStop;
 
         // ---- Auto Farm ------------------------------------------------------
         /// <summary>
@@ -629,6 +1276,28 @@ internal sealed class BackendService : IDisposable
         private AutoFarmPlanPayload? _farmPlan;
         private Thread? _farmWorker;
         private volatile bool _farmWorkerStop = true;
+
+        // ---- Auto Disconnect For Next Farm ----------------------------------
+        // When the plan switches it on, the farm worker disconnects the
+        // account once every enabled slot's march is gathering with a known
+        // finish time, and a delayed phase reconnects shortly before the
+        // earliest march is due home. All state below is guarded by _farmLock
+        // except the wake event. The generation token distinguishes a live
+        // cycle from a cancelled/superseded one (manual disconnect, plan
+        // change, removal) so a stale timer can never reconnect the account
+        // behind the user's back.
+        private bool _farmAutoCyclePending;
+        private int _farmAutoCycleGeneration;
+        private DateTime? _farmAutoReconnectAtUtc;
+        private int _farmAutoReconnectFailures;
+        private readonly ManualResetEventSlim _farmAutoCycleWake = new(false);
+
+        /// <summary>Learned march speed in Chebyshev map units per second (outbound trips); 0 = unknown. Guarded by _farmLock.</summary>
+        private double _farmMarchSpeed;
+
+        /// <summary>Capture path and custom host of the latest Connect, reused by the auto-reconnect cycle.</summary>
+        private string? _lastCapturePath;
+        private string? _lastCustomServerHost;
         private ulong _farmPlayerId;
         private ulong _farmRegionId;
         private uint _farmKingdomId;
@@ -638,7 +1307,87 @@ internal sealed class BackendService : IDisposable
         private bool _farmMarchOutcomeUnknown;
         private readonly HashSet<int> _farmOutcomeUnknownSlots = new();
         private readonly HashSet<int> _farmRecalledSlots = new();
+        /// <summary>Slots whose configured vehicle the server rejected (16605/16620): march without it this session. Guarded by _farmLock.</summary>
+        private readonly HashSet<int> _farmVehicleDisabledSlots = new();
         private readonly Dictionary<ulong, (int Slot, DateTime SentAtUtc)> _farmMarchEntities = new();
+
+        /// <summary>
+        /// Per-slot "previous march still out" gate: from an accepted dispatch
+        /// until the march is seen home (0x2957 home stop or its collect
+        /// report), the slot must not dispatch again — the hero/troops are
+        /// busy for the whole trip, whatever the node-sync timers believe
+        /// (live-verified 2026-12-08: premature node-free verdicts plus a
+        /// 15 s walk-home floor re-dispatched busy heroes into error 5017 on
+        /// ~30% of attempts). <c>BusyUntilUtc</c> is only the fallback bound
+        /// (travel out + gather estimate + travel home + margin) for when
+        /// the home evidence is missed; the evidence releases the slot
+        /// immediately. Guarded by _farmLock.
+        /// </summary>
+        private readonly Dictionary<int, (ulong MarchEntityId, ulong NodeEntityId, long X, long Y, DateTime SentAtUtc, DateTime BusyUntilUtc, double GatherSeconds)>
+            _farmMarchBusy = new();
+
+        // ---- reward collection (alliance gifts / activities / shop) ----------
+        private readonly object _giftStateLock = new();
+        private readonly Dictionary<ulong, (uint Type, GuildGiftEntry Entry)> _guildGifts = new();
+        private readonly Dictionary<(uint ActivityId, uint SubId), Dictionary<uint, uint>> _activityTasks = new();
+        private readonly Dictionary<uint, IReadOnlyList<ActivityTaskEntry>> _mallActivities = new();
+        private TaskCompletionSource<GiftCollectOutcome>? _giftCollectTcs;
+        private readonly object _giftStepLock = new();
+        private TaskCompletionSource<GiftStepReply>? _giftStepPending;
+        private readonly object _allianceFortClaimLock = new();
+        private TaskCompletionSource<AllianceFortClaimResult>? _allianceFortClaimPending;
+
+        // ---- alliance technology (donation) ------------------------------------
+        private readonly object _guildTechLock = new();
+        private readonly Dictionary<uint, GuildTechInfoData> _guildTechInfos = new();
+        private readonly Dictionary<uint, GuildTechSkillData> _guildTechSkills = new();
+        private uint _guildTechRecommendedId;
+        private bool _guildTechRecommendedIsSkill;
+        private uint _guildTechResearchTechId;
+        private uint _guildTechUsingSkillId;
+        private long _guildTechSkillEndTime;
+        private bool _guildTechKnown;
+        private GuildTechDonateInfoData? _guildTechDonateInfo;
+        private TaskCompletionSource<AllianceTechOutcome>? _allianceTechTcs;
+        private readonly object _techStepLock = new();
+        private TaskCompletionSource<AllianceTechStepReply>? _techStepPending;
+
+        private sealed record AllianceTechStepReply(
+            int ErrorCode, GuildTechDonateReplyResult? Donate, GuildTechInfoReplyResult? Info);
+
+        internal sealed class AllianceTechOutcome
+        {
+            public int Donated { get; set; }
+            public int Errors { get; set; }
+            public uint LastTechId { get; set; }
+            public bool LastIsSkill { get; set; }
+            public int ChancesLeft { get; set; }
+            public string? Error { get; set; }
+            public string? Note { get; set; }
+        }
+
+        private sealed record GuildTechSnapshot(
+            Dictionary<uint, GuildTechInfoData> Techs,
+            Dictionary<uint, GuildTechSkillData> Skills,
+            uint RecommendedId,
+            bool RecommendedIsSkill,
+            uint ResearchTechId,
+            uint UsingSkillId,
+            long SkillEndTime,
+            GuildTechDonateInfoData DonateInfo);
+
+        private sealed record GiftStepReply(int ErrorCode, int ClaimedCount, uint ActivityId, uint SubId, uint Type);
+
+        internal sealed class GiftCollectOutcome
+        {
+            public int GiftsClaimed { get; set; }
+            public int ActivitiesClaimed { get; set; }
+            public int MallClaimed { get; set; }
+            public int AllianceFortClaims { get; set; }
+            public List<ResourceGrant> AllianceFortResources { get; } = [];
+            public int Errors { get; set; }
+            public string? Error { get; set; }
+        }
         private DateTime _farmLastMapRequestUtc = DateTime.MinValue;
         private DateTime _farmLastMapRejectionUtc = DateTime.MinValue;
         private int _farmLastMapError;
@@ -660,12 +1409,9 @@ internal sealed class BackendService : IDisposable
         /// </summary>
         private readonly Dictionary<int, DateTime> _farmHumanSimDispatchAt = new();
 
-        /// <summary>The transport the UI asked for, so its reply can name it.</summary>
+        /// <summary>Transports awaiting their replies, in send order, so each reply names its own truck.</summary>
         private readonly object _carriageLock = new();
-        private ulong? _carriageTarget;
-        private uint _carriageSubType;
-        private ulong _carriageAmount;
-        private ulong _carriageTargetEntity;
+        private readonly Queue<(ulong Target, uint SubType, ulong Amount, ulong TargetEntity)> _carriagePending = new();
         private ulong _capacityQueryTarget;
 
         // ---- Bounty turntable (the wheel) -----------------------------------
@@ -708,15 +1454,21 @@ internal sealed class BackendService : IDisposable
             Maintenance
         }
 
-        public Account(string id, Action<string, string?, JsonObject?> emit)
+        public Account(string id, Action<string, string?, JsonObject?> emit, Action? onConnected = null)
         {
             Id = id;
             _emit = emit;
+            _onConnected = onConnected;
             _worker = new Thread(RunCommands) { IsBackground = true, Name = $"cmd-{id}" };
             _worker.Start();
         }
 
+        private readonly Action? _onConnected;
+
         public string Id { get; }
+
+        /// <summary>True while this account has a live GameServer session.</summary>
+        public bool IsConnected => _game is not null;
 
         public void Enqueue(BackendCommand command)
         {
@@ -738,6 +1490,8 @@ internal sealed class BackendService : IDisposable
             {
                 foreach (var command in _queue.GetConsumingEnumerable())
                 {
+                    if (_shutdown)
+                        break; // removed account: queued commands must not execute
                     try
                     {
                         Execute(command);
@@ -759,10 +1513,27 @@ internal sealed class BackendService : IDisposable
             switch (command.Action)
             {
                 case "connect":
+                    // A manual connect supersedes any pending auto cycle.
+                    CancelFarmAutoCycle();
                     Connect(command.CapturePath ?? string.Empty, command.CustomServerHost);
                     break;
                 case "disconnect":
+                    // A manual disconnect cancels any pending auto-reconnect:
+                    // the account must stay offline until the user connects it.
+                    CancelFarmAutoCycle();
                     Disconnect();
+                    break;
+                case "farm_auto_disconnect":
+                    HandleFarmAutoDisconnect(command.AutoCycleGeneration);
+                    break;
+                case "farm_auto_reconnect":
+                    HandleFarmAutoReconnect(command.AutoCycleGeneration);
+                    break;
+                case "gift_collect":
+                    HandleGiftCollect(command.GiftCollectGeneration);
+                    break;
+                case "alliance_tech_donate":
+                    HandleAllianceTechDonate(command.AllianceTechGeneration);
                     break;
                 case "alliance_auto_help":
                     SetAllianceAutoHelp(command.Enabled);
@@ -803,11 +1574,38 @@ internal sealed class BackendService : IDisposable
                 case "transport_send":
                     SendTransport(command.TargetId, command.SubType, command.Amount);
                     break;
+                case "city_growth_toggle":
+                    ToggleCityGrowth();
+                    break;
+                case "city_growth_poll":
+                    PollCityGrowth();
+                    break;
+                case "city_growth_stop":
+                    StopCityGrowth("City growth stopped by user.", report: true);
+                    break;
+                case "growup_start":
+                    StartGrowUp(command.Mode, command.Research ?? false, command.Heroes ?? false);
+                    break;
+                case "growup_stop":
+                    StopGrowUp("GrowUP stopped by user.", report: true);
+                    break;
+                case "refinery_query":
+                    QueryRefinery(command.Mode);
+                    break;
+                case "refinery_start":
+                    StartRefinery(command.Mode);
+                    break;
+                case "refinery_stop":
+                    StopRefinery("Refinery stopped by user.", report: true);
+                    break;
                 case "farm_plan":
                     SetAutoFarmPlan(command.FarmPlan);
                     break;
                 case "farm_state":
                     EmitAutoFarmState();
+                    break;
+                case "account_stats":
+                    EmitAccountStats();
                     break;
                 case "farm_recall":
                     RecallFarmMarch(command.SubType.HasValue ? (int)command.SubType.Value : -1);
@@ -889,6 +1687,8 @@ internal sealed class BackendService : IDisposable
                 {
                     _lastListRequest = 0.0;
                     _lastHelpRequest = 0.0;
+                    _helpRetryAt = 0.0;
+                    _helpRetryCount = 0;
                 }
 
                 if (IsHelpEnabled())
@@ -1046,6 +1846,30 @@ internal sealed class BackendService : IDisposable
             }
 
             _emit("army", Id, new JsonObject { ["troops"] = rows });
+        }
+
+        /// <summary>
+        /// Replace the owned special-vehicle list with the latest
+        /// CarportVehicleBaseNotice snapshot (the server pushes the whole
+        /// list; an empty list means the Custom Hub grants nothing here).
+        /// </summary>
+        private void StoreSpecialVehicles(List<SpecialVehicleRecord> vehicles)
+        {
+            uint[] ids;
+            lock (_bountyLock)
+            {
+                _specialVehicles.Clear();
+                _specialVehicles.AddRange(vehicles.Select(vehicle => vehicle.VehicleId));
+                _specialVehiclesKnown = true;
+                ids = _specialVehicles.ToArray();
+            }
+
+            var rows = new JsonArray();
+            foreach (var id in ids)
+                rows.Add(JsonValue.Create(id));
+
+            _emit("special_vehicles", Id, new JsonObject { ["vehicles"] = rows, ["known"] = true });
+            _farmWake.Set();
         }
 
         // ---- Bounty Tickets (the Bounty Ground payout) ----------------------
@@ -1247,6 +2071,56 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            // GrowUP hero feeding: a refused manual frees the pending hero
+            // immediately instead of waiting out the notice timeout.
+            if (!result.Success)
+            {
+                (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? refused = null;
+                lock (_growUpLock)
+                {
+                    if (_growUpHeroPending is { } awaited && awaited.ItemId == result.Id)
+                    {
+                        refused = awaited;
+                        _growUpHeroPending = null;
+                        _growUpHeroUseAcknowledged = false;
+                        var failures = _growUpHeroFailures.GetValueOrDefault(awaited.HeroId) + 1;
+                        _growUpHeroFailures[awaited.HeroId] = failures;
+                        if (failures >= 3)
+                            _growUpHeroCapped.Add(awaited.HeroId);
+                    }
+                }
+
+                if (refused is { } refusedHero)
+                {
+                    Log($"The server refused the EXP manual for {GrowUpHeroName(refusedHero.HeroId)} " +
+                        $"(error {result.ErrorCode}).", "warn");
+                    ScheduleGrowUpHero(2);
+                }
+            }
+            else
+            {
+                ulong? acceptedHeroId = null;
+                lock (_growUpLock)
+                {
+                    if (_growUpHeroPending is { } awaited && awaited.ItemId == result.Id)
+                    {
+                        _growUpHeroUseAcknowledged = true;
+                        acceptedHeroId = awaited.HeroId;
+                    }
+                }
+
+                if (acceptedHeroId is { } heroId)
+                    Log($"The server accepted the EXP manual for {GrowUpHeroName(heroId)}; waiting for the hero update.");
+            }
+
+            if (ItemCatalog.Find(result.Id) is { HeroExp: > 0 } manual)
+            {
+                var rewardText = string.Join(", ", result.Rewards.Select(reward =>
+                    $"type {reward.ResType}/{reward.SubType} +{reward.Value:N0}"));
+                Log($"ItemUse reply for {manual.Name}: success={result.Success} error={result.ErrorCode} " +
+                    $"rewards=[{rewardText}].", "debug");
+            }
+
             var rewards = new JsonArray();
             foreach (var reward in result.Rewards)
             {
@@ -1343,6 +2217,8 @@ internal sealed class BackendService : IDisposable
                 _playerBase = info;
             }
 
+            _stats.NotePlayerBase(info, DateTime.UtcNow);
+
             EmitPlayerBase(info);
             // The Trading Post form shows the same four numbers, so it has to
             // hear about a new base notice too.
@@ -1366,14 +2242,15 @@ internal sealed class BackendService : IDisposable
                 return value > lost ? value - lost : 0;
             }
 
-            return subType switch
-            {
-                Protocol.FoodSubType => info with { Food = Shift(info.Food, delta) },
-                Protocol.WoodSubType => info with { Wood = Shift(info.Wood, delta) },
-                Protocol.SteelSubType => info with { Steel = Shift(info.Steel, delta) },
-                Protocol.OilSubType => info with { Oil = Shift(info.Oil, delta) },
-                _ => info
-            };
+            if (subType == Protocol.FoodSubType)
+                return info with { Food = Shift(info.Food, delta) };
+            if (subType == Protocol.WoodSubType)
+                return info with { Wood = Shift(info.Wood, delta) };
+            if (subType == Protocol.SteelSubType)
+                return info with { Steel = Shift(info.Steel, delta) };
+            if (subType == Protocol.OilSubType)
+                return info with { Oil = Shift(info.Oil, delta) };
+            return info;
         }
 
         /// <summary>
@@ -1410,6 +2287,231 @@ internal sealed class BackendService : IDisposable
             PublishCityResources(updated);
         }
 
+        /// <summary>
+        /// One returning gathering march: the server mails a
+        /// <c>ReportCollectContent</c> with what the march brought home. The
+        /// bag numbers on the card are credited at once (the server pushes no
+        /// new base notice for this), and the gather is booked into the
+        /// session statistics behind the 📊 form.
+        /// </summary>
+        private void HandleCollectReportMail(byte[] body)
+        {
+            CollectReportInfo? report;
+            try
+            {
+                report = Protocol.ParseCollectReportMail(body);
+            }
+            catch (ProtocolError)
+            {
+                return;
+            }
+
+            if (report is null)
+                return; // some other mail
+
+            var basic = report.Rewards
+                .Where(reward => reward.ResType == Protocol.BasicResourceType && reward.Value > 0)
+                .ToList();
+            if (basic.Count == 0)
+                return;
+
+            PlayerBaseInfo? updated = null;
+            lock (_playerLock)
+            {
+                if (_playerBase is { } info)
+                {
+                    var before = info;
+                    foreach (var reward in basic)
+                    {
+                        info = ShiftResource(info, reward.SubType,
+                            reward.Value > (ulong)long.MaxValue ? long.MaxValue : (long)reward.Value);
+                    }
+
+                    if (!ReferenceEquals(info, before))
+                    {
+                        updated = info;
+                        _playerBase = updated;
+                    }
+                }
+            }
+
+            PublishCityResources(updated);
+
+            var slotIndex = -1;
+            lock (_farmLock)
+            {
+                var machine = _farmTargets.Targets.FirstOrDefault(target =>
+                    target.Target.HasPosition && target.Target.X == report.X && target.Target.Y == report.Y);
+                if (machine is not null)
+                    slotIndex = machine.Slot.Index;
+
+                // The collect report is conclusive home evidence for the
+                // march that gathered at this position: release its slot's
+                // busy gate even when the target machine already resolved.
+                var busySlot = _farmMarchBusy
+                    .Where(pair => pair.Value.X == report.X && pair.Value.Y == report.Y)
+                    .OrderBy(pair => pair.Value.SentAtUtc)
+                    .Select(pair => (int?)pair.Key)
+                    .FirstOrDefault();
+                if (busySlot is { } releasedSlot)
+                {
+                    _farmMarchBusy.Remove(releasedSlot);
+                    if (slotIndex < 0)
+                        slotIndex = releasedSlot;
+                }
+            }
+
+            _stats.NoteGatherMarch(basic, report.X, report.Y, slotIndex, DateTime.UtcNow);
+            var parts = basic.Select(reward =>
+                $"+{reward.Value:N0} {ResourceName(reward.SubType)}");
+            Log($"March collect report: {string.Join(", ", parts)}" +
+                (slotIndex >= 0 ? $" (Auto Farm slot {slotIndex + 1})." : "."));
+        }
+
+        private static string ResourceName(uint subType)
+        {
+            if (subType == Protocol.FoodSubType) return "Food";
+            if (subType == Protocol.WoodSubType) return "Wood";
+            if (subType == Protocol.SteelSubType) return "Steel";
+            if (subType == Protocol.OilSubType) return "Oil";
+            return $"subtype {subType}";
+        }
+
+        /// <summary>Answer one <c>account_stats</c> command (the 📊 form).</summary>
+        private void EmitAccountStats()
+        {
+            PlayerBaseInfo? current;
+            lock (_playerLock)
+                current = _playerBase;
+
+            var stats = _stats.Snapshot(DateTime.UtcNow);
+            var gathers = new JsonArray();
+            foreach (var gather in stats.RecentGathers)
+            {
+                gathers.Add(new JsonObject
+                {
+                    ["t"] = gather.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                    ["sub_type"] = gather.SubType,
+                    ["amount"] = gather.Amount,
+                    ["x"] = gather.X,
+                    ["y"] = gather.Y,
+                    ["slot"] = gather.SlotIndex
+                });
+            }
+
+            var powerSamples = new JsonArray();
+            foreach (var sample in stats.PowerSamples)
+            {
+                powerSamples.Add(new JsonObject
+                {
+                    ["t"] = sample.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                    ["might"] = sample.Might,
+                    ["delta"] = sample.Delta
+                });
+            }
+
+            var upgrades = new JsonArray();
+            foreach (var upgrade in stats.Upgrades)
+            {
+                upgrades.Add(new JsonObject
+                {
+                    ["t"] = upgrade.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                    ["building_type"] = upgrade.BuildingType,
+                    ["building_name"] = upgrade.BuildingName,
+                    ["from_level"] = upgrade.FromLevel,
+                    ["level"] = upgrade.Level
+                });
+            }
+
+            var researchUpgrades = new JsonArray();
+            foreach (var upgrade in stats.ResearchUpgrades)
+            {
+                researchUpgrades.Add(new JsonObject
+                {
+                    ["t"] = upgrade.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                    ["tech_id"] = upgrade.TechId,
+                    ["tech_name"] = upgrade.TechName,
+                    ["from_level"] = upgrade.FromLevel,
+                    ["level"] = upgrade.Level
+                });
+            }
+
+            var heroUpgrades = new JsonArray();
+            foreach (var upgrade in stats.HeroUpgrades)
+            {
+                heroUpgrades.Add(new JsonObject
+                {
+                    ["t"] = upgrade.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                    ["hero_id"] = JsonValue.Create(upgrade.HeroId),
+                    ["hero_name"] = upgrade.HeroName,
+                    ["from_level"] = upgrade.FromLevel,
+                    ["level"] = upgrade.Level
+                });
+            }
+
+            var allianceFortTotals = new JsonArray();
+            foreach (var resource in stats.AllianceFortTotals)
+            {
+                allianceFortTotals.Add(new JsonObject
+                {
+                    ["res_type"] = resource.ResType,
+                    ["sub_type"] = resource.SubType,
+                    ["amount"] = resource.Value
+                });
+            }
+
+            var allianceFortClaims = new JsonArray();
+            foreach (var claim in stats.RecentAllianceFortClaims)
+            {
+                var resources = new JsonArray();
+                foreach (var resource in claim.Resources)
+                {
+                    resources.Add(new JsonObject
+                    {
+                        ["res_type"] = resource.ResType,
+                        ["sub_type"] = resource.SubType,
+                        ["amount"] = resource.Value
+                    });
+                }
+
+                allianceFortClaims.Add(new JsonObject
+                {
+                    ["t"] = claim.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                    ["resources"] = resources
+                });
+            }
+
+            _emit("account_stats", Id, new JsonObject
+            {
+                ["known"] = stats.HasBaseline,
+                ["connected_since"] = stats.ConnectedAtUtc?.ToString("o", CultureInfo.InvariantCulture),
+                ["duration_seconds"] = stats.DurationSeconds,
+                ["baseline_might"] = stats.BaselineMight,
+                ["baseline_food"] = stats.BaselineFood,
+                ["baseline_wood"] = stats.BaselineWood,
+                ["baseline_steel"] = stats.BaselineSteel,
+                ["baseline_oil"] = stats.BaselineOil,
+                ["current_might"] = current?.Might ?? stats.BaselineMight,
+                ["current_food"] = current?.Food ?? stats.BaselineFood,
+                ["current_wood"] = current?.Wood ?? stats.BaselineWood,
+                ["current_steel"] = current?.Steel ?? stats.BaselineSteel,
+                ["current_oil"] = current?.Oil ?? stats.BaselineOil,
+                ["gathered_food"] = stats.GatheredFood,
+                ["gathered_wood"] = stats.GatheredWood,
+                ["gathered_steel"] = stats.GatheredSteel,
+                ["gathered_oil"] = stats.GatheredOil,
+                ["gather_marches"] = stats.GatherMarches,
+                ["recent_gathers"] = gathers,
+                ["power_samples"] = powerSamples,
+                ["upgrades"] = upgrades,
+                ["research_upgrades"] = researchUpgrades,
+                ["hero_upgrades"] = heroUpgrades,
+                ["alliance_fort_claim_count"] = stats.AllianceFortClaimCount,
+                ["alliance_fort_resources"] = allianceFortTotals,
+                ["alliance_fort_claims"] = allianceFortClaims
+            });
+        }
+
         private void EmitPlayerBase(PlayerBaseInfo? info)
         {
             _emit("player_base", Id, new JsonObject
@@ -1433,23 +2535,27 @@ internal sealed class BackendService : IDisposable
         /// Trading Post level comes from. The game sends the reply as a notice
         /// (0x272C), so nothing waits for it here.
         /// </summary>
-        private void RequestCityInfo(bool force = false)
+        private bool RequestCityInfo(bool force = false)
         {
             var game = _game;
             if (game is null)
-                return;
+                return false;
             if (!force && _cityInfoRequested)
-                return;
+                return true;
 
-            _cityInfoRequested = true;
             try
             {
                 game.Send(Protocol.BuildCityInfoRequest());
+                // Only a successful send may suppress later requests.
+                _cityInfoRequested = true;
+                return true;
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException
                                                or SocketException or InvalidOperationException)
             {
+                _cityInfoRequested = false;
                 Log($"Could not ask for the city of this account: {exception.Message}", "warn");
+                return false;
             }
         }
 
@@ -1499,10 +2605,10 @@ internal sealed class BackendService : IDisposable
                 var now = DateTime.UtcNow;
                 foreach (var entity in entities)
                 {
-                    if (entity.Kind == 103)
+                    if (entity.Kind == Protocol.CollectEntityKind)
                         _farmNodes.InsertOrMerge(entity, now);
 
-                    if (entity.Kind == 101 &&
+                    if (entity.Kind == Protocol.CastleEntityKind &&
                         entity.PlayerId == _farmPlayerId &&
                         entity.HasPosition)
                     {
@@ -1569,32 +2675,2753 @@ internal sealed class BackendService : IDisposable
                 Log($"The server rejected the map refresh (error {reply.ErrorCode}); keeping the old map view.", "warn");
         }
 
-        /// <summary>The account's own city, which carries the Trading Post level.</summary>
+        /// <summary>The account's own city and current construction queue.</summary>
         private void HandleCityInfoReply(byte[] body)
         {
-            uint? level;
+            CityInfoSnapshot snapshot;
             try
             {
-                level = Protocol.ParseTradingPostLevel(body);
+                snapshot = Protocol.ParseCityInfoSnapshot(body);
             }
             catch (ProtocolError exception)
             {
                 Log($"Could not decode the city of this account: {exception.Message}", "warn");
+                lock (_cityGrowthLock)
+                    _cityGrowthProbePending = false;
                 return;
             }
 
-            var before = _tradingPostKnown ? _tradingPostLevel : uint.MaxValue;
-            _tradingPostLevel = level ?? 0;
-            _tradingPostKnown = true;
+            var level = snapshot.Buildings
+                .Where(building => building.Type == Protocol.TradingPostBuildingType)
+                .Select(building => (uint?)building.Level)
+                .Max();
+            uint newLevel;
+            bool changed;
+            lock (_transportLock)
+            {
+                var before = _tradingPostKnown ? _tradingPostLevel : uint.MaxValue;
+                _tradingPostLevel = level ?? 0;
+                _tradingPostKnown = true;
+                newLevel = _tradingPostLevel;
+                changed = before != newLevel;
+            }
+
             EmitTransportInfo();
-            if (before == _tradingPostLevel)
+            if (changed)
+            {
+                if (newLevel == 0)
+                    Log("This account has no Trading Post yet, so it cannot send resources.", "warn");
+                else
+                    Log($"Trading Post level {newLevel} " +
+                        $"({TradingPostLevels.Find(newLevel)?.TradingLoad ?? 0:N0} per transport).");
+            }
+
+            // The same city reply settles whether the Refinery building stands
+            // in this account: the card button turns red (and locks) without it.
+            if (snapshot.CityKnown && snapshot.ErrorCode == 0)
+            {
+                var refineryPresent = snapshot.Buildings
+                    .Any(building => building.Type == RefineryBuilding.TypeId);
+                SetRefineryBuildingKnown(refineryPresent);
+            }
+
+            var shouldPlan = false;
+            lock (_cityGrowthLock)
+            {
+                var previous = _citySnapshot;
+                if (!snapshot.QueueKnown && previous?.QueueKnown == true)
+                {
+                    snapshot = new CityInfoSnapshot
+                    {
+                        Buildings = snapshot.Buildings,
+                        Works = previous.Works,
+                        CityKnown = snapshot.CityKnown,
+                        QueueKnown = true,
+                        SecondQueueOpen = previous.SecondQueueOpen,
+                        ErrorCode = snapshot.ErrorCode
+                    };
+                }
+
+                _citySnapshot = snapshot;
+                _growUpSnapshotVersion++;
+                if (_cityGrowthProbePending)
+                {
+                    _cityGrowthProbePending = false;
+                    shouldPlan = _cityGrowthEnabled;
+                }
+            }
+
+            lock (_growUpLock)
+                _growUpProbePending = false;
+
+            if (shouldPlan)
+                RecommendCityUpgrade(snapshot);
+        }
+
+        private void HandleCityBuildQueueNotice(byte[] body)
+        {
+            CityBuildQueueSnapshot queue;
+            try
+            {
+                queue = Protocol.ParseCityBuildQueueNotice(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the city construction queue update: {exception.Message}", "warn");
+                return;
+            }
+
+            lock (_cityGrowthLock)
+            {
+                var previous = _citySnapshot;
+                _citySnapshot = new CityInfoSnapshot
+                {
+                    Buildings = previous?.Buildings ?? Array.Empty<CityBuildingInfo>(),
+                    Works = queue.Works,
+                    CityKnown = previous?.CityKnown ?? false,
+                    QueueKnown = queue.Known,
+                    SecondQueueOpen = queue.SecondQueueOpen,
+                    ErrorCode = previous?.ErrorCode ?? 0
+                };
+                _growUpSnapshotVersion++;
+            }
+        }
+
+        private void ToggleCityGrowth()
+        {
+            if (_game is null)
+            {
+                EmitCityGrowthState(false, "disconnected",
+                    "Connect this account before starting city growth.");
+                return;
+            }
+
+            bool enabled;
+            lock (_cityGrowthLock)
+            {
+                enabled = !_cityGrowthEnabled;
+                _cityGrowthEnabled = enabled;
+                _cityGrowthProbePending = enabled;
+            }
+
+            if (!enabled)
+            {
+                EmitCityGrowthState(false, "stopped", "City-growth recommendations stopped.");
+                return;
+            }
+
+            EmitCityGrowthState(true, "started",
+                "Checking the local building rules against the current read-only city and resource state.");
+            if (!RequestCityInfo(force: true))
+            {
+                StopCityGrowth("Could not request the current city state.", report: true, status: "error");
+                return;
+            }
+
+            Log("City growth started; refreshing building and queue state.");
+        }
+
+        private void PollCityGrowth()
+        {
+            lock (_cityGrowthLock)
+            {
+                if (_cityGrowthProbePending)
+                    return;
+                _cityGrowthEnabled = true;
+                _cityGrowthProbePending = true;
+            }
+
+            if (!RequestCityInfo(force: true))
+            {
+                lock (_cityGrowthLock)
+                    _cityGrowthProbePending = false;
+                EmitCityGrowthState(true, "waiting",
+                    "Waiting for a connection before refreshing the city.");
+            }
+        }
+
+        private void RecommendCityUpgrade(CityInfoSnapshot snapshot)
+        {
+            if (snapshot.ErrorCode != 0)
+            {
+                StopCityGrowth(
+                    $"The game rejected the city-state request (error {snapshot.ErrorCode}).",
+                    report: true,
+                    status: "error");
+                return;
+            }
+            if (!snapshot.CityKnown)
+            {
+                StopCityGrowth("The current city could not be decoded; no recommendation was made.",
+                    report: true, status: "unknown");
+                return;
+            }
+
+            PlayerBaseInfo? player;
+            lock (_playerLock)
+                player = _playerBase;
+            if (player is null)
+            {
+                StopCityGrowth("Current resource balances are unavailable; no recommendation was made.",
+                    report: true, status: "unknown");
+                return;
+            }
+
+            CityGrowthCatalog catalog;
+            try
+            {
+                catalog = CityGrowthCatalog.LoadDefault();
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+            {
+                StopCityGrowth($"Could not load local building rules: {exception.Message}",
+                    report: true, status: "error");
+                return;
+            }
+
+            var balances = new CityResourceBalances(player.Food, player.Wood, player.Steel, player.Oil);
+            var recommendation = CityGrowthPlanner.RecommendNext(snapshot, balances, catalog);
+            if (recommendation is null)
+            {
+                StopCityGrowth("No matching next-level rule was found for this city.",
+                    report: true, status: "unknown");
+                return;
+            }
+
+            var message = DescribeRecommendation(recommendation, catalog, balances);
+            StopCityGrowth(message, report: true, status: "recommendation");
+        }
+
+        private static string DescribeRecommendation(
+            CityGrowthRecommendation recommendation,
+            CityGrowthCatalog catalog,
+            CityResourceBalances balances)
+        {
+            var action = recommendation.BuildingId == recommendation.TargetBuildingId
+                ? $"building {recommendation.BuildingId}"
+                : $"building {recommendation.BuildingId} as a prerequisite for " +
+                  $"building {recommendation.TargetBuildingId} level {recommendation.TargetLevel}";
+
+            var status = recommendation.Status switch
+            {
+                "ready" => "Recommended next step",
+                "resources" => "Waiting for resources",
+                "missing_building" => "A required building is not present in the city",
+                "in_progress" => "A required building is already under construction",
+                "dependency_cycle" => "The local building rules contain a dependency cycle",
+                "ambiguous_rule" => "The game has multiple AB variants with different requirements; no variant was guessed",
+                "missing_rule" => "A required building-level rule is missing",
+                _ => "No safe recommendation is available"
+            };
+            var details = new List<string>();
+            if (recommendation.Status == "missing_building")
+            {
+                details.Add($"{status}: building {recommendation.MissingBuilding?.BuildingId ?? recommendation.BuildingId} " +
+                            $"must reach level {recommendation.MissingBuilding?.Level ?? recommendation.NextLevel} " +
+                            $"before the target can be planned.");
+            }
+            else
+            {
+                details.Add($"{status}: upgrade {action} from level {recommendation.CurrentLevel} " +
+                            $"to {recommendation.NextLevel}.");
+            }
+
+            if (recommendation.Rule is { } rule)
+            {
+                foreach (var requirement in rule.Resources)
+                {
+                    var available = balances.Get(requirement.Type, requirement.Id);
+                    details.Add($"{catalog.ResourceName(requirement.Type, requirement.Id)}: " +
+                                $"{available:N0}/{requirement.Amount:N0} required");
+                }
+
+                if (rule.Buildings.Count > 0)
+                    details.Add("Building prerequisites: " +
+                                string.Join(", ", rule.Buildings.Select(item =>
+                                    $"{item.BuildingId} level {item.Level}")));
+                details.Add($"Construction time: {TimeSpan.FromSeconds(rule.TimeSeconds)}.");
+            }
+
+            if (recommendation.MissingBuilding is { } missing)
+                details.Add($"Missing building {missing.BuildingId} level {missing.Level}.");
+
+            return "Read-only city plan. " + string.Join(" ", details);
+        }
+
+        private void StopCityGrowth(string message, bool report, string status = "stopped")
+        {
+            bool wasEnabled;
+            lock (_cityGrowthLock)
+            {
+                wasEnabled = _cityGrowthEnabled;
+                _cityGrowthEnabled = false;
+                _cityGrowthProbePending = false;
+            }
+
+            if (report || wasEnabled)
+                EmitCityGrowthState(false, status, message);
+            if (report || wasEnabled)
+                Log(message, status == "error" ? "warn" : "info");
+        }
+
+        private void EmitCityGrowthState(bool enabled, string status, string message) =>
+            _emit("city_growth_state", Id, new JsonObject
+            {
+                ["enabled"] = enabled,
+                ["status"] = status,
+                ["message"] = message
+            });
+
+        // ---- Refinery (Smelting Vat, TroopEquipFarm) -------------------------
+        //
+        // The Refinery's own messages carry the whole TroopEquipFarmInfo, so
+        // the server stay authoritative: Query refreshes it, Plant starts a
+        // timed refine on empty vats, Harvest collects finished alloys (to
+        // the pending awards or straight to the bag), GetBagRes moves the
+        // pending awards into the bag, and Uplev raises the Refinery level.
+        // Exactly one request is in flight at a time.
+        private static long RefineryNowUnix() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        /// <summary>TroopEquipFarmNotOpen: the server says this account has no Refinery.</summary>
+        private const int RefineryNotOpenError = 24107;
+
+        /// <summary>
+        /// Record whether the Refinery building stands in this account's city
+        /// (from the city reply, a building update, or the farm Open flag) and
+        /// tell the window, whose button turns red and disables itself when
+        /// the building is known to be missing. Logs only on transitions.
+        /// </summary>
+        private void SetRefineryBuildingKnown(bool present)
+        {
+            bool changed;
+            lock (_refineryLock)
+            {
+                changed = !_refineryBuildingKnown || _refineryBuildingPresent != present;
+                _refineryBuildingKnown = true;
+                _refineryBuildingPresent = present;
+            }
+
+            if (!changed)
+                return;
+            EmitRefineryBuilding();
+            Log(present
+                ? "Refinery building detected in this account's city."
+                : "This account has no Refinery building yet, so the Refinery automation cannot run.",
+                present ? "info" : "warn");
+        }
+
+        private void EmitRefineryBuilding()
+        {
+            bool known;
+            bool present;
+            lock (_refineryLock)
+            {
+                known = _refineryBuildingKnown;
+                present = _refineryBuildingPresent;
+            }
+
+            _emit("refinery_building", Id, new JsonObject
+            {
+                ["known"] = known,
+                ["present"] = present
+            });
+        }
+
+        private void HandleRefineryNotOpen()
+        {
+            SetRefineryBuildingKnown(false);
+            StopRefinery("This account has no Refinery building yet.", report: true, status: "no_refinery");
+        }
+
+        private void StartRefinery(string? mode)
+        {
+            if (_game is null)
+            {
+                EmitRefineryState(false, "disconnected",
+                    "Connect this account before starting the Refinery automation.");
+                return;
+            }
+
+            lock (_refineryLock)
+            {
+                if (_refineryBuildingKnown && !_refineryBuildingPresent)
+                {
+                    EmitRefineryState(false, "no_refinery",
+                        "This account has no Refinery building yet.");
+                    Log("Cannot start the Refinery automation: this account has no Refinery building yet.", "warn");
+                    return;
+                }
+            }
+
+            lock (_refineryLock)
+            {
+                _refineryEnabled = true;
+                _refineryPendingAction = null;
+                _refineryFailures = 0;
+                _refineryNextActionAt = 0;
+                _refineryLastStatusKey = string.Empty;
+                _refineryUplevAttempted = null;
+                ParseRefineryMode(mode);
+            }
+
+            EnsureRefineryWorker();
+            EmitRefineryState(true, "started", "Refinery automation started.");
+            Log("Refinery automation started.");
+            QueryRefinery(null);
+        }
+
+        private void StopRefinery(string message, bool report, string status = "stopped")
+        {
+            bool wasEnabled;
+            lock (_refineryLock)
+            {
+                wasEnabled = _refineryEnabled;
+                _refineryEnabled = false;
+                _refineryPendingAction = null;
+            }
+
+            if (report || wasEnabled)
+            {
+                EmitRefineryState(false, status, message);
+                Log(message, status == "error" ? "warn" : "info");
+            }
+        }
+
+        /// <summary>Mode flags from the window: plant=0/1, harvest=0/1, levelup=0/1 (all default on).</summary>
+        private void ParseRefineryMode(string? mode)
+        {
+            _refineryAutoPlant = true;
+            _refineryAutoHarvest = true;
+            _refineryAutoLevel = true;
+            if (string.IsNullOrWhiteSpace(mode))
+                return;
+            foreach (var part in mode.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var pair = part.Split('=', 2);
+                if (pair.Length != 2)
+                    continue;
+                var on = pair[1] is "1" or "true" or "True";
+                switch (pair[0].Trim().ToLowerInvariant())
+                {
+                    case "plant": _refineryAutoPlant = on; break;
+                    case "harvest": _refineryAutoHarvest = on; break;
+                    case "levelup": _refineryAutoLevel = on; break;
+                }
+            }
+        }
+
+        private void QueryRefinery(string? mode)
+        {
+            var game = _game;
+            if (game is null)
+            {
+                EmitRefineryInfo(null, 0);
+                EmitRefineryState(false, "disconnected",
+                    "Connect this account before querying the Refinery.");
+                return;
+            }
+
+            ulong playerId = 0;
+            uint kingdomId = 0;
+            if (string.Equals(mode, "self", StringComparison.OrdinalIgnoreCase))
+            {
+                lock (_farmLock)
+                {
+                    playerId = _farmPlayerId;
+                    kingdomId = _farmKingdomId;
+                }
+            }
+
+            _ = TrySendRefinery(
+                Protocol.BuildRefineryQueryRequest(playerId, kingdomId),
+                "query",
+                "Could not query the Refinery.");
+        }
+
+        private bool TrySendRefinery(byte[] frame, string action, string failureMessage)
+        {
+            var game = _game;
+            if (game is null)
+                return false;
+            lock (_refineryLock)
+            {
+                _refineryPendingAction = action;
+                _refineryPendingSince = Monotonic.Now;
+            }
+
+            try
+            {
+                game.Send(frame);
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+            {
+                lock (_refineryLock)
+                    _refineryPendingAction = null;
+                Log($"{failureMessage} {exception.Message}", "warn");
+                return false;
+            }
+        }
+
+        private void ClearRefineryPending(string action)
+        {
+            lock (_refineryLock)
+            {
+                if (string.Equals(_refineryPendingAction, action, StringComparison.Ordinal))
+                    _refineryPendingAction = null;
+            }
+        }
+
+        private void StoreRefineryInfo(RefineryInfo? info)
+        {
+            if (info is null)
+                return;
+            lock (_refineryLock)
+            {
+                _refineryInfo = info;
+                _refineryVersion++;
+            }
+
+            if (info.Open is { } open)
+                SetRefineryBuildingKnown(open);
+        }
+
+        private void HandleRefineryQueryReply(byte[] body)
+        {
+            RefineryQueryReply reply;
+            try
+            {
+                reply = Protocol.ParseRefineryQueryReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                ClearRefineryPending("query");
+                Log($"Could not decode the Refinery query reply: {exception.Message}", "warn");
+                return;
+            }
+
+            ClearRefineryPending("query");
+            if (reply.ErrorCode != 0)
+            {
+                Log($"The server refused the Refinery query (error {reply.ErrorCode}).", "warn");
+                EmitRefineryInfo(null, reply.ErrorCode);
+                if (reply.ErrorCode == RefineryNotOpenError)
+                {
+                    HandleRefineryNotOpen();
+                    return;
+                }
+
+                NoteRefineryFailure("query", reply.ErrorCode);
+                return;
+            }
+
+            NoteRefinerySuccess();
+            StoreRefineryInfo(reply.Info);
+            EmitRefineryInfo(reply.Info, 0);
+            if (reply.Info is not null)
+                Log($"Refinery: {DescribeRefinery(reply.Info)}");
+        }
+
+        private void HandleRefineryPlantReply(byte[] body)
+        {
+            RefineryPlantReply reply;
+            try
+            {
+                reply = Protocol.ParseRefineryPlantReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                ClearRefineryPending("plant");
+                Log($"Could not decode the Refinery plant reply: {exception.Message}", "warn");
+                return;
+            }
+
+            ClearRefineryPending("plant");
+            StoreRefineryInfo(reply.Info);
+            if (reply.ErrorCode != 0)
+            {
+                Log($"The server refused to start refining (error {reply.ErrorCode}).", "warn");
+                if (reply.ErrorCode == RefineryNotOpenError)
+                {
+                    HandleRefineryNotOpen();
+                    return;
+                }
+
+                NoteRefineryFailure("plant", reply.ErrorCode);
+                return;
+            }
+
+            NoteRefinerySuccess();
+            Log($"Refining started on {reply.Lands.Count} vat(s).");
+        }
+
+        private void HandleRefineryHarvestReply(byte[] body)
+        {
+            RefineryHarvestReply reply;
+            try
+            {
+                reply = Protocol.ParseRefineryHarvestReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                ClearRefineryPending("harvest");
+                Log($"Could not decode the Refinery harvest reply: {exception.Message}", "warn");
+                return;
+            }
+
+            ClearRefineryPending("harvest");
+            StoreRefineryInfo(reply.Info);
+            if (reply.ErrorCode != 0)
+            {
+                Log($"The server refused the Refinery harvest (error {reply.ErrorCode}).", "warn");
+                if (reply.ErrorCode == RefineryNotOpenError)
+                {
+                    HandleRefineryNotOpen();
+                    return;
+                }
+
+                NoteRefineryFailure("harvest", reply.ErrorCode);
+                return;
+            }
+
+            NoteRefinerySuccess();
+            Log($"Refinery harvest: {DescribeAwards(reply.Awards)}.");
+            EmitRefineryInfo(reply.Info, 0);
+        }
+
+        private void HandleRefineryGetBagResReply(byte[] body)
+        {
+            HandleRefineryActionReply(body, "getbagres", "collect the pending Refinery awards");
+        }
+
+        private void HandleRefineryUplevReply(byte[] body)
+        {
+            HandleRefineryActionReply(body, "uplev", "raise the Refinery level");
+        }
+
+        private void HandleRefineryActionReply(byte[] body, string action, string verb)
+        {
+            RefineryActionReply reply;
+            try
+            {
+                reply = Protocol.ParseRefineryActionReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                ClearRefineryPending(action);
+                Log($"Could not decode the Refinery reply: {exception.Message}", "warn");
+                return;
+            }
+
+            ClearRefineryPending(action);
+            StoreRefineryInfo(reply.Info);
+            if (reply.ErrorCode != 0)
+            {
+                Log($"The server refused to {verb} (error {reply.ErrorCode}).", "warn");
+                if (reply.ErrorCode == RefineryNotOpenError)
+                {
+                    HandleRefineryNotOpen();
+                    return;
+                }
+
+                NoteRefineryFailure(action, reply.ErrorCode);
+                return;
+            }
+
+            NoteRefinerySuccess();
+
+            if (reply.Awards.Count > 0)
+                Log($"Refinery awards received: {DescribeAwards(reply.Awards)}.");
+            EmitRefineryInfo(reply.Info, 0);
+        }
+
+        private void HandleRefineryNotice(byte[] body)
+        {
+            RefineryInfo? info;
+            try
+            {
+                info = Protocol.ParseRefineryNotice(body);
+            }
+            catch (ProtocolError)
+            {
+                return;
+            }
+
+            if (info is null)
+                return;
+            StoreRefineryInfo(info);
+            Log($"Refinery: {DescribeRefinery(info)}", "debug");
+            if (_refineryEnabled)
+                ScheduleRefinery(1);
+        }
+
+        private string DescribeRefinery(RefineryInfo info)
+        {
+            var now = RefineryNowUnix();
+            var empty = info.Lands.Count(land => land.IsEmpty);
+            var growing = info.Lands.Where(land => land.IsGrowing(now)).ToList();
+            var ready = info.Lands.Count(land => land.IsReady(now));
+            var nextReady = growing.Count > 0
+                ? growing.Min(land => land.Crop!.HarvestTime)
+                : 0;
+            var seeds = info.Seeds.Count > 0
+                ? string.Join(", ", info.Seeds
+                    .GroupBy(seed => seed.SeedId)
+                    .OrderBy(group => group.Key)
+                    .Select(group => $"seed {group.Key} x{group.Aggregate(0UL, (sum, seed) => sum + seed.SeedNum)}"))
+                : "no stored seeds";
+            var awards = info.HasPendingAwards ? $", pending awards {DescribeAwards(info.Awards)}" : string.Empty;
+            return $"level {info.Level}, exp {info.Exp:N0}, vats {info.Lands.Count} " +
+                   $"({empty} empty, {growing.Count} refining, {ready} ready" +
+                   (nextReady > 0 ? $", next ready at {nextReady}" : string.Empty) +
+                   $"), {seeds}{awards}.";
+        }
+
+        private static string DescribeAwards(IReadOnlyList<ResourceGrant> awards)
+        {
+            if (awards.Count == 0)
+                return "(nothing)";
+            // Merge identical stacks so the line stays one short sentence.
+            var merged = awards
+                .GroupBy(award => (award.ResType, award.SubType))
+                .Select(group => (ResType: group.Key.ResType, SubType: group.Key.SubType,
+                    Value: group.Aggregate(0UL, (sum, award) =>
+                        sum > ulong.MaxValue - award.Value ? ulong.MaxValue : sum + award.Value)));
+            return string.Join(", ", merged.Select(award =>
+                award.ResType == Protocol.BasicResourceType
+                    ? $"+{award.Value:N0} {ResourceName(award.SubType)}"
+                    : $"+{award.Value:N0} #{award.ResType}:{award.SubType}"));
+        }
+
+        private void EmitRefineryInfo(RefineryInfo? info, int errorCode)
+        {
+            var now = RefineryNowUnix();
+            var payload = new JsonObject
+            {
+                ["known"] = info is not null,
+                ["error_code"] = errorCode
+            };
+
+            if (info is not null)
+            {
+                var lands = new JsonArray();
+                foreach (var land in info.Lands)
+                {
+                    lands.Add(new JsonObject
+                    {
+                        ["land_id"] = land.LandId,
+                        ["seed_id"] = land.Crop?.SeedId ?? 0,
+                        ["crop_id"] = land.Crop?.CropId ?? 0,
+                        ["harvest_time"] = land.Crop?.HarvestTime ?? 0,
+                        ["reward_id"] = land.RewardId,
+                        ["state"] = land.IsEmpty ? "empty" : land.IsReady(now) ? "ready" : "growing"
+                    });
+                }
+
+                var seeds = new JsonArray();
+                foreach (var seed in info.Seeds)
+                {
+                    seeds.Add(new JsonObject
+                    {
+                        ["seed_id"] = seed.SeedId,
+                        ["count"] = JsonValue.Create(seed.SeedNum),
+                        ["source"] = seed.Source
+                    });
+                }
+
+                var dailySeeds = new JsonArray();
+                foreach (var seed in info.DailySeeds)
+                {
+                    dailySeeds.Add(new JsonObject
+                    {
+                        ["seed_id"] = seed.SeedId,
+                        ["count"] = JsonValue.Create(seed.SeedNum),
+                        ["source"] = seed.Source
+                    });
+                }
+
+                var awards = new JsonArray();
+                foreach (var award in info.Awards)
+                {
+                    awards.Add(new JsonObject
+                    {
+                        ["res_type"] = award.ResType,
+                        ["sub_type"] = award.SubType,
+                        ["value"] = JsonValue.Create(award.Value)
+                    });
+                }
+
+                var effects = new JsonArray();
+                foreach (var effect in info.Effects)
+                {
+                    effects.Add(new JsonObject
+                    {
+                        ["type"] = effect.Type,
+                        ["num"] = effect.Num
+                    });
+                }
+
+                payload["open"] = info.Open;
+                payload["level"] = info.Level;
+                payload["exp"] = JsonValue.Create(info.Exp);
+                payload["daily_reset_time"] = info.DailyResetTime;
+                payload["lands"] = lands;
+                payload["seeds"] = seeds;
+                payload["daily_seeds"] = dailySeeds;
+                payload["awards"] = awards;
+                payload["effects"] = effects;
+                payload["settings"] = info.Settings is not { } settings
+                    ? null
+                    : new JsonObject
+                    {
+                        ["auto_harvest"] = settings.AutoHarvest,
+                        ["auto_seeds"] = new JsonArray(settings.AutoSeeds.Select(seed => (JsonNode)JsonValue.Create(seed)).ToArray()),
+                        ["auto_manures"] = new JsonArray(settings.AutoManures.Select(manure => (JsonNode)JsonValue.Create(manure)).ToArray()),
+                        ["step"] = settings.Step
+                    };
+            }
+
+            // The ordinary bag counts of the ore/alloy/oil items, for diagnosis:
+            // the Refinery seeds above are the authoritative refine supply,
+            // but the comparison shows how the two inventories relate.
+            var bag = new JsonObject();
+            lock (_itemLock)
+            {
+                foreach (var itemId in new[]
+                         {
+                             RefineryBuilding.CommonOreItemId, RefineryBuilding.RareOreItemId,
+                             RefineryBuilding.PreciousOreItemId,
+                             89010u, 89011u, 89012u, 89013u, 89100u, 89101u, 89102u, 89103u,
+                             89200u, 89201u, 89202u
+                         })
+                {
+                    bag[itemId.ToString(CultureInfo.InvariantCulture)] =
+                        JsonValue.Create(_bagItems.GetValueOrDefault(itemId));
+                }
+
+                bag["known"] = _bagKnown;
+            }
+
+            payload["bag"] = bag;
+            _emit("refinery_info", Id, payload);
+        }
+
+        private void EmitRefineryState(bool enabled, string status, string message)
+        {
+            RefineryInfo? info;
+            lock (_refineryLock)
+                info = _refineryInfo;
+            var now = RefineryNowUnix();
+            var nextReady = info?.Lands
+                .Where(land => land.IsGrowing(now))
+                .Select(land => land.Crop!.HarvestTime)
+                .DefaultIfEmpty(0)
+                .Min() ?? 0;
+            var key = string.Join("|", enabled, status, message, info?.Level ?? 0, info?.Exp ?? 0,
+                info?.Lands.Count(land => land.IsEmpty) ?? 0,
+                info?.Lands.Count(land => land.IsReady(now)) ?? 0, nextReady);
+            lock (_refineryLock)
+            {
+                if (string.Equals(_refineryLastStatusKey, key, StringComparison.Ordinal))
+                    return;
+                _refineryLastStatusKey = key;
+            }
+
+            _emit("refinery_state", Id, new JsonObject
+            {
+                ["enabled"] = enabled,
+                ["status"] = status,
+                ["message"] = message,
+                ["level"] = info?.Level ?? 0,
+                ["exp"] = info is null ? null : JsonValue.Create(info.Exp),
+                ["lands_total"] = info?.Lands.Count ?? 0,
+                ["lands_empty"] = info?.Lands.Count(land => land.IsEmpty) ?? 0,
+                ["lands_growing"] = info?.Lands.Count(land => land.IsGrowing(now)) ?? 0,
+                ["lands_ready"] = info?.Lands.Count(land => land.IsReady(now)) ?? 0,
+                ["next_ready_time"] = nextReady
+            });
+        }
+
+        /// <summary>Refinement EXP needed to advance from each level
+        /// (gameconfig_troopequip_farm_lv Castexp), refreshed by Update Client;
+        /// the compiled array is only the no-catalog fallback.</summary>
+        private static readonly ulong[] CompiledRefineryLevelExpCosts =
+            [5000, 15000, 30000, 50000, 100000, 150000, 200000, 350000, 500000];
+
+        private static IReadOnlyList<ulong> RefineryLevelExpCosts =>
+            FarmCatalog.RefineryLevelExpCosts.Count > 0
+                ? FarmCatalog.RefineryLevelExpCosts
+                : CompiledRefineryLevelExpCosts;
+
+        private void EnsureRefineryWorker()
+        {
+            _refineryWorkerStop = false;
+            if (_refineryWorker is { IsAlive: true })
+                return;
+            _refineryWorker = new Thread(RefineryLoop) { IsBackground = true, Name = $"refinery-{Id}" };
+            _refineryWorker.Start();
+        }
+
+        private void RefineryLoop()
+        {
+            while (!_refineryWorkerStop)
+            {
+                try
+                {
+                    RefineryTick();
+                }
+                catch (Exception exception)
+                {
+                    // A bad tick must never kill the account thread.
+                    Log($"Refinery tick failed: {exception.Message}", "warn");
+                }
+
+                Thread.Sleep(500);
+            }
+        }
+
+        private void ScheduleRefinery(double seconds)
+        {
+            lock (_refineryLock)
+                _refineryNextActionAt = Monotonic.Now + Math.Max(0, seconds);
+        }
+
+        private void RefineryTick()
+        {
+            if (!_refineryEnabled || _game is null)
                 return;
 
-            if (_tradingPostLevel == 0)
-                Log("This account has no Trading Post yet, so it cannot send resources.", "warn");
+            bool autoPlant;
+            bool autoHarvest;
+            bool autoLevel;
+            lock (_refineryLock)
+            {
+                if (_refineryPendingAction is not null)
+                {
+                    if (Monotonic.Now - _refineryPendingSince <= 25)
+                        return;
+                    // The reply never arrived: forget the pending request and
+                    // refresh the whole state instead of acting on guesses.
+                    Log($"Refinery: the {_refineryPendingAction} reply did not arrive; refreshing the state.", "debug");
+                    _refineryPendingAction = null;
+                    _refineryNextActionAt = Monotonic.Now + 1;
+                    return;
+                }
+
+                if (Monotonic.Now < _refineryNextActionAt)
+                    return;
+                autoPlant = _refineryAutoPlant;
+                autoHarvest = _refineryAutoHarvest;
+                autoLevel = _refineryAutoLevel;
+            }
+
+            RefineryInfo? info;
+            lock (_refineryLock)
+                info = _refineryInfo;
+
+            if (info is null)
+            {
+                EmitRefineryState(true, "waiting", "Waiting for the Refinery state…");
+                if (!TrySendRefinery(Protocol.BuildRefineryQueryRequest(), "query", "Could not query the Refinery."))
+                    ScheduleRefinery(10);
+                return;
+            }
+
+            if (info.Open == false)
+            {
+                StopRefinery("This account has no Refinery building yet.", report: true, status: "no_refinery");
+                return;
+            }
+
+            var now = RefineryNowUnix();
+            var readyLands = info.Lands.Where(land => land.IsReady(now)).ToList();
+            if (autoHarvest && readyLands.Count > 0)
+            {
+                EmitRefineryState(true, "harvesting",
+                    $"Harvesting {readyLands.Count} finished vat(s)…");
+                if (!TrySendRefinery(
+                        Protocol.BuildRefineryHarvestRequest(autoHarvest: false, toBag: true),
+                        "harvest", "Could not harvest the Refinery."))
+                    ScheduleRefinery(10);
+                return;
+            }
+
+            if (autoHarvest && info.HasPendingAwards)
+            {
+                EmitRefineryState(true, "collecting", "Collecting the pending Refinery awards into the bag…");
+                if (!TrySendRefinery(Protocol.BuildRefineryGetBagResRequest(), "getbagres",
+                        "Could not collect the pending Refinery awards."))
+                    ScheduleRefinery(10);
+                return;
+            }
+
+            if (autoLevel && CanRefineryLevelUp(info))
+            {
+                lock (_refineryLock)
+                    _refineryUplevAttempted = (info.Level, info.Exp);
+                EmitRefineryState(true, "leveling", "Raising the Refinery level…");
+                if (!TrySendRefinery(Protocol.BuildRefineryUplevRequest(), "uplev",
+                        "Could not raise the Refinery level."))
+                    ScheduleRefinery(10);
+                return;
+            }
+
+            var emptyLands = info.Lands.Where(land => land.IsEmpty).ToList();
+            if (autoPlant && emptyLands.Count > 0)
+            {
+                var plants = PlanRefineryPlant(info, emptyLands);
+                if (plants.Count > 0)
+                {
+                    EmitRefineryState(true, "planting",
+                        $"Starting to refine on {plants.Count} empty vat(s)…");
+                    if (!TrySendRefinery(Protocol.BuildRefineryPlantRequest(plants), "plant",
+                            "Could not start refining."))
+                        ScheduleRefinery(10);
+                    return;
+                }
+
+                EmitRefineryState(true, "waiting_resources",
+                    "No ore seeds are available for the empty vats.");
+                ScheduleRefinery(NextRefineryWakeDelay(info, now));
+                return;
+            }
+
+            var growing = info.Lands.Where(land => land.IsGrowing(now)).ToList();
+            if (growing.Count > 0)
+            {
+                var nextReady = growing.Min(land => land.Crop!.HarvestTime);
+                EmitRefineryState(true, "waiting",
+                    $"Refining in progress; the next vat is ready at {nextReady}.");
+                ScheduleRefinery(Math.Max(1, nextReady - now + 1));
+                return;
+            }
+
+            if (readyLands.Count > 0 && !autoHarvest)
+            {
+                EmitRefineryState(true, "waiting",
+                    $"{readyLands.Count} vat(s) are ready to harvest (auto-harvest is off).");
+            }
             else
-                Log($"Trading Post level {_tradingPostLevel} " +
-                    $"({TradingPostLevels.Find(_tradingPostLevel)?.TradingLoad ?? 0:N0} per transport).");
+            {
+                EmitRefineryState(true, "waiting", "Waiting for the next Refinery update…");
+            }
+
+            ScheduleRefinery(NextRefineryWakeDelay(info, now));
+        }
+
+        /// <summary>Seconds until the next meaningful wake: daily seed reset, capped polling.</summary>
+        private static double NextRefineryWakeDelay(RefineryInfo info, long now)
+        {
+            var delay = 60.0;
+            if (info.DailyResetTime > now)
+                delay = Math.Min(delay, Math.Max(5, info.DailyResetTime - now + 2));
+            return delay;
+        }
+
+        private bool CanRefineryLevelUp(RefineryInfo info)
+        {
+            var costs = RefineryLevelExpCosts;
+            if (info.Level < 1 || info.Level > costs.Count)
+                return false;
+            lock (_refineryLock)
+            {
+                if (_refineryUplevAttempted == (info.Level, info.Exp))
+                    return false;
+            }
+
+            return info.Exp >= costs[(int)info.Level - 1];
+        }
+
+        /// <summary>
+        /// Choose a seed for every empty vat. The server's own auto-seed order
+        /// wins when configured; otherwise the expiring daily allotment is used
+        /// first, then the best stored seed (Precious before Rare before Common).
+        /// </summary>
+        private static List<RefineryLandPlant> PlanRefineryPlant(
+            RefineryInfo info,
+            IReadOnlyList<RefineryLandInfo> emptyLands)
+        {
+            var daily = new Dictionary<uint, ulong>();
+            foreach (var seed in info.DailySeeds)
+                daily[seed.SeedId] = daily.GetValueOrDefault(seed.SeedId) + seed.SeedNum;
+            var stored = new Dictionary<uint, ulong>();
+            foreach (var seed in info.Seeds)
+                stored[seed.SeedId] = stored.GetValueOrDefault(seed.SeedId) + seed.SeedNum;
+
+            ulong Total(uint seedId) =>
+                daily.GetValueOrDefault(seedId) + stored.GetValueOrDefault(seedId);
+
+            var settingsOrder = info.Settings?.AutoSeeds
+                .Where(seedId => seedId is RefineryBuilding.CommonSeedId or RefineryBuilding.RareSeedId or RefineryBuilding.PreciousSeedId)
+                .Distinct()
+                .ToList() ?? [];
+
+            var plants = new List<RefineryLandPlant>();
+            foreach (var land in emptyLands)
+            {
+                uint chosen = 0;
+                foreach (var seedId in settingsOrder)
+                {
+                    if (Total(seedId) > 0)
+                    {
+                        chosen = seedId;
+                        break;
+                    }
+                }
+
+                if (chosen == 0)
+                {
+                    chosen = daily.Where(pair => pair.Value > 0)
+                        .Select(pair => pair.Key)
+                        .DefaultIfEmpty(0u)
+                        .Max();
+                }
+
+                if (chosen == 0)
+                {
+                    chosen = stored.Where(pair => pair.Value > 0)
+                        .Select(pair => pair.Key)
+                        .DefaultIfEmpty(0u)
+                        .Max();
+                }
+
+                if (chosen == 0)
+                    break;
+
+                if (daily.GetValueOrDefault(chosen) > 0)
+                    daily[chosen]--;
+                else
+                    stored[chosen]--;
+
+                plants.Add(new RefineryLandPlant(land.LandId, chosen));
+            }
+
+            return plants;
+        }
+
+        /// <summary>Book a failed Refinery action: exponential backoff, then a fresh query.</summary>
+        private void NoteRefineryFailure(string action, int errorCode)
+        {
+            double delay;
+            lock (_refineryLock)
+            {
+                _refineryFailures++;
+                delay = Math.Min(120, 10 * Math.Pow(2, Math.Min(_refineryFailures - 1, 4)));
+                if (_refineryFailures >= 5)
+                {
+                    _refineryFailures = 0;
+                    _refineryPendingAction = null;
+                    delay = 1;
+                    var job = _game;
+                    _ = job;
+                    // Refresh the whole state before trying again.
+                    ScheduleRefinery(0);
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        if (_refineryEnabled)
+                            QueryRefinery(null);
+                    });
+                    return;
+                }
+            }
+
+            ScheduleRefinery(delay);
+        }
+
+        private void NoteRefinerySuccess()
+        {
+            lock (_refineryLock)
+                _refineryFailures = 0;
+            ScheduleRefinery(1);
+        }
+
+        // ---- GrowUP (automatic city building upgrades) ---------------------
+        //
+        // Unlike the one-shot read-only city check above, GrowUP keeps working:
+        // it plans with CityGrowthPlanner, sends the real upgrade request
+        // (0x2730), then watches the server's construction queue. The queue's
+        // EndTime is authoritative — it already includes building-speed buffs
+        // and alliance-help reductions — so every queue notice recomputes the
+        // wait, and the loop only acts again once the server says the work is
+        // done (or the scheduled wake time passes and a fresh city snapshot
+        // confirms it).
+        private void StartGrowUp(string? mode, bool research, bool heroes)
+        {
+            var city = string.Equals(mode, "city", StringComparison.OrdinalIgnoreCase);
+            if (!city && !research && !heroes)
+            {
+                EmitGrowUpState(false, "no_target",
+                    "Select at least one target (city, research lab or heroes) before starting GrowUP.");
+                return;
+            }
+
+            if (_game is null)
+            {
+                EmitGrowUpState(false, "disconnected",
+                    "Connect this account before starting GrowUP.");
+                return;
+            }
+
+            lock (_growUpLock)
+            {
+                _growUpEnabled = true;
+                _growUpCityEnabled = city;
+                _growUpResearchEnabled = research;
+                _growUpHeroesEnabled = heroes;
+                _growUpProbePending = true;
+                _growUpNextActionAt = 0;
+                _growUpPlannedVersion = -1;
+                _growUpUpgradeFailures = 0;
+                _growUpSent = null;
+                _growUpSentCreate = null;
+                _growUpCreateFailures = 0;
+                _growUpRejectedCoords.Clear();
+                _growUpResearchNextAt = 0;
+                _growUpResearchFailures = 0;
+                _growUpResearchSentTech = 0;
+                _growUpDealSent = false;
+                _growUpHeroNextAt = 0;
+                _growUpHeroCapped.Clear();
+                _growUpHeroFailures.Clear();
+                _growUpHeroPending = null;
+                _growUpHeroUseAcknowledged = false;
+                _growUpLastStatusKey = string.Empty;
+                _growUpKingdomBuffNextRequestAt = Monotonic.Now + 600;
+            }
+
+            EnsureGrowUpWorker();
+            var targets = string.Join(", ", new[]
+            {
+                city ? "city buildings" : null,
+                research ? "research lab" : null,
+                heroes ? "hero EXP" : null
+            }.Where(target => target is not null));
+            EmitGrowUpState(true, "started", $"GrowUP started ({targets}).");
+            Log($"GrowUP started ({targets}).");
+            RequestKingdomBuffInfo();
+            if (!RequestCityInfo(force: true))
+            {
+                lock (_growUpLock)
+                {
+                    _growUpProbePending = false;
+                    _growUpNextActionAt = Monotonic.Now + 10;
+                }
+                EmitGrowUpState(true, "waiting",
+                    "Waiting for a connection before refreshing the city.");
+            }
+        }
+
+        private void StopGrowUp(string message, bool report, string status = "stopped")
+        {
+            bool wasEnabled;
+            lock (_growUpLock)
+            {
+                wasEnabled = _growUpEnabled;
+                _growUpEnabled = false;
+                _growUpCityEnabled = false;
+                _growUpResearchEnabled = false;
+                _growUpHeroesEnabled = false;
+                _growUpProbePending = false;
+                _growUpSent = null;
+                _growUpSentCreate = null;
+                _growUpHeroPending = null;
+                _growUpHeroUseAcknowledged = false;
+            }
+
+            if (report || wasEnabled)
+            {
+                EmitGrowUpState(false, status, message);
+                Log(message, status == "error" ? "warn" : "info");
+            }
+        }
+
+        private void EnsureGrowUpWorker()
+        {
+            _growUpWorkerStop = false;
+            if (_growUpWorker is { IsAlive: true })
+                return;
+            _growUpWorker = new Thread(GrowUpLoop) { IsBackground = true, Name = $"growup-{Id}" };
+            _growUpWorker.Start();
+        }
+
+        private void GrowUpLoop()
+        {
+            while (!_growUpWorkerStop)
+            {
+                try
+                {
+                    GrowUpTick();
+                }
+                catch (Exception exception)
+                {
+                    // A bad tick must never kill the account thread.
+                    Log($"GrowUP tick failed: {exception.Message}", "warn");
+                }
+
+                Thread.Sleep(500);
+            }
+        }
+
+        private void GrowUpTick()
+        {
+            if (!_growUpEnabled)
+                return;
+            var game = _game;
+            if (game is null)
+                return;
+
+            if (Monotonic.Now >= _growUpKingdomBuffNextRequestAt)
+            {
+                lock (_growUpLock)
+                    _growUpKingdomBuffNextRequestAt = Monotonic.Now + 600;
+                RequestKingdomBuffInfo();
+            }
+
+            // The research and hero sub-loops run on their own schedules and
+            // are never blocked by the city probe below.
+            bool researchEnabled;
+            bool heroesEnabled;
+            lock (_growUpLock)
+            {
+                researchEnabled = _growUpResearchEnabled;
+                heroesEnabled = _growUpHeroesEnabled;
+            }
+
+            if (researchEnabled)
+                GrowUpResearchTick(game);
+            if (heroesEnabled)
+                GrowUpHeroTick(game);
+
+            bool cityEnabled;
+            lock (_growUpLock)
+                cityEnabled = _growUpCityEnabled;
+            if (!cityEnabled)
+                return;
+
+            CityInfoSnapshot? snapshot;
+            int version;
+            lock (_cityGrowthLock)
+            {
+                snapshot = _citySnapshot;
+                version = _growUpSnapshotVersion;
+            }
+
+            bool probePending;
+            double nextActionAt;
+            bool versionChanged;
+            lock (_growUpLock)
+            {
+                probePending = _growUpProbePending;
+                nextActionAt = _growUpNextActionAt;
+                versionChanged = version != _growUpPlannedVersion;
+            }
+
+            if (probePending)
+                return;
+
+            if (!versionChanged)
+            {
+                if (Monotonic.Now < nextActionAt)
+                    return;
+                // The scheduled wake time passed without any server push:
+                // refresh the city from the server before planning again, so
+                // we never act on a stale snapshot.
+                lock (_growUpLock)
+                    _growUpProbePending = true;
+                if (!RequestCityInfo(force: true))
+                {
+                    lock (_growUpLock)
+                    {
+                        _growUpProbePending = false;
+                        _growUpNextActionAt = Monotonic.Now + 10;
+                    }
+                    EmitGrowUpState(true, "waiting",
+                        "Waiting for a connection before refreshing the city.");
+                }
+                return;
+            }
+
+            GrowUpPlanStep(game, snapshot, version);
+        }
+
+        private void GrowUpPlanStep(GameClient game, CityInfoSnapshot? snapshot, int version)
+        {
+            lock (_growUpLock)
+                _growUpPlannedVersion = version;
+
+            try
+            {
+                if (snapshot is null)
+                {
+                    ScheduleGrowUp(15);
+                    EmitGrowUpState(true, "waiting", "Waiting for the city state…");
+                    return;
+                }
+                if (snapshot.ErrorCode != 0)
+                {
+                    StopGrowUp($"The game rejected the city-state request (error {snapshot.ErrorCode}).",
+                        report: true, status: "error");
+                    return;
+                }
+                if (!snapshot.CityKnown || snapshot.Buildings.Count == 0)
+                {
+                    ScheduleGrowUp(15);
+                    EmitGrowUpState(true, "unknown", "City data is unavailable yet; retrying.");
+                    return;
+                }
+
+                PlayerBaseInfo? player;
+                lock (_playerLock)
+                    player = _playerBase;
+                if (player is null)
+                {
+                    ScheduleGrowUp(15);
+                    EmitGrowUpState(true, "waiting", "Waiting for resource balances…");
+                    return;
+                }
+
+                CityGrowthCatalog catalog;
+                try
+                {
+                    lock (_growUpLock)
+                        _growUpCityCatalog ??= CityGrowthCatalog.LoadDefault();
+                    catalog = _growUpCityCatalog;
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                {
+                    StopGrowUp($"Could not load local building rules: {exception.Message}",
+                        report: true, status: "error");
+                    return;
+                }
+
+                var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                // Works whose EndTime has passed are finished even if the
+                // completion notice has not been processed yet.
+                var works = snapshot.Works
+                    .Where(work => work.EndTime == 0 || work.EndTime > nowUnix)
+                    .ToArray();
+                var planningSnapshot = new CityInfoSnapshot
+                {
+                    Buildings = snapshot.Buildings,
+                    Works = works,
+                    CityKnown = true,
+                    QueueKnown = snapshot.QueueKnown,
+                    SecondQueueOpen = snapshot.SecondQueueOpen,
+                    ErrorCode = 0
+                };
+
+                var balances = new CityResourceBalances(player.Food, player.Wood, player.Steel, player.Oil);
+                var recommendation = CityGrowthPlanner.RecommendNext(planningSnapshot, balances, catalog);
+                if (recommendation is null)
+                {
+                    ScheduleGrowUp(60);
+                    EmitGrowUpState(true, "unknown", "No building rule matches the current city yet.");
+                    return;
+                }
+
+                // The Research Lab is a research prerequisite, not a city
+                // planner target: when research is on and the lab is not
+                // placed yet, place it before any building upgrade.
+                bool researchEnabled;
+                lock (_growUpLock)
+                    researchEnabled = _growUpResearchEnabled;
+                if (researchEnabled && recommendation.Status is not "in_progress")
+                {
+                    ScienceCatalog? science = null;
+                    try
+                    {
+                        science = GrowUpScienceCatalog();
+                    }
+                    catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                    {
+                        Log($"Could not load the science catalog: {exception.Message}", "warn");
+                    }
+
+                    if (science is not null &&
+                        !planningSnapshot.Buildings.Any(building => building.Type == science.LabBuildingId))
+                    {
+                        TrySendGrowCreate(game,
+                            new CityBuildingRequirement(science.LabBuildingId, 1),
+                            planningSnapshot, catalog, balances);
+                        return;
+                    }
+                }
+
+                switch (recommendation.Status)
+                {
+                    case "ready":
+                        TrySendGrowUpgrade(game, recommendation, planningSnapshot, catalog);
+                        break;
+                    case "in_progress":
+                    {
+                        var nextEnd = works
+                            .Where(work => work.EndTime > 0)
+                            .Select(work => work.EndTime)
+                            .DefaultIfEmpty(nowUnix)
+                            .Min();
+                        var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0;
+                        EmitGrowUpState(true, "waiting_build",
+                            $"{GrowUpBuildingName(recommendation.BuildingId)} to level {recommendation.NextLevel} is under construction; " +
+                            $"finishes in {FormatGrowDuration(remaining)} (alliance help can shorten it).",
+                            recommendation.BuildingId, recommendation.NextLevel, remaining,
+                            fromLevel: recommendation.CurrentLevel,
+                            buildingName: GrowUpBuildingName(recommendation.BuildingId));
+                        ScheduleGrowUp(remaining + 3);
+                        break;
+                    }
+                    case "resources":
+                    {
+                        var deficits = string.Join(", ", recommendation.ResourceDeficits.Select(deficit =>
+                            $"{catalog.ResourceName(deficit.ResourceType, deficit.ResourceId)} " +
+                            $"{deficit.Available:N0}/{deficit.Required:N0}"));
+                        EmitGrowUpState(true, "waiting_resources",
+                            $"Waiting for resources to upgrade {GrowUpBuildingName(recommendation.BuildingId)} " +
+                            $"to level {recommendation.NextLevel}: {deficits}.",
+                            recommendation.BuildingId, recommendation.NextLevel,
+                            fromLevel: recommendation.CurrentLevel,
+                            buildingName: GrowUpBuildingName(recommendation.BuildingId));
+                        ScheduleGrowUp(60);
+                        break;
+                    }
+                    case "missing_building":
+                    {
+                        // Not placed yet: GrowUP places it itself on a free
+                        // tile (level 1), then the normal upgrade path takes
+                        // over on the next passes.
+                        var missing = recommendation.MissingBuilding
+                                      ?? new CityBuildingRequirement(recommendation.BuildingId, recommendation.NextLevel);
+                        TrySendGrowCreate(game, missing, planningSnapshot, catalog, balances);
+                        break;
+                    }
+                    case "queue_unknown":
+                        ScheduleGrowUp(10);
+                        EmitGrowUpState(true, "waiting",
+                            "Construction queue state is not known yet; retrying.");
+                        break;
+                    case "ambiguous_rule":
+                        StopGrowUp($"{GrowUpBuildingName(recommendation.BuildingId)} (#{recommendation.BuildingId}) level {recommendation.NextLevel} has multiple " +
+                                   "different rule variants; GrowUP will not guess which one applies.",
+                            report: true, status: "blocked");
+                        break;
+                    case "missing_rule":
+                        StopGrowUp($"No local rule for {GrowUpBuildingName(recommendation.BuildingId)} (#{recommendation.BuildingId}) level {recommendation.NextLevel}. " +
+                                   "Re-extract the city catalog from the current game client.",
+                            report: true, status: "blocked");
+                        break;
+                    default:
+                        StopGrowUp($"GrowUP cannot continue ({recommendation.Status}).",
+                            report: true, status: "blocked");
+                        break;
+                }
+            }
+            catch (Exception exception)
+            {
+                Log($"GrowUP planning failed: {exception.Message}", "warn");
+                ScheduleGrowUp(15);
+            }
+        }
+
+        private void TrySendGrowUpgrade(
+            GameClient game,
+            CityGrowthRecommendation recommendation,
+            CityInfoSnapshot snapshot,
+            CityGrowthCatalog catalog)
+        {
+            // The planner excludes buildings already under construction but
+            // does not know the build-queue capacity: enforce it here.
+            var capacity = snapshot.SecondQueueOpen ? 2 : 1;
+            if (snapshot.Works.Count >= capacity)
+            {
+                var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var nextEnd = snapshot.Works
+                    .Where(work => work.EndTime > 0)
+                    .Select(work => work.EndTime)
+                    .DefaultIfEmpty(nowUnix)
+                    .Min();
+                var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0;
+                EmitGrowUpState(true, "waiting_build",
+                    $"All build queues are busy; next free slot in {FormatGrowDuration(remaining)}.",
+                    recommendation.BuildingId, recommendation.NextLevel, remaining);
+                ScheduleGrowUp(remaining + 3);
+                return;
+            }
+
+            // If we already sent this exact upgrade and the queue notice has
+            // not landed yet, wait instead of sending a duplicate request.
+            (uint Type, uint Level)? sent;
+            lock (_growUpLock)
+                sent = _growUpSent;
+            if (sent is { } pending && pending.Type == recommendation.BuildingId &&
+                pending.Level == recommendation.NextLevel)
+            {
+                ScheduleGrowUp(10);
+                EmitGrowUpState(true, "upgrading",
+                    $"Upgrade of {GrowUpBuildingName(recommendation.BuildingId)} to level {recommendation.NextLevel} " +
+                    "was sent; waiting for the construction queue…",
+                    recommendation.BuildingId, recommendation.NextLevel,
+                    fromLevel: recommendation.CurrentLevel,
+                    buildingName: GrowUpBuildingName(recommendation.BuildingId));
+                return;
+            }
+
+            var queueIndex = (uint)snapshot.Works.Count;
+            try
+            {
+                game.Send(Protocol.BuildCityUpgradeRequest(recommendation.BuildingId, queueIndex));
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+            {
+                ScheduleGrowUp(10);
+                EmitGrowUpState(true, "waiting",
+                    "Could not send the upgrade request; retrying shortly.");
+                return;
+            }
+
+            lock (_growUpLock)
+            {
+                _growUpSent = (recommendation.BuildingId, recommendation.NextLevel);
+                _growUpUpgradeFailures = 0;
+            }
+
+            var bonus = CurrentConstructionBonus();
+            var estimated = recommendation.Rule is { } rule
+                ? BuffCatalog.EffectiveSeconds(rule.TimeSeconds, bonus)
+                : 0UL;
+            var bonusText = bonus.UpgradeSpeedPercent > 0 || bonus.FlatSpeedSeconds > 0
+                ? $" Estimated {FormatGrowDuration(estimated)} with active buffs " +
+                  $"({bonus.UpgradeSpeedPercent:0.#}% faster, -{FormatGrowDuration((ulong)Math.Max(0, bonus.FlatSpeedSeconds))})."
+                : estimated > 0
+                    ? $" Estimated {FormatGrowDuration(estimated)}."
+                    : string.Empty;
+            var message =
+                $"Upgrading {GrowUpBuildingName(recommendation.BuildingId)} " +
+                $"({recommendation.CurrentLevel} → {recommendation.NextLevel}, queue {queueIndex + 1}).{bonusText} " +
+                "Alliance help can shorten it further.";
+            EmitGrowUpState(true, "upgrading", message,
+                recommendation.BuildingId, recommendation.NextLevel, estimated,
+                fromLevel: recommendation.CurrentLevel,
+                buildingName: GrowUpBuildingName(recommendation.BuildingId));
+            ScheduleGrowUp(10);
+        }
+
+        /// <summary>
+        /// Place a building that is not in the city yet, at level 1, on the
+        /// first free tile the placement search finds. The level-1 rule prices
+        /// the placement; queue capacity is enforced exactly like upgrades.
+        /// A server refusal blacklists that coordinate for this run and the
+        /// next pass tries the next tile.
+        /// </summary>
+        private void TrySendGrowCreate(
+            GameClient game,
+            CityBuildingRequirement missing,
+            CityInfoSnapshot snapshot,
+            CityGrowthCatalog catalog,
+            CityResourceBalances balances)
+        {
+            var buildingType = missing.BuildingId;
+            var name = GrowUpBuildingName(buildingType);
+
+            var capacity = snapshot.SecondQueueOpen ? 2 : 1;
+            if (snapshot.Works.Count >= capacity)
+            {
+                var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var nextEnd = snapshot.Works
+                    .Where(work => work.EndTime > 0)
+                    .Select(work => work.EndTime)
+                    .DefaultIfEmpty(nowUnix)
+                    .Min();
+                var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0;
+                EmitGrowUpState(true, "waiting_build",
+                    $"All build queues are busy; next free slot in {FormatGrowDuration(remaining)}.",
+                    buildingType, 1, remaining,
+                    buildingName: name);
+                ScheduleGrowUp(remaining + 3);
+                return;
+            }
+
+            var rule = catalog.Find(buildingType, 1);
+            if (rule is null)
+            {
+                StopGrowUp(catalog.HasAmbiguousVariants(buildingType, 1)
+                        ? $"{name} (#{buildingType}) level 1 has multiple rule variants; GrowUP will not guess which one applies."
+                        : $"No local rule for placing {name} (#{buildingType}) at level 1. " +
+                          "Re-extract the city catalog from the current game client.",
+                    report: true, status: "blocked");
+                return;
+            }
+
+            var deficits = rule.Resources
+                .GroupBy(requirement => (requirement.Type, requirement.Id))
+                .Select(group => new CityResourceDeficit(
+                    group.Key.Type,
+                    group.Key.Id,
+                    group.Aggregate(0UL, (sum, requirement) =>
+                        sum > ulong.MaxValue - requirement.Amount ? ulong.MaxValue : sum + requirement.Amount),
+                    balances.Get(group.Key.Type, group.Key.Id)))
+                .Where(deficit => deficit.Available < deficit.Required)
+                .ToArray();
+            if (deficits.Length > 0)
+            {
+                var deficitText = string.Join(", ", deficits.Select(deficit =>
+                    $"{catalog.ResourceName(deficit.ResourceType, deficit.ResourceId)} " +
+                    $"{deficit.Available:N0}/{deficit.Required:N0}"));
+                EmitGrowUpState(true, "waiting_resources",
+                    $"Waiting for resources to place {name}: {deficitText}.",
+                    buildingType, 1,
+                    buildingName: name);
+                ScheduleGrowUp(60);
+                return;
+            }
+
+            (uint Type, int X, int Y)? sentCreate;
+            HashSet<(uint BuildingType, int X, int Y)> rejected;
+            lock (_growUpLock)
+            {
+                sentCreate = _growUpSentCreate;
+                rejected = new HashSet<(uint, int, int)>(_growUpRejectedCoords);
+            }
+
+            if (sentCreate is { } pending && pending.Type == buildingType)
+            {
+                ScheduleGrowUp(10);
+                EmitGrowUpState(true, "creating",
+                    $"Placement of {name} at ({pending.X}, {pending.Y}) was sent; waiting for the construction queue…",
+                    buildingType, 1,
+                    buildingName: name);
+                return;
+            }
+
+            var buildingCatalog = GrowUpBuildingCatalog();
+            var coord = CityPlacement.FindFreeCoord(
+                snapshot.Buildings,
+                buildingType,
+                buildingCatalog.SizeOf(buildingType),
+                buildingCatalog.SizeOf,
+                rejected);
+            if (coord is null)
+            {
+                StopGrowUp($"No free tile found in the city for {name} (#{buildingType}).",
+                    report: true, status: "blocked");
+                return;
+            }
+
+            var (x, y) = coord.Value;
+            var queueIndex = (uint)snapshot.Works.Count;
+            try
+            {
+                game.Send(Protocol.BuildCityCreateBuildingRequest(buildingType, x, y, queueIndex));
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+            {
+                ScheduleGrowUp(10);
+                EmitGrowUpState(true, "waiting",
+                    "Could not send the placement request; retrying shortly.");
+                return;
+            }
+
+            lock (_growUpLock)
+                _growUpSentCreate = (buildingType, x, y);
+
+            var estimated = BuffCatalog.EffectiveSeconds(
+                rule.TimeSeconds, CurrentConstructionBonus());
+            var message =
+                $"Placing new {name} (#{buildingType}) at ({x}, {y}) (queue {queueIndex + 1})." +
+                (estimated > 0 ? $" Estimated {FormatGrowDuration(estimated)}." : string.Empty);
+            EmitGrowUpState(true, "creating", message,
+                buildingType, 1, estimated,
+                buildingName: name);
+            ScheduleGrowUp(10);
+        }
+
+        private void HandleCityCreateBuildingReply(byte[] body)
+        {
+            CityCreateBuildingReply reply;
+            try
+            {
+                reply = Protocol.ParseCityCreateBuildingReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the placement reply: {exception.Message}", "warn");
+                return;
+            }
+
+            var name = GrowUpBuildingName(reply.BuildingType);
+            if (reply.ErrorCode == 0)
+            {
+                lock (_growUpLock)
+                    _growUpCreateFailures = 0;
+                Log($"The server accepted the placement of {name}.");
+                ScheduleGrowUp(10);
+                return;
+            }
+
+            int failures;
+            lock (_growUpLock)
+            {
+                if (_growUpSentCreate is { } sent && sent.Type == reply.BuildingType)
+                {
+                    _growUpRejectedCoords.Add((sent.Type, sent.X, sent.Y));
+                    Log($"The server refused the tile ({sent.X}, {sent.Y}) for {name} " +
+                        $"(error {reply.ErrorCode}); trying the next free tile.", "warn");
+                    _growUpSentCreate = null;
+                }
+                else
+                {
+                    Log($"The server refused the placement of {name} (error {reply.ErrorCode}).", "warn");
+                }
+
+                failures = ++_growUpCreateFailures;
+            }
+
+            if (failures >= 10)
+            {
+                StopGrowUp($"The server refused to place {name} {failures} times in a row " +
+                           $"(error {reply.ErrorCode}); GrowUP stopped instead of retrying forever.",
+                    report: true, status: "error");
+                return;
+            }
+
+            ScheduleGrowUp(2);
+        }
+
+        private void HandleCityUpgradeReply(byte[] body)
+        {
+            CityUpgradeReply reply;
+            try
+            {
+                reply = Protocol.ParseCityUpgradeReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the upgrade reply: {exception.Message}", "warn");
+                return;
+            }
+
+            if (reply.ErrorCode == 0)
+            {
+                lock (_growUpLock)
+                    _growUpUpgradeFailures = 0;
+                Log($"The server accepted the upgrade for {GrowUpBuildingName(reply.BuildingType)}.");
+                ScheduleGrowUp(10);
+                return;
+            }
+
+            int failures;
+            lock (_growUpLock)
+            {
+                _growUpSent = null;
+                failures = ++_growUpUpgradeFailures;
+            }
+            Log($"The server refused the upgrade for {GrowUpBuildingName(reply.BuildingType)} " +
+                $"(error {reply.ErrorCode}).", "warn");
+            if (failures >= 3)
+            {
+                StopGrowUp($"The server refused the upgrade {failures} times in a row " +
+                           $"(error {reply.ErrorCode}); GrowUP stopped instead of retrying forever.",
+                    report: true, status: "error");
+                return;
+            }
+
+            ScheduleGrowUp(Math.Min(120, 15 * (1 << (failures - 1))));
+        }
+
+        private void HandleCityBuildingUpdateNotice(byte[] body)
+        {
+            var building = Protocol.ParseCityBuildingUpdateNotice(body);
+            if (building is null)
+                return;
+
+            var previousLevel = 0u;
+            lock (_cityGrowthLock)
+            {
+                if (_citySnapshot is { } current)
+                {
+                    previousLevel = current.Buildings
+                        .FirstOrDefault(existing => existing.Id == building.Id)?.Level ?? 0;
+                    var buildings = current.Buildings
+                        .Where(existing => existing.Id != building.Id)
+                        .Append(building)
+                        .ToArray();
+                    _citySnapshot = new CityInfoSnapshot
+                    {
+                        Buildings = buildings,
+                        Works = current.Works,
+                        CityKnown = current.CityKnown,
+                        QueueKnown = current.QueueKnown,
+                        SecondQueueOpen = current.SecondQueueOpen,
+                        ErrorCode = current.ErrorCode
+                    };
+                    _growUpSnapshotVersion++;
+                }
+            }
+
+            if (building.Level > previousLevel)
+                _stats.NoteUpgrade(building.Type, previousLevel, building.Level,
+                    GrowUpBuildingName(building.Type), DateTime.UtcNow);
+
+            if (building.Type == RefineryBuilding.TypeId)
+                SetRefineryBuildingKnown(true);
+
+            bool completed = false;
+            (uint Type, uint Level)? finished = null;
+            bool placed = false;
+            lock (_growUpLock)
+            {
+                if (_growUpSent is { } sent && sent.Type == building.Type && building.Level >= sent.Level)
+                {
+                    finished = sent;
+                    _growUpSent = null;
+                    completed = true;
+                }
+
+                if (_growUpSentCreate is { } created && created.Type == building.Type && building.Level >= 1)
+                {
+                    _growUpSentCreate = null;
+                    _growUpCreateFailures = 0;
+                    placed = true;
+                }
+            }
+
+            if (placed)
+                Log($"{GrowUpBuildingName(building.Type)} placed at level {building.Level}.");
+            if (completed && finished is { } done)
+            {
+                Log($"{GrowUpBuildingName(done.Type)} reached level {done.Level}.");
+                ScheduleGrowUp(1);
+            }
+        }
+
+        private void RequestKingdomBuffInfo()
+        {
+            var game = _game;
+            if (game is null)
+                return;
+            try
+            {
+                game.Send(Protocol.BuildKingdomBuffMainInfoRequest());
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+            {
+                // The GrowUP loop refreshes the kingdom buff every ten minutes
+                // and the next tick retries.
+            }
+        }
+
+        private void HandleKingdomBuffReply(byte[] body)
+        {
+            KingdomBuffInfo info;
+            try
+            {
+                info = Protocol.ParseKingdomBuffMainInfoReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the kingdom buff info: {exception.Message}", "warn");
+                return;
+            }
+
+            uint previousId;
+            lock (_growUpLock)
+            {
+                previousId = _kingdomBuff?.BuffId ?? 0;
+                _kingdomBuff = info;
+            }
+
+            if (info.ErrorCode != 0 || info.BuffId == previousId)
+                return;
+            if (info.BuffId == 0)
+            {
+                Log("No kingdom buff is currently active.");
+                return;
+            }
+
+            var catalog = GrowUpBuffCatalog();
+            var title = catalog.FindType(BuffCatalog.BuildingUpgradeSpeedType) is { } type &&
+                        catalog.FindBuff((int)info.BuffId) is { } buff && buff.BuffType == type.BuffType
+                ? $" ({catalog.TitleOfBuff((int)info.BuffId)})"
+                : string.Empty;
+            var expiry = info.ExpireTimeSeconds > 0
+                ? DateTimeOffset.FromUnixTimeSeconds((long)info.ExpireTimeSeconds).ToLocalTime().ToString("g")
+                : "no expiry reported";
+            Log($"Kingdom buff #{info.BuffId}{title} is active until {expiry}.");
+        }
+
+        /// <summary>The extracted buff definitions, loaded once per account.</summary>
+        private BuffCatalog GrowUpBuffCatalog()
+        {
+            lock (_growUpLock)
+                _growUpBuffCatalog ??= BuffCatalog.LoadDefault();
+            return _growUpBuffCatalog;
+        }
+
+        /// <summary>Building display names/sizes, loaded once per account.</summary>
+        private CityBuildingCatalog GrowUpBuildingCatalog()
+        {
+            lock (_growUpLock)
+                _growUpBuildingCatalog ??= CityBuildingCatalog.LoadDefault();
+            return _growUpBuildingCatalog;
+        }
+
+        private string GrowUpBuildingName(uint buildingType)
+        {
+            try
+            {
+                return GrowUpBuildingCatalog().NameOf(buildingType);
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+            {
+                return $"#{buildingType}";
+            }
+        }
+
+        /// <summary>The extracted personal science catalog, loaded once per account.</summary>
+        private ScienceCatalog GrowUpScienceCatalog()
+        {
+            lock (_growUpLock)
+                _growUpScienceCatalog ??= ScienceCatalog.LoadDefault();
+            return _growUpScienceCatalog;
+        }
+
+        private string GrowUpScienceNameSafe(uint techId)
+        {
+            try
+            {
+                return GrowUpScienceCatalog().NameOf(techId);
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+            {
+                return $"#{techId}";
+            }
+        }
+
+        private CityGrowthCatalog GrowUpCityCatalog()
+        {
+            lock (_growUpLock)
+                _growUpCityCatalog ??= CityGrowthCatalog.LoadDefault();
+            return _growUpCityCatalog;
+        }
+
+        private void ScheduleGrowUpResearch(double secondsFromNow)
+        {
+            lock (_growUpLock)
+                _growUpResearchNextAt = Monotonic.Now + Math.Max(0, secondsFromNow);
+        }
+
+        private void ScheduleGrowUpHero(double secondsFromNow)
+        {
+            lock (_growUpLock)
+                _growUpHeroNextAt = Monotonic.Now + Math.Max(0, secondsFromNow);
+        }
+
+        // ---- GrowUP: Research Lab -------------------------------------------
+        // The lab researches exactly one technology at a time. The server
+        // pushes the full state (AllTechNotice): every tech level plus the
+        // current work with its end time. GrowUP waits the work out, collects
+        // it with DealResearch, then starts the planner's next technology.
+
+        private void GrowUpResearchTick(GameClient game)
+        {
+            double nextAt;
+            lock (_growUpLock)
+                nextAt = _growUpResearchNextAt;
+            if (Monotonic.Now < nextAt)
+                return;
+
+            CityInfoSnapshot? snapshot;
+            lock (_cityGrowthLock)
+                snapshot = _citySnapshot;
+            PlayerBaseInfo? player;
+            lock (_playerLock)
+                player = _playerBase;
+            if (snapshot is null || player is null)
+            {
+                ScheduleGrowUpResearch(15);
+                EmitGrowUpState(true, "waiting_research", "Waiting for the city state before research…");
+                return;
+            }
+
+            ScienceCatalog catalog;
+            CityGrowthCatalog cityCatalog;
+            try
+            {
+                catalog = GrowUpScienceCatalog();
+                cityCatalog = GrowUpCityCatalog();
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+            {
+                Log($"GrowUP research paused: could not load the science catalog ({exception.Message}).", "warn");
+                lock (_growUpLock)
+                    _growUpResearchEnabled = false;
+                EmitGrowUpState(true, "waiting_research", "Science catalog unavailable; research paused.");
+                return;
+            }
+
+            Dictionary<uint, uint> techLevels;
+            ResearchWorkInfo? work;
+            bool known;
+            bool dealSent;
+            lock (_growUpLock)
+            {
+                techLevels = new Dictionary<uint, uint>(_techLevels);
+                work = _techWork;
+                known = _techKnown;
+                dealSent = _growUpDealSent;
+            }
+
+            if (!known)
+            {
+                ScheduleGrowUpResearch(15);
+                EmitGrowUpState(true, "waiting_research", "Waiting for the server's research state…");
+                return;
+            }
+
+            var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (work is not null)
+            {
+                var techName = catalog.NameOf(work.TechId);
+                var currentLevel = techLevels.GetValueOrDefault(work.TechId);
+                if (work.EndTime > nowUnix)
+                {
+                    var remaining = work.EndTime - nowUnix;
+                    var finishAt = DateTimeOffset.FromUnixTimeSeconds((long)work.EndTime)
+                        .ToLocalTime().ToString("g");
+                    EmitGrowUpState(true, "researching",
+                        $"Researching {techName} to level {currentLevel + 1}; " +
+                        $"finishes in {FormatGrowDuration(remaining)} ({finishAt}).",
+                        level: currentLevel + 1, techName: techName);
+                    ScheduleGrowUpResearch(remaining + 2);
+                    return;
+                }
+
+                if (!dealSent)
+                {
+                    try
+                    {
+                        game.Send(Protocol.BuildDealResearchRequest());
+                    }
+                    catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+                    {
+                        ScheduleGrowUpResearch(10);
+                        EmitGrowUpState(true, "waiting_research",
+                            "Could not send the research collect request; retrying shortly.");
+                        return;
+                    }
+
+                    lock (_growUpLock)
+                        _growUpDealSent = true;
+                    EmitGrowUpState(true, "researching",
+                        $"Collecting finished research: {techName}…",
+                        level: currentLevel + 1, techName: techName);
+                }
+
+                ScheduleGrowUpResearch(10);
+                return;
+            }
+
+            var buildingLevels = snapshot.Buildings
+                .GroupBy(building => building.Type)
+                .ToDictionary(group => group.Key, group => group.Max(building => building.Level));
+            var balances = new CityResourceBalances(player.Food, player.Wood, player.Steel, player.Oil);
+            var recommendation = SciencePlanner.RecommendNext(catalog, techLevels, buildingLevels, balances);
+            switch (recommendation.Status)
+            {
+                case "ready":
+                {
+                    uint sentTech;
+                    double sentAt;
+                    lock (_growUpLock)
+                    {
+                        sentTech = _growUpResearchSentTech;
+                        sentAt = _growUpResearchSentAt;
+                    }
+
+                    if (sentTech == recommendation.TechId && Monotonic.Now - sentAt < 60)
+                    {
+                        // Sent moments ago and the work notice has not landed
+                        // yet: wait instead of starting the same research twice.
+                        ScheduleGrowUpResearch(10);
+                        return;
+                    }
+
+                    var rule = recommendation.Rule!;
+                    var techName = catalog.NameOf(recommendation.TechId);
+                    try
+                    {
+                        game.Send(Protocol.BuildResearchRequest(recommendation.TechId));
+                    }
+                    catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+                    {
+                        ScheduleGrowUpResearch(10);
+                        EmitGrowUpState(true, "waiting_research",
+                            "Could not send the research request; retrying shortly.");
+                        return;
+                    }
+
+                    lock (_growUpLock)
+                    {
+                        _growUpResearchSentTech = recommendation.TechId;
+                        _growUpResearchSentAt = Monotonic.Now;
+                        _growUpResearchSentSeconds = rule.TimeSeconds;
+                    }
+
+                    var costs = string.Join(", ", rule.Resources.Select(resource =>
+                        $"{cityCatalog.ResourceName(resource.Type, resource.Id)} {resource.Amount:N0}"));
+                    var message =
+                        $"Researching {techName} {recommendation.CurrentLevel} → {recommendation.NextLevel}" +
+                        (costs.Length > 0 ? $" (cost: {costs})" : string.Empty) +
+                        $" (~{FormatGrowDuration(rule.TimeSeconds)}).";
+                    EmitGrowUpState(true, "researching", message,
+                        level: recommendation.NextLevel, techName: techName);
+                    ScheduleGrowUpResearch(10);
+                    break;
+                }
+                case "resources":
+                {
+                    var deficits = string.Join(", ", recommendation.ResourceDeficits.Select(deficit =>
+                        $"{cityCatalog.ResourceName(deficit.ResourceType, deficit.ResourceId)} " +
+                        $"{deficit.Available:N0}/{deficit.Required:N0}"));
+                    EmitGrowUpState(true, "waiting_research",
+                        $"Waiting for resources to research {catalog.NameOf(recommendation.TechId)} " +
+                        $"to level {recommendation.NextLevel}: {deficits}.",
+                        level: recommendation.NextLevel,
+                        techName: catalog.NameOf(recommendation.TechId));
+                    ScheduleGrowUpResearch(60);
+                    break;
+                }
+                case "building_level":
+                {
+                    var (buildingId, required, current) = recommendation.MissingBuildingLevel!.Value;
+                    EmitGrowUpState(true, "waiting_research",
+                        $"{catalog.NameOf(recommendation.TechId)} needs {GrowUpBuildingName(buildingId)} " +
+                        $"level {required} (now {current}).",
+                        level: recommendation.NextLevel,
+                        techName: catalog.NameOf(recommendation.TechId));
+                    ScheduleGrowUpResearch(60);
+                    break;
+                }
+                case "prerequisite":
+                {
+                    var (requiredId, requiredLevel, requiredCurrent) = recommendation.MissingPrerequisite!.Value;
+                    EmitGrowUpState(true, "waiting_research",
+                        $"{catalog.NameOf(recommendation.TechId)} needs {catalog.NameOf(requiredId)} " +
+                        $"level {requiredLevel} (now {requiredCurrent}).",
+                        level: recommendation.NextLevel,
+                        techName: catalog.NameOf(recommendation.TechId));
+                    ScheduleGrowUpResearch(60);
+                    break;
+                }
+                case "missing_rule":
+                {
+                    Log($"GrowUP research paused: no local rule for " +
+                        $"{catalog.NameOf(recommendation.TechId)} level {recommendation.NextLevel}.", "warn");
+                    lock (_growUpLock)
+                        _growUpResearchEnabled = false;
+                    EmitGrowUpState(true, "waiting_research",
+                        "A research rule is missing from the local catalog; research paused (re-run Update Client).");
+                    break;
+                }
+                default:
+                {
+                    Log($"GrowUP: all {catalog.Technologies.Count} research technologies are complete.");
+                    lock (_growUpLock)
+                        _growUpResearchEnabled = false;
+                    EmitGrowUpState(true, "done",
+                        $"All research complete ({catalog.Technologies.Count} technologies).");
+                    break;
+                }
+            }
+        }
+
+        private void HandleAllTechNotice(byte[] body)
+        {
+            TechSnapshot snapshot;
+            try
+            {
+                snapshot = Protocol.ParseAllTechNotice(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the research state: {exception.Message}", "warn");
+                return;
+            }
+
+            var previous = new Dictionary<uint, uint>();
+            lock (_growUpLock)
+            {
+                previous = new Dictionary<uint, uint>(_techLevels);
+                _techLevels.Clear();
+                foreach (var info in snapshot.Infos)
+                    _techLevels[info.TechId] = info.Level;
+                _techWork = snapshot.Work is { TechId: not 0 } researchWork ? researchWork : null;
+                _techKnown = true;
+                if (_techWork is null)
+                    _growUpDealSent = false;
+                _growUpResearchFailures = 0;
+                _growUpResearchNextAt = Monotonic.Now;
+            }
+
+            foreach (var info in snapshot.Infos)
+            {
+                var fromLevel = previous.GetValueOrDefault(info.TechId);
+                if (info.Level > fromLevel)
+                {
+                    _stats.NoteResearchUpgrade(info.TechId, fromLevel, info.Level,
+                        GrowUpScienceNameSafe(info.TechId), DateTime.UtcNow);
+                }
+            }
+        }
+
+        private void HandleResearchReply(byte[] body)
+        {
+            int errorCode;
+            try
+            {
+                errorCode = Protocol.ParseResearchReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the research reply: {exception.Message}", "warn");
+                return;
+            }
+
+            uint sentTech;
+            lock (_growUpLock)
+                sentTech = _growUpResearchSentTech;
+            var name = sentTech != 0 ? GrowUpScienceNameSafe(sentTech) : "research";
+            if (errorCode == 0)
+            {
+                lock (_growUpLock)
+                {
+                    _growUpResearchFailures = 0;
+                    // Until the authoritative tech notice lands, track the
+                    // started work locally with the catalog's duration so the
+                    // tick waits (and later collects) instead of re-sending.
+                    if (sentTech != 0)
+                    {
+                        var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        _techWork = new ResearchWorkInfo(
+                            sentTech, nowUnix, nowUnix + _growUpResearchSentSeconds, _growUpResearchSentSeconds);
+                        _techKnown = true;
+                    }
+                }
+
+                Log($"The server accepted research: {name}.");
+                ScheduleGrowUpResearch(5);
+                return;
+            }
+
+            int failures;
+            lock (_growUpLock)
+            {
+                if (sentTech != 0 && _techWork?.TechId == sentTech)
+                    _techWork = null;
+                _growUpResearchSentTech = 0;
+                failures = ++_growUpResearchFailures;
+            }
+            Log($"The server refused to start research ({name}, error {errorCode}).", "warn");
+            if (failures >= 3)
+            {
+                lock (_growUpLock)
+                    _growUpResearchEnabled = false;
+                var message = $"The server refused to start research {failures} times in a row " +
+                              $"(error {errorCode}); research paused, other GrowUP targets continue.";
+                Log(message, "warn");
+                EmitGrowUpState(true, "waiting_research", message);
+                return;
+            }
+
+            ScheduleGrowUpResearch(Math.Min(120, 15 * (1 << (failures - 1))));
+        }
+
+        private void HandleDealResearchReply(byte[] body)
+        {
+            DealResearchReply reply;
+            try
+            {
+                reply = Protocol.ParseDealResearchReply(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the research collect reply: {exception.Message}", "warn");
+                return;
+            }
+
+            var previousLevel = 0u;
+            lock (_growUpLock)
+            {
+                _growUpDealSent = false;
+                if (reply.Info is { } info)
+                {
+                    previousLevel = _techLevels.GetValueOrDefault(info.TechId);
+                    _techLevels[info.TechId] = info.Level;
+                    if (_techWork?.TechId == info.TechId)
+                        _techWork = null;
+                }
+            }
+
+            if (reply.ErrorCode == 0)
+            {
+                lock (_growUpLock)
+                    _growUpResearchFailures = 0;
+                if (reply.Info is { } info)
+                {
+                    var name = GrowUpScienceNameSafe(info.TechId);
+                    _stats.NoteResearchUpgrade(info.TechId, previousLevel, info.Level, name, DateTime.UtcNow);
+                    Log($"Research collected: {name} reached level {info.Level}.");
+                }
+
+                ScheduleGrowUpResearch(1);
+                return;
+            }
+
+            int failures;
+            lock (_growUpLock)
+                failures = ++_growUpResearchFailures;
+            var techName = reply.Info is { } failed ? GrowUpScienceNameSafe(failed.TechId) : "research";
+            Log($"The server refused the research collect ({techName}, error {reply.ErrorCode}).", "warn");
+            if (failures >= 3)
+            {
+                lock (_growUpLock)
+                    _growUpResearchEnabled = false;
+                var message = $"The server refused the research collect {failures} times in a row " +
+                              $"(error {reply.ErrorCode}); research paused, other GrowUP targets continue.";
+                Log(message, "warn");
+                EmitGrowUpState(true, "waiting_research", message);
+                return;
+            }
+
+            ScheduleGrowUpResearch(Math.Min(120, 15 * (1 << (failures - 1))));
+        }
+
+        // ---- GrowUP: hero EXP ------------------------------------------------
+        // Feeds Battle Manual items to roster heroes one at a time (smallest
+        // manual first, generic manuals before hero-specific ones), waiting
+        // for the server's hero or hero-attribute notice to confirm each use. A hero
+        // whose manuals stop having any effect (level cap for its star) is
+        // skipped for this run instead of wasting the whole bag.
+
+        private void GrowUpHeroTick(GameClient game)
+        {
+            double nextAt;
+            (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? pending;
+            lock (_growUpLock)
+            {
+                nextAt = _growUpHeroNextAt;
+                pending = _growUpHeroPending;
+            }
+
+            var now = Monotonic.Now;
+            if (pending is { } awaited)
+            {
+                if (now - awaited.SentAt < 15)
+                    return;
+                var timedOutName = GrowUpHeroName(awaited.HeroId);
+                bool useAcknowledged;
+                lock (_growUpLock)
+                {
+                    _growUpHeroPending = null;
+                    useAcknowledged = _growUpHeroUseAcknowledged;
+                    _growUpHeroUseAcknowledged = false;
+                }
+
+                var message = useAcknowledged
+                    ? $"The server accepted the EXP manual for {timedOutName}, but no hero update arrived. " +
+                      "GrowUP stopped to avoid using another manual before the hero state is confirmed."
+                    : $"No reply or hero update arrived after using an EXP manual on {timedOutName}. " +
+                      "GrowUP stopped because the item may have been consumed; it will not retry automatically.";
+                StopGrowUp(message, report: true, status: "error");
+                return;
+            }
+
+            if (now < nextAt)
+                return;
+
+            HeroRecord[] roster;
+            lock (_bountyLock)
+                roster = _heroes.ToArray();
+            if (roster.Length == 0)
+            {
+                ScheduleGrowUpHero(15);
+                EmitGrowUpState(true, "waiting_heroes", "Waiting for the hero roster…");
+                return;
+            }
+
+            bool bagKnown;
+            Dictionary<uint, ulong> bag;
+            lock (_itemLock)
+            {
+                bagKnown = _bagKnown;
+                bag = new Dictionary<uint, ulong>(_bagItems);
+            }
+
+            if (!bagKnown)
+            {
+                ScheduleGrowUpHero(15);
+                EmitGrowUpState(true, "waiting_heroes", "Waiting for the bag contents…");
+                return;
+            }
+
+            var manuals = ItemCatalog.HeroExpItems()
+                .Where(manual => bag.GetValueOrDefault(manual.Id) > 0)
+                .ToArray();
+            if (manuals.Length == 0)
+            {
+                ScheduleGrowUpHero(30);
+                EmitGrowUpState(true, "waiting_heroes", "No hero EXP manuals are in the bag.");
+                return;
+            }
+
+            HashSet<ulong> capped;
+            lock (_growUpLock)
+                capped = new HashSet<ulong>(_growUpHeroCapped);
+            var hero = roster
+                .Where(candidate => !capped.Contains(candidate.Id) &&
+                                    manuals.Any(manual => manual.TargetHero == 0 || manual.TargetHero == candidate.Id))
+                .OrderBy(candidate => candidate.Level)
+                .ThenBy(candidate => candidate.Exp)
+                .FirstOrDefault();
+            if (hero is null)
+            {
+                ScheduleGrowUpHero(60);
+                EmitGrowUpState(true, "waiting_heroes",
+                    "Every hero is at its level cap (or no manual fits its heroes).");
+                return;
+            }
+
+            var manual = manuals.First(candidate =>
+                candidate.TargetHero == 0 || candidate.TargetHero == hero.Id);
+            var heroName = GrowUpHeroName(hero.Id);
+            lock (_growUpLock)
+            {
+                _growUpHeroPending = (hero.Id, manual.Id, hero.Level, hero.Exp, now);
+                _growUpHeroUseAcknowledged = false;
+            }
+
+            try
+            {
+                game.Send(Protocol.BuildItemUseRequest(manual.Id, 1, [hero.Id]));
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+            {
+                lock (_growUpLock)
+                {
+                    if (_growUpHeroPending is { } pendingSend &&
+                        pendingSend.HeroId == hero.Id &&
+                        pendingSend.ItemId == manual.Id &&
+                        pendingSend.SentAt == now)
+                    {
+                        _growUpHeroPending = null;
+                        _growUpHeroUseAcknowledged = false;
+                    }
+                }
+
+                StopGrowUp(
+                    $"Could not confirm sending the EXP manual to {heroName}; GrowUP stopped to avoid retrying an ambiguous request.",
+                    report: true,
+                    status: "error");
+                return;
+            }
+
+            EmitGrowUpState(true, "hero_upgrading",
+                $"Feeding {manual.Name} to {heroName} (level {hero.Level})…",
+                heroName: heroName);
+            ScheduleGrowUpHero(2.5);
+        }
+
+        private string GrowUpHeroName(ulong heroId) =>
+            FarmNameBook.Hero(heroId) is { Length: > 0 } name ? name : $"#{heroId}";
+
+        private void HandleUpdateHeroNotice(byte[] body)
+        {
+            HeroRecord? hero;
+            try
+            {
+                hero = Protocol.ParseUpdateHeroNotice(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the hero update: {exception.Message}", "warn");
+                return;
+            }
+
+            if (hero is null)
+                return;
+
+            Log($"Hero notice: hero {hero.Id} level {hero.Level} star {hero.Star} EXP {hero.Exp:N0}.", "debug");
+            HeroRecord? previous;
+            lock (_bountyLock)
+                previous = _heroes.FirstOrDefault(candidate => candidate.Id == hero.Id);
+            StoreHeroes([hero]);
+
+            ConfirmGrowUpHeroUpdate(hero, previous?.Level);
+        }
+
+        private void HandleHeroAttrNotice(byte[] body)
+        {
+            HeroAttributeUpdate? update;
+            try
+            {
+                update = Protocol.ParseHeroAttrNotice(body);
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the hero attribute update: {exception.Message}", "warn");
+                return;
+            }
+
+            if (update is null || update.Attribute is not (1 or 2 or 3))
+                return;
+
+            HeroRecord? current;
+            lock (_bountyLock)
+                current = _heroes.FirstOrDefault(hero => hero.Id == update.HeroId);
+            if (current is null)
+                return;
+
+            var hero = new HeroRecord
+            {
+                Id = current.Id,
+                Level = update.Attribute == 1 ? update.Value : current.Level,
+                Star = update.Attribute == 2 ? update.Value : current.Star,
+                Exp = update.Attribute == 3 ? update.Value : current.Exp,
+                Awakened = current.Awakened
+            };
+            StoreHeroes([hero]);
+            Log($"Hero attribute notice: hero {hero.Id} attribute {update.Attribute} = {update.Value}.", "debug");
+
+            if (update.Attribute is 1 or 3)
+                ConfirmGrowUpHeroUpdate(hero, current.Level);
+        }
+
+        private void ConfirmGrowUpHeroUpdate(HeroRecord hero, ulong? previousLevel)
+        {
+            (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? pending = null;
+            lock (_growUpLock)
+            {
+                if (_growUpHeroPending is { } awaited && awaited.HeroId == hero.Id)
+                {
+                    pending = awaited;
+                    _growUpHeroPending = null;
+                    _growUpHeroUseAcknowledged = false;
+                    _growUpHeroFailures.Remove(hero.Id);
+                }
+            }
+
+            var heroName = GrowUpHeroName(hero.Id);
+            var levelBefore = pending?.LevelBefore ?? previousLevel;
+            if (levelBefore is { } previous && hero.Level > previous)
+            {
+                _stats.NoteHeroUpgrade(hero.Id, (uint)previous, (uint)hero.Level,
+                    heroName, DateTime.UtcNow);
+                Log($"Hero level up: {heroName} {previous} → {hero.Level} (EXP {hero.Exp:N0}).");
+            }
+
+            if (pending is not { } confirmed)
+                return;
+
+            if (hero.Level <= confirmed.LevelBefore)
+            {
+                Log($"EXP fed to {heroName}: EXP {confirmed.ExpBefore:N0} → {hero.Exp:N0} (level {hero.Level}).");
+            }
+
+            if (hero.Exp == confirmed.ExpBefore && hero.Level == confirmed.LevelBefore)
+            {
+                int failures;
+                lock (_growUpLock)
+                {
+                    failures = _growUpHeroFailures.GetValueOrDefault(hero.Id) + 1;
+                    _growUpHeroFailures[hero.Id] = failures;
+                    if (failures >= 2)
+                        _growUpHeroCapped.Add(hero.Id);
+                }
+
+                if (failures >= 2)
+                {
+                    Log($"{heroName} seems to be at its level cap (star {hero.Star}); " +
+                        "GrowUP will skip it for the rest of this run.", "warn");
+                }
+            }
+
+            ScheduleGrowUpHero(1);
+        }
+
+        /// <summary>
+        /// Construction bonus from the buffs we can observe for this account
+        /// right now (the active kingdom buff). Item/research speedups are
+        /// applied by the server itself and show up in the queue EndTime, so
+        /// they need no client-side accounting.
+        /// </summary>
+        private ConstructionBuffBonus CurrentConstructionBonus()
+        {
+            KingdomBuffInfo? kingdom;
+            lock (_growUpLock)
+                kingdom = _kingdomBuff;
+            if (kingdom is null || kingdom.BuffId == 0)
+                return ConstructionBuffBonus.None;
+            var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (kingdom.ExpireTimeSeconds > 0 && kingdom.ExpireTimeSeconds <= nowUnix)
+                return ConstructionBuffBonus.None;
+            return GrowUpBuffCatalog().ConstructionBonus([(int)kingdom.BuffId]);
+        }
+
+        private void ScheduleGrowUp(double secondsFromNow)
+        {
+            lock (_growUpLock)
+                _growUpNextActionAt = Monotonic.Now + Math.Max(0, secondsFromNow);
+        }
+
+        private void EmitGrowUpState(
+            bool enabled,
+            string status,
+            string message,
+            uint buildingType = 0,
+            uint level = 0,
+            ulong etaSeconds = 0,
+            uint fromLevel = 0,
+            string buildingName = "",
+            string techName = "",
+            string heroName = "")
+        {
+            var key = $"{enabled}|{status}|{message}|{buildingType}|{level}|{etaSeconds}|{fromLevel}|{buildingName}|{techName}|{heroName}";
+            lock (_growUpLock)
+            {
+                if (key == _growUpLastStatusKey)
+                    return;
+                _growUpLastStatusKey = key;
+            }
+
+            var bonus = CurrentConstructionBonus();
+            KingdomBuffInfo? kingdom;
+            lock (_growUpLock)
+                kingdom = _kingdomBuff;
+            _emit("growup_state", Id, new JsonObject
+            {
+                ["enabled"] = enabled,
+                ["status"] = status,
+                ["message"] = message,
+                ["building_type"] = buildingType,
+                ["level"] = level,
+                ["from_level"] = fromLevel,
+                ["building_name"] = buildingName,
+                ["tech_name"] = techName,
+                ["hero_name"] = heroName,
+                ["eta_seconds"] = etaSeconds,
+                ["kingdom_buff_id"] = kingdom?.BuffId ?? 0,
+                ["buff_upgrade_percent"] = bonus.UpgradeSpeedPercent,
+                ["buff_flat_seconds"] = bonus.FlatSpeedSeconds
+            });
+        }
+
+        private static string FormatGrowDuration(ulong seconds)
+        {
+            if (seconds >= 86400)
+                return $"{seconds / 86400}d {(seconds % 86400) / 3600}h";
+            if (seconds >= 3600)
+                return $"{seconds / 3600}h {(seconds % 3600) / 60}m";
+            if (seconds >= 60)
+                return $"{seconds / 60}m {seconds % 60}s";
+            return $"{seconds}s";
         }
 
         private void EmitTransportInfo()
@@ -1716,8 +5543,8 @@ internal sealed class BackendService : IDisposable
             }
 
             var resource = subType ?? Protocol.FoodSubType;
-            if (resource is not (Protocol.FoodSubType or Protocol.WoodSubType
-                or Protocol.SteelSubType or Protocol.OilSubType))
+            if (resource != Protocol.FoodSubType && resource != Protocol.WoodSubType
+                && resource != Protocol.SteelSubType && resource != Protocol.OilSubType)
             {
                 EmitTransportFailure("bad_resource", targetId.Value, "That resource cannot be transported.");
                 return;
@@ -1746,21 +5573,63 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            PlayerBaseInfo? baseInfo;
+            lock (_playerLock)
+                baseInfo = _playerBase;
+            ulong farmPlayerId;
+            lock (_farmLock)
+                farmPlayerId = _farmPlayerId;
+            if (targetId.Value == farmPlayerId || baseInfo?.PlayerId == targetId.Value)
+            {
+                EmitTransportFailure("self_target", targetId.Value,
+                    "This account cannot transport resources to itself.");
+                return;
+            }
+
+            if (baseInfo is not null)
+            {
+                var balance =
+                    resource == Protocol.FoodSubType ? baseInfo.Food :
+                    resource == Protocol.WoodSubType ? baseInfo.Wood :
+                    resource == Protocol.SteelSubType ? baseInfo.Steel :
+                    resource == Protocol.OilSubType ? baseInfo.Oil :
+                    ulong.MaxValue;
+                if (amount.Value > balance)
+                {
+                    EmitTransportFailure("insufficient_balance", targetId.Value,
+                        $"This account holds only {balance:N0} of that resource.");
+                    return;
+                }
+            }
+
             var row = TradingPostLevels.Find(level);
-            if (row is not null && amount.Value > row.TradingLoad)
+            if (row is null)
+            {
+                if (!_tradingPostKnown)
+                {
+                    RequestCityInfo(force: true);
+                    EmitTransportFailure("city_unknown", targetId.Value,
+                        "The Trading Post level of this account is not known yet; try again in a moment.");
+                }
+                else
+                {
+                    EmitTransportFailure("unknown_level", targetId.Value,
+                        $"Trading Post level {level} has no known transport limits.");
+                }
+
+                return;
+            }
+
+            if (amount.Value > row.TradingLoad)
             {
                 EmitTransportFailure("over_capacity", targetId.Value,
                     $"One transport carries at most {row.TradingLoad:N0}; this account has Trading Post level {level}.");
                 return;
             }
 
+            var pendingCarriage = (targetId.Value, resource, amount.Value, goal.EntityId);
             lock (_carriageLock)
-            {
-                _carriageTarget = targetId.Value;
-                _carriageSubType = resource;
-                _carriageAmount = amount.Value;
-                _carriageTargetEntity = goal.EntityId;
-            }
+                _carriagePending.Enqueue(pendingCarriage);
 
             try
             {
@@ -1769,6 +5638,14 @@ internal sealed class BackendService : IDisposable
             catch (Exception exception) when (exception is IOException or ObjectDisposedException
                                                or SocketException or InvalidOperationException)
             {
+                lock (_carriageLock)
+                {
+                    var kept = _carriagePending.Where(item => item != pendingCarriage).ToList();
+                    _carriagePending.Clear();
+                    foreach (var item in kept)
+                        _carriagePending.Enqueue(item);
+                }
+
                 EmitTransportFailure("send_failed", targetId.Value,
                     $"The transport could not be sent: {exception.Message}");
                 return;
@@ -1784,7 +5661,8 @@ internal sealed class BackendService : IDisposable
 
             var plan = farmPlanElement.Value.Deserialize<AutoFarmPlanPayload>(
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            if (plan is null || plan.SlotLimit > 5 || plan.Slots.Count > 5)
+            if (plan is null || plan.Slots is null || plan.Slots.Any(slot => slot is null) ||
+                plan.SlotLimit > 5 || plan.Slots.Count > 5)
                 throw new ArgumentException("Auto Farm plan is invalid.");
             if (plan.Slots.Select(slot => slot.Index).Distinct().Count() != plan.Slots.Count)
                 throw new ArgumentException("Auto Farm plan contains duplicate slot indexes.");
@@ -1830,13 +5708,22 @@ internal sealed class BackendService : IDisposable
                 if (plan.Enabled && _farmMarchOutcomeUnknown)
                     throw new InvalidOperationException(
                         "A gathering dispatch has an unknown server result; reconnect before restarting Auto Farm.");
+                var planWasRunning = _farmPlan is { Enabled: true };
                 _farmPlan = plan;
-                // Start/Stop is the user's fresh intent: re-arm every recalled
-                // slot so a stopped farm can restart without stale pauses.
-                _farmRecalledSlots.Clear();
+                // Only a fresh Start re-arms recalled slots. The panel re-sends
+                // the whole plan on every edit of a running farm, and that must
+                // not send recalled troops back out behind the user's back.
+                if (FarmRecallPolicy.RearmsRecalledSlots(planWasRunning, plan.Enabled))
+                    _farmRecalledSlots.Clear();
+                _farmVehicleDisabledSlots.Clear();
                 // And a fresh plan restarts the human simulator's clock.
                 _farmHumanSimDispatchAt.Clear();
             }
+
+            // Turning the farm (or only Auto Disconnect) off cancels any
+            // pending auto-reconnect: the account stays as the user left it.
+            if (!plan.Enabled || !plan.AutoDisconnectNextFarm)
+                CancelFarmAutoCycle();
 
             _farmWorkerStop = !plan.Enabled;
             _farmWake.Set();
@@ -1844,6 +5731,25 @@ internal sealed class BackendService : IDisposable
             {
                 EmitAutoFarmStatus("stopped");
                 return;
+            }
+
+            EnsureFarmWorker();
+            EmitAutoFarmStatus("started");
+        }
+
+        /// <summary>
+        /// Start the farm worker thread if it is not running. The stop flag is
+        /// cleared first; a worker in its exit window gets a brief chance to
+        /// notice it and is only replaced when it actually exited.
+        /// </summary>
+        private void EnsureFarmWorker()
+        {
+            _farmWorkerStop = false;
+            if (_farmWorker is { IsAlive: true } existingWorker)
+            {
+                existingWorker.Join(250);
+                if (existingWorker.IsAlive)
+                    return;
             }
 
             if (_farmWorker is null || !_farmWorker.IsAlive)
@@ -1855,8 +5761,6 @@ internal sealed class BackendService : IDisposable
                 };
                 _farmWorker.Start();
             }
-
-            EmitAutoFarmStatus("started");
         }
 
         private void AutoFarmLoop()
@@ -1914,7 +5818,10 @@ internal sealed class BackendService : IDisposable
                                 // home and the panel keeps it there until Resume.
                                 // It is still reconciled above, so its return is
                                 // detected and the slot's state stays truthful.
-                                if (_farmRecalledSlots.Contains(slot.Index))
+                                bool recalled;
+                                lock (_farmLock)
+                                    recalled = _farmRecalledSlots.Contains(slot.Index);
+                                if (recalled)
                                     continue;
                                 DispatchFarmSlot(game, slot);
                             }
@@ -1930,6 +5837,8 @@ internal sealed class BackendService : IDisposable
                                     EmitAutoFarmStatus("error", detail: exception.Message);
                             }
                         }
+
+                        MaybeAutoDisconnectNextFarm(plan);
                     }
                     catch (Exception exception) when (exception is IOException or ObjectDisposedException
                                                        or SocketException or InvalidOperationException
@@ -1946,6 +5855,1486 @@ internal sealed class BackendService : IDisposable
                 }
 
                 _farmWake.WaitOne(TimeSpan.FromSeconds(15));
+            }
+        }
+
+        // ---- Auto Disconnect For Next Farm ----------------------------------
+        //
+        // Once every enabled slot's march is gathering (or already walking
+        // home) and its home ETA is known, the account disconnects and a
+        // delayed phase reconnects shortly before the earliest march is due
+        // home. The disconnect/reconnect themselves run on the command
+        // thread through internal commands; the wait in between runs off
+        // thread so a manual disconnect/connect always wins instantly.
+        private static readonly TimeSpan AutoDisconnectMinIdle = TimeSpan.FromSeconds(45);
+        private static readonly TimeSpan AutoReconnectLeadTime = TimeSpan.FromSeconds(30);
+        private const int AutoReconnectMaxFailures = 5;
+
+        /// <summary>Fold one measured outbound trip into the learned march speed. Caller must hold _farmLock.</summary>
+        private void LearnFarmMarchSpeedLocked(FarmTargetMachine machine, WorldEntity node)
+        {
+            if (machine.ActivatedAtUtc is not { } activated || !node.HasPosition || !_farmHasCastlePosition)
+                return;
+            var travel = (activated - machine.SentAtUtc).TotalSeconds;
+            if (travel < 1)
+                return;
+            var distance = Math.Max(Math.Abs(node.X - _farmCastleX), Math.Abs(node.Y - _farmCastleY));
+            if (distance <= 0)
+                return;
+            var speed = distance / travel;
+            _farmMarchSpeed = _farmMarchSpeed > 0 ? _farmMarchSpeed * 0.5 + speed * 0.5 : speed;
+        }
+
+        /// <summary>
+        /// The trip one march needs between the castle and its node: measured
+        /// outbound time when known, otherwise distance over the learned
+        /// march speed (adopted marches, whose outbound trip was never seen).
+        /// </summary>
+        private TimeSpan? EstimateFarmTravel(FarmTargetMachine machine, WorldEntity? node)
+        {
+            if (machine.ActivatedAtUtc is { } activated && activated >= machine.SentAtUtc)
+                return activated - machine.SentAtUtc;
+
+            lock (_farmLock)
+            {
+                if (node is { HasPosition: true } && _farmHasCastlePosition && _farmMarchSpeed > 0)
+                {
+                    var distance = Math.Max(Math.Abs(node.X - _farmCastleX), Math.Abs(node.Y - _farmCastleY));
+                    if (distance > 0)
+                        return TimeSpan.FromSeconds(distance / _farmMarchSpeed);
+                }
+            }
+
+            return null;
+        }
+
+        private static ulong FarmMarchLoad(AutoFarmSlotPayload slot) =>
+            FarmCatalog.LoadOf(slot.TroopId) * slot.TroopCount +
+            (slot.VehicleId != 0 && slot.VehicleId != slot.TroopId ? FarmCatalog.LoadOf(slot.VehicleId) : 0UL);
+
+        private static double? FarmCatalogRatePerSecond(WorldEntity? node)
+        {
+            if (node?.ResourceConfigId is not { } configId || FarmCatalog.NodeByConfigId(configId) is not { Hourly: > 0 } definition)
+                return null;
+            return definition.Hourly / 3600.0;
+        }
+
+        /// <summary>Fallback march speed (Chebyshev units/s) before any trip is measured; real trips run ~1250–1350, so 1000 errs on the safe (longer) side. Guarded-read under _farmLock by callers.</summary>
+        private const double FarmDefaultMarchSpeed = 1000.0;
+
+        /// <summary>Seconds for a march between the castle and (<paramref name="x"/>, <paramref name="y"/>): learned speed when known, else the safe default. Caller holds _farmLock.</summary>
+        private double EstimateTravelSecondsLocked(long x, long y)
+        {
+            if (!_farmHasCastlePosition)
+                return 0;
+            var distance = Math.Max(Math.Abs(x - _farmCastleX), Math.Abs(y - _farmCastleY));
+            if (distance <= 0)
+                return 0;
+            var speed = _farmMarchSpeed > 0 ? _farmMarchSpeed : FarmDefaultMarchSpeed;
+            return distance / speed;
+        }
+
+        /// <summary>
+        /// The outbound trip of one target machine for the walk-home hold:
+        /// the measured trip when the march was seen arriving, otherwise the
+        /// castle↔node distance over the learned speed (adopted marches were
+        /// never measured — a zero there collapses the hold to the 15 s
+        /// floor while the real walk home takes ~40 s). Caller holds _farmLock.
+        /// </summary>
+        private TimeSpan? EstimateFarmTravelLocked(FarmTargetMachine machine)
+        {
+            if (machine.ActivatedAtUtc is { } activated && activated >= machine.SentAtUtc)
+                return activated - machine.SentAtUtc;
+            if (!machine.Target.HasPosition)
+                return null;
+            var seconds = EstimateTravelSecondsLocked(machine.Target.X, machine.Target.Y);
+            return seconds > 0 ? TimeSpan.FromSeconds(seconds) : null;
+        }
+
+        /// <summary>
+        /// How long gathering this march's load takes at the catalog rate (no
+        /// hero/tech bonus — an overestimate, the safe direction for a busy
+        /// bound). Falls back to 30 minutes when the node rate is unknown.
+        /// </summary>
+        private static double EstimateFarmGatherSeconds(AutoFarmSlotPayload slot, WorldEntity target)
+        {
+            var load = FarmMarchLoad(slot);
+            var rate = FarmCatalogRatePerSecond(target);
+            return rate is { } perSecond && perSecond > 0 && load > 0
+                ? load / perSecond
+                : TimeSpan.FromMinutes(30).TotalSeconds;
+        }
+
+        /// <summary>
+        /// Fallback bound for the march-busy gate: from <paramref name="from"/>
+        /// (dispatch or arrival), gather + travel home + 5 min margin. The
+        /// home evidence (stop/collect) releases the slot long before this
+        /// in the normal case. Caller holds _farmLock.
+        /// </summary>
+        private DateTime EstimateMarchBusyUntilLocked(DateTime from, double gatherSeconds, long x, long y) =>
+            from.AddSeconds(gatherSeconds + EstimateTravelSecondsLocked(x, y) + TimeSpan.FromMinutes(5).TotalSeconds);
+
+        /// <summary>
+        /// Decision point, called by the farm worker after each slot pass.
+        /// When every enabled slot has a march in the farm (Active or
+        /// Returning) with a known home ETA comfortably in the future, queue
+        /// the internal disconnect command for the command thread.
+        /// </summary>
+        private void MaybeAutoDisconnectNextFarm(AutoFarmPlanPayload plan)
+        {
+            if (!plan.AutoDisconnectNextFarm || _game is null || _shutdown)
+                return;
+
+            var now = DateTime.UtcNow;
+            List<(FarmTargetMachine Machine, WorldEntity? Node)> entries = [];
+            string? waitReason = null;
+            lock (_farmLock)
+            {
+                if (_farmAutoCyclePending)
+                    return;
+                foreach (var slot in plan.Slots.Where(slot => slot.Enabled && slot.Index < plan.SlotLimit))
+                {
+                    if (!_farmTargets.TryGet(slot.Index, out var machine) || machine is null)
+                    {
+                        // No live march: accounted for only while the slot is
+                        // pacing a retry (rejection backoff / walk-home hold)
+                        // or the human-simulator pause — its army is out or on
+                        // the way back, not idle. A slot still searching for a
+                        // node keeps the account online.
+                        var coolingDown = _farmTargets.RetryAtUtc(slot.Index) is { } retryAt && retryAt > now;
+                        var humanWaiting = _farmHumanSimDispatchAt.TryGetValue(slot.Index, out var humanAt) && humanAt > now;
+                        if (!coolingDown && !humanWaiting)
+                        {
+                            waitReason = $"slot {slot.Index + 1} has no march out";
+                            break;
+                        }
+                        continue;
+                    }
+                    if (machine.Phase == FarmTargetPhase.PendingConfirm)
+                    {
+                        waitReason = $"slot {slot.Index + 1} is still marching to its node";
+                        break;
+                    }
+                    var node = _farmNodes.TryGet(machine.EntityId, out var live) ? live : null;
+                    entries.Add((machine, node));
+                }
+            }
+
+            if (waitReason is not null)
+            {
+                LogAutoDisconnectDecision($"waiting: {waitReason}.");
+                return;
+            }
+
+            if (entries.Count == 0)
+            {
+                LogAutoDisconnectDecision(
+                    "waiting: every accounted slot is between marches; no gathering march to time the wake from.");
+                return;
+            }
+
+            var homeEtas = new List<DateTime>();
+            foreach (var (machine, node) in entries)
+            {
+                var homeEta = machine.EstimateHomeUtc(
+                    now,
+                    EstimateFarmTravel(machine, node),
+                    FarmCatalogRatePerSecond(node),
+                    FarmMarchLoad(machine.Slot));
+                if (homeEta is null)
+                {
+                    // One slot without a usable ETA (e.g. an adopted march
+                    // whose travel was never measured) must not freeze the
+                    // feature for every other slot: the wake time comes from
+                    // the earliest computable march, and this slot is simply
+                    // reconciled again after reconnect.
+                    LogAutoDisconnectDecision(
+                        $"slot {machine.Slot.Index + 1} has no home ETA yet " +
+                        $"(phase={machine.Phase}, remaining={machine.LastRemainingResource?.ToString() ?? "unknown"}, " +
+                        $"rate={(machine.GatherRatePerSecond is { } learned ? learned.ToString("0.###") : "unlearned")}, " +
+                        $"travel={(EstimateFarmTravel(machine, node) is { } travel ? travel.TotalSeconds.ToString("0") + "s" : "unknown")}); " +
+                        "waking from the other marches.");
+                    continue;
+                }
+                homeEtas.Add(homeEta.Value);
+            }
+
+            if (homeEtas.Count == 0)
+            {
+                LogAutoDisconnectDecision("waiting: no slot has a computable home ETA yet.");
+                return;
+            }
+
+            var earliest = homeEtas.Min();
+            if (earliest - now < AutoDisconnectMinIdle)
+            {
+                LogAutoDisconnectDecision(
+                    $"earliest home in {(earliest - now).TotalSeconds:0}s is below the {AutoDisconnectMinIdle.TotalSeconds:0}s idle threshold.");
+                return;
+            }
+
+            var wakeAt = earliest - AutoReconnectLeadTime;
+            if (wakeAt < now + TimeSpan.FromSeconds(15))
+                return;
+
+            int generation;
+            lock (_farmLock)
+            {
+                if (_farmAutoCyclePending)
+                    return;
+                generation = ++_farmAutoCycleGeneration;
+                _farmAutoCyclePending = true;
+                _farmAutoReconnectFailures = 0;
+                _farmAutoReconnectAtUtc = wakeAt;
+            }
+
+            Enqueue(new BackendCommand
+            {
+                Action = "farm_auto_disconnect",
+                Account = Id,
+                AutoCycleGeneration = generation
+            });
+        }
+
+        /// <summary>Monotonic clock of the last auto-disconnect decision debug line (farm worker thread only).</summary>
+        private double _farmAutoDisconnectLastDebugAt;
+
+        /// <summary>Throttled debug line explaining why Auto Disconnect is still waiting.</summary>
+        private void LogAutoDisconnectDecision(string reason)
+        {
+            var now = Monotonic.Now;
+            if (now - _farmAutoDisconnectLastDebugAt < 30)
+                return;
+            _farmAutoDisconnectLastDebugAt = now;
+            Log($"Auto Disconnect check: {reason}", "debug");
+        }
+
+        /// <summary>Cancel a pending auto cycle (manual disconnect/connect, plan turned off, removal).</summary>
+        private void CancelFarmAutoCycle()
+        {
+            lock (_farmLock)
+            {
+                _farmAutoCyclePending = false;
+                _farmAutoReconnectAtUtc = null;
+                _farmAutoReconnectFailures = 0;
+                _farmAutoCycleGeneration++;
+            }
+
+            _farmAutoCycleWake.Set();
+        }
+
+        private void HandleFarmAutoDisconnect(int generation)
+        {
+            DateTime wakeAt;
+            lock (_farmLock)
+            {
+                if (!_farmAutoCyclePending || generation != _farmAutoCycleGeneration)
+                    return;
+                if (_farmPlan is not { Enabled: true, AutoDisconnectNextFarm: true } ||
+                    _farmAutoReconnectAtUtc is null)
+                {
+                    _farmAutoCyclePending = false;
+                    return;
+                }
+                wakeAt = _farmAutoReconnectAtUtc.Value;
+            }
+
+            var detail =
+                $"All marches are gathering; disconnecting until {wakeAt.ToLocalTime():HH:mm:ss} " +
+                "so the earliest return can be farmed on time.";
+            Log($"Auto Disconnect For Next Farm: {detail}");
+            EmitAutoFarmStatus("auto_disconnect", detail: detail);
+            Disconnect("Auto Disconnect For Next Farm.");
+            StartFarmAutoReconnectDelay(generation);
+        }
+
+        private void StartFarmAutoReconnectDelay(int generation)
+        {
+            _ = Task.Run(() =>
+            {
+                while (!_shutdown)
+                {
+                    TimeSpan delay;
+                    lock (_farmLock)
+                    {
+                        if (!_farmAutoCyclePending || generation != _farmAutoCycleGeneration)
+                            return;
+                        if (_farmAutoReconnectAtUtc is not { } wakeAt)
+                            return;
+                        delay = wakeAt - DateTime.UtcNow;
+                        if (delay > TimeSpan.Zero)
+                        {
+                            // Reset under the same lock the cancellation path
+                            // takes before it Sets the wake, so a stale Set
+                            // from an earlier cycle cannot make this Wait
+                            // return instantly and busy-spin the delay task.
+                            _farmAutoCycleWake.Reset();
+                        }
+                    }
+
+                    if (delay > TimeSpan.Zero)
+                    {
+                        // Interruptible wait: Wake signals cancellation.
+                        _farmAutoCycleWake.Wait(delay);
+                        continue;
+                    }
+
+                    Enqueue(new BackendCommand
+                    {
+                        Action = "farm_auto_reconnect",
+                        Account = Id,
+                        AutoCycleGeneration = generation
+                    });
+                    return;
+                }
+            });
+        }
+
+        private void HandleFarmAutoReconnect(int generation)
+        {
+            lock (_farmLock)
+            {
+                if (!_farmAutoCyclePending || generation != _farmAutoCycleGeneration || _shutdown)
+                    return;
+            }
+
+            if (_game is not null)
+            {
+                CompleteFarmAutoReconnect(generation, "already connected");
+                return;
+            }
+
+            string? capturePath;
+            string? customHost;
+            lock (_farmLock)
+            {
+                capturePath = _lastCapturePath;
+                customHost = _lastCustomServerHost;
+            }
+
+            try
+            {
+                Connect(capturePath ?? Id, customHost);
+            }
+            catch (Exception exception)
+            {
+                int failures;
+                lock (_farmLock)
+                {
+                    if (generation != _farmAutoCycleGeneration)
+                        return;
+                    failures = ++_farmAutoReconnectFailures;
+                    if (failures < AutoReconnectMaxFailures)
+                        _farmAutoReconnectAtUtc = DateTime.UtcNow.AddSeconds(60);
+                    else
+                    {
+                        _farmAutoCyclePending = false;
+                        _farmAutoReconnectAtUtc = null;
+                    }
+                }
+
+                Log($"Auto Disconnect For Next Farm: reconnect attempt {failures} failed ({exception.Message}).", "warn");
+                if (failures >= AutoReconnectMaxFailures)
+                {
+                    EmitAutoFarmStatus("blocked",
+                        detail: "Auto reconnect failed several times; reconnect the account manually to resume Auto Farm.");
+                    return;
+                }
+
+                StartFarmAutoReconnectDelay(generation);
+                return;
+            }
+
+            CompleteFarmAutoReconnect(generation, "reconnected");
+        }
+
+        private void CompleteFarmAutoReconnect(int generation, string how)
+        {
+            lock (_farmLock)
+            {
+                if (!_farmAutoCyclePending || generation != _farmAutoCycleGeneration)
+                    return;
+                _farmAutoCyclePending = false;
+                _farmAutoReconnectAtUtc = null;
+                _farmAutoReconnectFailures = 0;
+            }
+
+            if (_farmPlan is { Enabled: true })
+            {
+                EnsureFarmWorker();
+                _farmWake.Set();
+            }
+
+            Log($"Auto Disconnect For Next Farm: {how}; Auto Farm resumed.");
+            EmitAutoFarmStatus("auto_reconnect",
+                detail: "Back online for the next farm cycle; Auto Farm resumed.");
+        }
+
+        // ---- reward collection (fleet scheduler entry point) ----------------
+
+        /// <summary>
+        /// Queue one full reward-collection cycle on this account's command
+        /// thread and wait for it to finish. Called by the fleet scheduler,
+        /// which walks the accounts one by one — never in a burst.
+        /// </summary>
+        internal GiftCollectOutcome? EnqueueGiftCollect(int generation)
+        {
+            var completion = new TaskCompletionSource<GiftCollectOutcome>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_giftStateLock)
+            {
+                _giftCollectTcs = completion;
+                if (_shutdown)
+                {
+                    // The command thread is gone and will never complete this
+                    // collect; fail fast instead of parking the fleet thread
+                    // in the 300 s wait below. (A shutdown racing in after
+                    // this check still completes the pending TCS via
+                    // Disconnect's lock block.)
+                    _giftCollectTcs = null;
+                    return null;
+                }
+            }
+            Enqueue(new BackendCommand
+            {
+                Action = "gift_collect",
+                Account = Id,
+                GiftCollectGeneration = generation
+            });
+            return completion.Task.Wait(TimeSpan.FromSeconds(300)) ? completion.Task.Result : null;
+        }
+
+        private void HandleGiftCollect(int generation)
+        {
+            var outcome = new GiftCollectOutcome();
+            var game = _game;
+            if (game is null)
+            {
+                outcome.Error = "not connected";
+                CompleteGiftCollect(outcome);
+                return;
+            }
+
+            try
+            {
+                CollectAllianceGifts(game, outcome);
+                if (!_shutdown && _game is not null)
+                    CollectAllianceFortRewards(game, outcome);
+                if (!_shutdown && _game is not null)
+                    CollectActivityRewards(game, outcome);
+                if (!_shutdown && _game is not null)
+                    CollectMallRewards(game, outcome);
+            }
+            catch (Exception exception) when (exception is IOException or SocketException
+                                              or ObjectDisposedException or InvalidOperationException)
+            {
+                outcome.Error = exception.Message;
+            }
+
+            CompleteGiftCollect(outcome);
+        }
+
+        private void CompleteGiftCollect(GiftCollectOutcome outcome)
+        {
+            TaskCompletionSource<GiftCollectOutcome>? pending;
+            lock (_giftStateLock)
+            {
+                pending = _giftCollectTcs;
+                _giftCollectTcs = null;
+            }
+            pending?.TrySetResult(outcome);
+
+            var fortResources = new JsonArray();
+            foreach (var group in outcome.AllianceFortResources
+                         .GroupBy(resource => (resource.ResType, resource.SubType))
+                         .OrderBy(group => group.Key.ResType)
+                         .ThenBy(group => group.Key.SubType))
+            {
+                var amount = group.Aggregate(0UL, (sum, resource) =>
+                    sum > ulong.MaxValue - resource.Value ? ulong.MaxValue : sum + resource.Value);
+                fortResources.Add(new JsonObject
+                {
+                    ["res_type"] = group.Key.ResType,
+                    ["sub_type"] = group.Key.SubType,
+                    ["amount"] = amount
+                });
+            }
+
+            _emit("gift_collect_result", Id, new JsonObject
+            {
+                ["success"] = outcome.Error is null,
+                ["error"] = outcome.Error,
+                ["gifts_claimed"] = outcome.GiftsClaimed,
+                ["activities_claimed"] = outcome.ActivitiesClaimed,
+                ["mall_claimed"] = outcome.MallClaimed,
+                ["alliance_fort_claims"] = outcome.AllianceFortClaims,
+                ["alliance_fort_resources"] = fortResources,
+                ["errors"] = outcome.Errors
+            });
+
+            var total = outcome.GiftsClaimed + outcome.ActivitiesClaimed + outcome.MallClaimed +
+                        outcome.AllianceFortClaims;
+            if (total > 0 || outcome.Errors > 0 || outcome.Error is not null)
+            {
+                Log($"Reward collect: {outcome.GiftsClaimed} alliance gifts, " +
+                    $"{outcome.ActivitiesClaimed} activity rewards, {outcome.MallClaimed} shop rewards, " +
+                    $"{outcome.AllianceFortClaims} Alliance Fort claims" +
+                    (outcome.Errors > 0 ? $" ({outcome.Errors} failed)" : "") + ".");
+            }
+        }
+
+        /// <summary>Send one request and wait for its reply (15 s). Null = timeout or broken connection.</summary>
+        private GiftStepReply? AwaitGiftStep(Func<byte[]> buildRequest)
+        {
+            var game = _game;
+            if (game is null)
+                return null;
+            var completion = new TaskCompletionSource<GiftStepReply>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_giftStepLock)
+                _giftStepPending = completion;
+            try
+            {
+                game.Send(buildRequest());
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                lock (_giftStepLock)
+                {
+                    if (ReferenceEquals(_giftStepPending, completion))
+                        _giftStepPending = null;
+                }
+                return null;
+            }
+
+            if (!completion.Task.Wait(TimeSpan.FromSeconds(15)))
+            {
+                lock (_giftStepLock)
+                {
+                    if (ReferenceEquals(_giftStepPending, completion))
+                        _giftStepPending = null;
+                }
+                return null;
+            }
+
+            return completion.Task.Result;
+        }
+
+        private void CompleteGiftStep(GiftStepReply reply)
+        {
+            TaskCompletionSource<GiftStepReply>? pending;
+            lock (_giftStepLock)
+            {
+                pending = _giftStepPending;
+                _giftStepPending = null;
+            }
+            pending?.TrySetResult(reply);
+        }
+
+        private AllianceFortClaimResult? AwaitAllianceFortClaim(GameClient game)
+        {
+            var completion = new TaskCompletionSource<AllianceFortClaimResult>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_allianceFortClaimLock)
+            {
+                if (_allianceFortClaimPending is not null)
+                    return null;
+                _allianceFortClaimPending = completion;
+            }
+
+            try
+            {
+                game.Send(Protocol.BuildAllianceFortClaimRequest());
+            }
+            catch (Exception exception) when (exception is IOException or SocketException
+                                               or ObjectDisposedException or InvalidOperationException)
+            {
+                lock (_allianceFortClaimLock)
+                {
+                    if (ReferenceEquals(_allianceFortClaimPending, completion))
+                        _allianceFortClaimPending = null;
+                }
+                Log($"Could not claim Alliance Fort resources: {exception.Message}", "warn");
+                return null;
+            }
+
+            if (!completion.Task.Wait(TimeSpan.FromSeconds(15)))
+            {
+                lock (_allianceFortClaimLock)
+                {
+                    if (ReferenceEquals(_allianceFortClaimPending, completion))
+                        _allianceFortClaimPending = null;
+                }
+                return null;
+            }
+
+            return completion.Task.Result;
+        }
+
+        private void CompleteAllianceFortClaim(AllianceFortClaimResult reply)
+        {
+            TaskCompletionSource<AllianceFortClaimResult>? pending;
+            lock (_allianceFortClaimLock)
+            {
+                pending = _allianceFortClaimPending;
+                _allianceFortClaimPending = null;
+            }
+            pending?.TrySetResult(reply);
+        }
+
+        private void CollectAllianceFortRewards(GameClient game, GiftCollectOutcome outcome)
+        {
+            var reply = AwaitAllianceFortClaim(game);
+            if (reply is null || reply.ErrorCode != 0)
+            {
+                outcome.Errors++;
+                if (reply is { ErrorCode: not 0 })
+                    Log($"Alliance Fort resource claim was rejected (error {reply.ErrorCode}).", "warn");
+                return;
+            }
+
+            var rewards = reply.Resources.Where(resource => resource.Value > 0).ToArray();
+            if (rewards.Length == 0)
+                return;
+
+            _stats.NoteAllianceFortClaim(rewards, DateTime.UtcNow);
+            outcome.AllianceFortClaims++;
+            outcome.AllianceFortResources.AddRange(rewards);
+            EmitAccountStats();
+        }
+
+        private void CollectAllianceGifts(GameClient game, GiftCollectOutcome outcome)
+        {
+            foreach (var type in new[] { GuildGiftTypes.Normal, GuildGiftTypes.Rare })
+            {
+                if (_shutdown || _game is null)
+                    return;
+                var reply = AwaitGiftStep(() => Protocol.BuildGuildGiftClaimAllRequest(type));
+                if (reply is { ErrorCode: 0 })
+                {
+                    outcome.GiftsClaimed += reply.ClaimedCount;
+                    continue;
+                }
+
+                // Claim-all refused or timed out (the shopping-rewards
+                // Collect All is a Privileges Subscription perk): claim this
+                // type's gifts one by one, which needs no subscription.
+                CollectAllianceGiftsOneByOne(game, outcome, type);
+            }
+
+            CollectAllianceGiftsOneByOne(game, outcome, GuildGiftTypes.Guild);
+        }
+
+        private void CollectAllianceGiftsOneByOne(GameClient game, GiftCollectOutcome outcome, uint type)
+        {
+            var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            List<GuildGiftEntry> pending;
+            lock (_giftStateLock)
+            {
+                pending = _guildGifts.Values
+                    .Where(gift => gift.Type == type && !gift.Entry.IsClaimed &&
+                                   (gift.Entry.ExpiredTime == 0 || gift.Entry.ExpiredTime > nowUnix))
+                    .Select(gift => gift.Entry)
+                    .ToList();
+            }
+
+            foreach (var entry in pending)
+            {
+                if (_shutdown || _game is null)
+                    return;
+                var reply = AwaitGiftStep(() => Protocol.BuildGuildGiftClaimRequest(type, entry.UniqueId));
+                if (reply is { ErrorCode: 0 })
+                {
+                    outcome.GiftsClaimed++;
+                    lock (_giftStateLock)
+                        _guildGifts.Remove(entry.UniqueId);
+                }
+                else
+                {
+                    outcome.Errors++;
+                }
+            }
+        }
+
+        private void CollectActivityRewards(GameClient game, GiftCollectOutcome outcome)
+        {
+            List<(uint ActivityId, uint SubId, List<uint> TaskIds)> groups;
+            lock (_giftStateLock)
+            {
+                groups = _activityTasks
+                    .Select(pair => (
+                        pair.Key.ActivityId,
+                        pair.Key.SubId,
+                        pair.Value
+                            .Where(task => task.Value == 2)
+                            .Select(task => task.Key)
+                            .ToList()))
+                    .Where(group => group.Item3.Count > 0)
+                    .ToList();
+            }
+
+            foreach (var (activityId, subId, taskIds) in groups)
+            {
+                if (_shutdown || _game is null)
+                    return;
+                var reply = AwaitGiftStep(
+                    () => Protocol.BuildActivityAllTaskRewardRequest(activityId, subId, taskIds));
+                if (reply is { ErrorCode: 0 })
+                {
+                    outcome.ActivitiesClaimed += reply.ClaimedCount > 0 ? reply.ClaimedCount : taskIds.Count;
+                    lock (_giftStateLock)
+                    {
+                        if (_activityTasks.TryGetValue((activityId, subId), out var tasks))
+                        {
+                            foreach (var taskId in taskIds)
+                                tasks[taskId] = 3;
+                        }
+                    }
+                }
+                else
+                {
+                    outcome.Errors++;
+                }
+            }
+        }
+
+        private void CollectMallRewards(GameClient game, GiftCollectOutcome outcome)
+        {
+            List<uint> activityIds;
+            lock (_giftStateLock)
+                activityIds = _mallActivities.Keys.ToList();
+
+            foreach (var activityId in activityIds)
+            {
+                if (_shutdown || _game is null)
+                    return;
+                var reply = AwaitGiftStep(() => Protocol.BuildNewMallFetchAllTaskRewardRequest(activityId));
+                if (reply is { ErrorCode: 0 })
+                {
+                    outcome.MallClaimed++;
+                    continue;
+                }
+
+                // Fetch-all refused: claim this activity's finished tasks one by one.
+                List<uint> claimable;
+                lock (_giftStateLock)
+                {
+                    claimable = _mallActivities.TryGetValue(activityId, out var tasks)
+                        ? tasks.Where(task => task.Status == Protocol.TaskStatusAward).Select(task => task.TaskId).ToList()
+                        : [];
+                }
+
+                foreach (var taskId in claimable)
+                {
+                    if (_shutdown || _game is null)
+                        return;
+                    var single = AwaitGiftStep(
+                        () => Protocol.BuildNewMallFetchTaskRewardRequest(activityId, taskId));
+                    if (single is { ErrorCode: 0 })
+                        outcome.MallClaimed++;
+                    else
+                        outcome.Errors++;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Queue one full donation cycle on this account's command thread and
+        /// wait for it to finish. Called by the fleet scheduler, which walks
+        /// the accounts one by one — never in a burst.
+        /// </summary>
+        internal AllianceTechOutcome? EnqueueAllianceTechDonate(int generation)
+        {
+            var completion = new TaskCompletionSource<AllianceTechOutcome>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_guildTechLock)
+            {
+                _allianceTechTcs = completion;
+                if (_shutdown)
+                {
+                    _allianceTechTcs = null;
+                    return null;
+                }
+            }
+            Enqueue(new BackendCommand
+            {
+                Action = "alliance_tech_donate",
+                Account = Id,
+                AllianceTechGeneration = generation
+            });
+            return completion.Task.Wait(TimeSpan.FromSeconds(300)) ? completion.Task.Result : null;
+        }
+
+        private void HandleAllianceTechDonate(int generation)
+        {
+            _ = generation; // informational only; the sequence re-reads live state
+            var outcome = new AllianceTechOutcome();
+            var game = _game;
+            if (game is null)
+            {
+                outcome.Error = "not connected";
+                CompleteAllianceTechDonate(outcome);
+                return;
+            }
+
+            try
+            {
+                DonateAllianceTechnology(game, outcome);
+            }
+            catch (Exception exception) when (exception is IOException or SocketException
+                                              or ObjectDisposedException or InvalidOperationException)
+            {
+                outcome.Error = exception.Message;
+            }
+
+            CompleteAllianceTechDonate(outcome);
+        }
+
+        private void CompleteAllianceTechDonate(AllianceTechOutcome outcome)
+        {
+            TaskCompletionSource<AllianceTechOutcome>? pending;
+            lock (_guildTechLock)
+            {
+                pending = _allianceTechTcs;
+                _allianceTechTcs = null;
+            }
+            pending?.TrySetResult(outcome);
+
+            _emit("alliance_tech_result", Id, new JsonObject
+            {
+                ["success"] = outcome.Error is null,
+                ["error"] = outcome.Error,
+                ["note"] = outcome.Note,
+                ["donated"] = outcome.Donated,
+                ["errors"] = outcome.Errors,
+                ["chances_left"] = outcome.ChancesLeft,
+                ["tech_id"] = outcome.LastTechId,
+                ["is_skill"] = outcome.LastIsSkill
+            });
+
+            if (outcome.Donated > 0 || outcome.Errors > 0)
+            {
+                Log($"Alliance Technology: donated {outcome.Donated} time(s)" +
+                    (outcome.LastTechId != 0 ? $" to technology #{outcome.LastTechId}" : "") +
+                    (outcome.ChancesLeft > 0 ? $"; {outcome.ChancesLeft} chance(s) left" : "") +
+                    (outcome.Errors > 0 ? $" ({outcome.Errors} failed)" : "") + ".");
+            }
+        }
+
+        /// <summary>Send one request and wait for its reply (15 s). Null = timeout or broken connection.</summary>
+        private AllianceTechStepReply? AwaitAllianceTechStep(Func<byte[]> buildRequest)
+        {
+            var game = _game;
+            if (game is null)
+                return null;
+            var completion = new TaskCompletionSource<AllianceTechStepReply>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_techStepLock)
+                _techStepPending = completion;
+            try
+            {
+                game.Send(buildRequest());
+            }
+            catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
+            {
+                lock (_techStepLock)
+                {
+                    if (ReferenceEquals(_techStepPending, completion))
+                        _techStepPending = null;
+                }
+                return null;
+            }
+
+            if (!completion.Task.Wait(TimeSpan.FromSeconds(15)))
+            {
+                lock (_techStepLock)
+                {
+                    if (ReferenceEquals(_techStepPending, completion))
+                        _techStepPending = null;
+                }
+                return null;
+            }
+
+            return completion.Task.Result;
+        }
+
+        private void CompleteAllianceTechStep(AllianceTechStepReply reply)
+        {
+            TaskCompletionSource<AllianceTechStepReply>? pending;
+            lock (_techStepLock)
+            {
+                pending = _techStepPending;
+                _techStepPending = null;
+            }
+            pending?.TrySetResult(reply);
+        }
+
+        /// <summary>
+        /// Wait (briefly) for the login-burst pushes that carry the alliance
+        /// technology state and the account's donation chances. False when
+        /// they never arrived (no alliance, or the session ended).
+        /// </summary>
+        private bool WaitForGuildTechState()
+        {
+            var deadline = Monotonic.Now + 20;
+            while (Monotonic.Now < deadline)
+            {
+                lock (_guildTechLock)
+                {
+                    if (_guildTechKnown && _guildTechDonateInfo is not null)
+                        return true;
+                }
+
+                if (_shutdown || _game is null)
+                    return false;
+                Thread.Sleep(250);
+            }
+
+            lock (_guildTechLock)
+                return _guildTechKnown && _guildTechDonateInfo is not null;
+        }
+
+        private GuildTechSnapshot? SnapshotGuildTech()
+        {
+            lock (_guildTechLock)
+            {
+                if (!_guildTechKnown || _guildTechDonateInfo is null)
+                    return null;
+                return new GuildTechSnapshot(
+                    new Dictionary<uint, GuildTechInfoData>(_guildTechInfos),
+                    new Dictionary<uint, GuildTechSkillData>(_guildTechSkills),
+                    _guildTechRecommendedId,
+                    _guildTechRecommendedIsSkill,
+                    _guildTechResearchTechId,
+                    _guildTechUsingSkillId,
+                    _guildTechSkillEndTime,
+                    _guildTechDonateInfo);
+            }
+        }
+
+        private static bool ResolveGuildTechIsSkill(
+            GuildTechSnapshot snapshot, uint techId, IReadOnlyDictionary<uint, bool> overrides)
+        {
+            if (overrides.TryGetValue(techId, out var flipped))
+                return flipped;
+            if (AllianceTechCatalog.Find(techId) is { } definition)
+                return definition.IsSkill;
+            if (snapshot.Skills.ContainsKey(techId))
+                return true;
+            return techId == snapshot.RecommendedId && snapshot.RecommendedIsSkill;
+        }
+
+        /// <summary>
+        /// The level a donation to this technology must name (current + 1),
+        /// or 0 when the technology cannot receive donations right now —
+        /// mirroring the game client's own rules: not maxed, not already
+        /// full of points, not being researched, prerequisites finished.
+        /// Without a catalog entry only the wire state is known, so the
+        /// technology is tried and the server's error decides.
+        /// </summary>
+        private static uint DonatableGuildTechLevel(
+            GuildTechSnapshot snapshot, uint techId, bool isSkill, long nowUnix)
+        {
+            var info = snapshot.Techs.GetValueOrDefault(techId);
+            var currentLevel = info?.Level ?? 0;
+            var points = info?.Points ?? 0;
+
+            if (AllianceTechCatalog.Find(techId) is { } definition)
+            {
+                if (techId == 25001)
+                    return 0; // placeholder technology (no donation progress); never a donor target
+                if (currentLevel >= definition.MaxLv)
+                    return 0;
+                var next = definition.NextLevel(currentLevel);
+                if (next is null)
+                    return 0;
+                if (!isSkill && techId == snapshot.ResearchTechId)
+                    return 0;
+                if (isSkill)
+                {
+                    if (techId == snapshot.UsingSkillId && snapshot.SkillEndTime > nowUnix)
+                        return 0;
+                    var energy = snapshot.Skills.GetValueOrDefault(techId)?.Energy ?? 0;
+                    if (next.DonationProgress > 0 && energy >= next.DonationProgress)
+                        return 0;
+                }
+                else if (next.DonationProgress > 0 && points >= next.DonationProgress)
+                {
+                    return 0;
+                }
+
+                foreach (var (requiredTech, requiredLevel) in next.Requires)
+                {
+                    if ((snapshot.Techs.GetValueOrDefault(requiredTech)?.Level ?? 0) < requiredLevel)
+                        return 0;
+                }
+
+                return next.Level;
+            }
+
+            return info is null ? 0 : info.Level + 1;
+        }
+
+        /// <summary>
+        /// The next technology to donate to, mirroring the game client's own
+        /// quick-donate choice: the alliance-recommended ("marked")
+        /// technology first, then the first regular technology that can
+        /// still receive donations (panel tabs in order), then a skill
+        /// technology. Technologies in unavailable already failed this pass.
+        /// </summary>
+        private static uint PickGuildTechTarget(
+            GuildTechSnapshot snapshot,
+            long nowUnix,
+            IReadOnlySet<uint> unavailable,
+            IReadOnlyDictionary<uint, bool> skillOverrides,
+            out bool isSkill,
+            out uint nextLevel)
+        {
+            isSkill = false;
+            nextLevel = 0;
+            var foundSkill = false;
+            uint foundLevel = 0;
+
+            bool Try(uint techId)
+            {
+                if (techId == 0 || unavailable.Contains(techId))
+                    return false;
+                var skill = ResolveGuildTechIsSkill(snapshot, techId, skillOverrides);
+                var level = DonatableGuildTechLevel(snapshot, techId, skill, nowUnix);
+                if (level == 0)
+                    return false;
+                foundSkill = skill;
+                foundLevel = level;
+                return true;
+            }
+
+            if (Try(snapshot.RecommendedId))
+            {
+                isSkill = foundSkill;
+                nextLevel = foundLevel;
+                return snapshot.RecommendedId;
+            }
+
+            var candidates = snapshot.Techs.Keys
+                .Concat(snapshot.Skills.Keys)
+                .Distinct()
+                .OrderBy(id => AllianceTechCatalog.Find(id)?.Index ?? 9)
+                .ThenBy(id => id)
+                .ToList();
+
+            foreach (var techId in candidates)
+            {
+                if (!ResolveGuildTechIsSkill(snapshot, techId, skillOverrides) && Try(techId))
+                {
+                    isSkill = foundSkill;
+                    nextLevel = foundLevel;
+                    return techId;
+                }
+            }
+
+            foreach (var techId in candidates)
+            {
+                if (ResolveGuildTechIsSkill(snapshot, techId, skillOverrides) && Try(techId))
+                {
+                    isSkill = foundSkill;
+                    nextLevel = foundLevel;
+                    return techId;
+                }
+            }
+
+            return 0;
+        }
+
+        /// <summary>How much of one basic resource (2 oil, 3 food, 4 wood, 5 steel) the account owns; null when unknown yet.</summary>
+        private ulong? BasicResourceAmount(uint resourceId)
+        {
+            lock (_playerLock)
+            {
+                return _playerBase switch
+                {
+                    null => null,
+                    _ when resourceId == 2 => _playerBase.Oil,
+                    _ when resourceId == 3 => _playerBase.Food,
+                    _ when resourceId == 4 => _playerBase.Wood,
+                    _ when resourceId == 5 => _playerBase.Steel,
+                    _ => null
+                };
+            }
+        }
+
+        private void DonateAllianceTechnology(GameClient game, AllianceTechOutcome outcome)
+        {
+            if (!WaitForGuildTechState())
+            {
+                // No technology data arrived with the login burst (the
+                // account is probably not in an alliance). Nothing to do;
+                // the next pass retries with a fresh session's pushes.
+                outcome.Note = "alliance technology data not received";
+                Log("Alliance Technology: no technology data received for this account; skipping its donation.", "debug");
+                return;
+            }
+
+            var unavailable = new HashSet<uint>();
+            var skillOverrides = new Dictionary<uint, bool>();
+            var levelRefreshed = new HashSet<uint>();
+            var skillFlipped = new HashSet<uint>();
+            var attempts = 0;
+
+            while (!_shutdown && _game is not null && attempts < 80)
+            {
+                var snapshot = SnapshotGuildTech();
+                if (snapshot is null)
+                {
+                    outcome.Note = "alliance technology data lost";
+                    return;
+                }
+
+                var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var chances = AllianceTechCatalog.AvailableChances(snapshot.DonateInfo, nowUnix);
+                outcome.ChancesLeft = chances;
+                if (chances <= 0)
+                    return;
+
+                var target = PickGuildTechTarget(snapshot, nowUnix, unavailable, skillOverrides,
+                    out var isSkill, out var nextLevel);
+                if (target == 0)
+                {
+                    Log("Alliance Technology: no technology can receive donations right now.", "debug");
+                    return;
+                }
+
+                // One batch request, capped like the game client caps it: by
+                // the chances left, by what the technology still needs, and
+                // by what the account can pay (one donation also spends
+                // city resources).
+                var count = (uint)chances;
+                if (AllianceTechCatalog.Find(target) is { } definition &&
+                    definition.Level(nextLevel) is { } levelRow &&
+                    levelRow.ResourceAmount > 0)
+                {
+                    if (BasicResourceAmount(levelRow.ResourceId) is { } owned)
+                        count = Math.Min(count, (uint)(owned / levelRow.ResourceAmount));
+                    if (!isSkill && levelRow.DonationProgress > 0)
+                    {
+                        var points = snapshot.Techs.GetValueOrDefault(target)?.Points ?? 0;
+                        var missing = levelRow.DonationProgress - points;
+                        if (missing <= 0)
+                        {
+                            unavailable.Add(target);
+                            continue;
+                        }
+
+                        var needed = (uint)Math.Ceiling(missing / (double)levelRow.ResourceAmount);
+                        count = Math.Min(count, needed);
+                    }
+                }
+
+                if (count == 0)
+                {
+                    Log($"Alliance Technology: not enough resources to donate to technology #{target}; skipping it this pass.", "debug");
+                    unavailable.Add(target);
+                    continue;
+                }
+
+                attempts++;
+                var reply = AwaitAllianceTechStep(
+                    () => Protocol.BuildGuildTechDonateRequest(target, nextLevel, isSkill, count));
+                if (reply?.Donate is not { } result)
+                {
+                    outcome.Errors++;
+                    outcome.Error = "donation reply timed out";
+                    return;
+                }
+
+                if (result.ErrorCode == 0)
+                {
+                    var used = result.RealUseNorDonateCnt > 0 ? result.RealUseNorDonateCnt : count;
+                    outcome.Donated += (int)used;
+                    outcome.LastTechId = target;
+                    outcome.LastIsSkill = isSkill;
+                    Log($"Alliance Technology: donated {used} chance(s) to #{target} (level {nextLevel}{(isSkill ? ", skill" : "")}).", "debug");
+                    if (used == 0)
+                        unavailable.Add(target); // accepted but spent nothing: force a fresh target next round
+                }
+                else if (result.ErrorCode == 1302)
+                {
+                    outcome.Note = "not in an alliance";
+                    return;
+                }
+                else if (result.ErrorCode == 1357)
+                {
+                    outcome.ChancesLeft = 0;
+                    return; // the server says no chances are left
+                }
+                else if (result.ErrorCode == 1360 && levelRefreshed.Add(target))
+                {
+                    // Our level view is stale: ask the server for this
+                    // technology's real level and retry it next round.
+                    var infoReply = AwaitAllianceTechStep(() => Protocol.BuildGuildTechInfoRequest(target));
+                    if (infoReply?.Info is null)
+                        unavailable.Add(target);
+                }
+                else if (result.ErrorCode == 1368 && skillFlipped.Add(target))
+                {
+                    // The skill flag was wrong for this technology: flip it and retry.
+                    skillOverrides[target] = !isSkill;
+                }
+                else if (result.ErrorCode is 1358 or 1359 or 1361 or 1362 or 1369 or 1370 or 1371)
+                {
+                    // Prerequisite missing, being researched, level max,
+                    // donations full, or a skill state: expected refusals.
+                    // This technology is out for the rest of the pass; the
+                    // next candidate gets the chances.
+                    unavailable.Add(target);
+                    Log($"Alliance Technology: donation to #{target} refused (error {result.ErrorCode}).", "debug");
+                }
+                else
+                {
+                    outcome.Errors++;
+                    unavailable.Add(target);
+                    Log($"Alliance Technology: donation to #{target} failed (error {result.ErrorCode}).", "debug");
+                }
+
+                Thread.Sleep(250);
+            }
+        }
+
+        private void HandleGuildTechData(byte[] body)
+        {
+            try
+            {
+                if (Protocol.ParseGuildTechDataNotice(body) is { } snapshot)
+                {
+                    lock (_guildTechLock)
+                    {
+                        _guildTechInfos.Clear();
+                        foreach (var pair in snapshot.Techs)
+                            _guildTechInfos[pair.Key] = pair.Value;
+                        _guildTechSkills.Clear();
+                        foreach (var pair in snapshot.Skills)
+                            _guildTechSkills[pair.Key] = pair.Value;
+                        _guildTechRecommendedId = snapshot.RecommendedTechId;
+                        _guildTechRecommendedIsSkill = snapshot.RecommendedIsSkill;
+                        _guildTechResearchTechId = snapshot.ResearchTechId;
+                        _guildTechUsingSkillId = snapshot.UsingSkillTechId;
+                        _guildTechSkillEndTime = snapshot.SkillEndTime;
+                        _guildTechKnown = true;
+                    }
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the alliance technology state: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandleGuildTechDonateData(byte[] body)
+        {
+            try
+            {
+                if (Protocol.ParseGuildTechDonateDataNotice(body) is { } info)
+                {
+                    lock (_guildTechLock)
+                        _guildTechDonateInfo = info;
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the donation chances: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandleGuildTechDailyRefresh(byte[] body)
+        {
+            try
+            {
+                var (info, _) = Protocol.ParseGuildTechDailyRefreshNotice(body);
+                if (info is not null)
+                {
+                    lock (_guildTechLock)
+                        _guildTechDonateInfo = info;
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the daily donation refresh: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandleGuildTechRecommend(byte[] body)
+        {
+            try
+            {
+                var (techId, isSkill) = Protocol.ParseGuildTechRecommendNotice(body);
+                lock (_guildTechLock)
+                {
+                    _guildTechRecommendedId = techId;
+                    _guildTechRecommendedIsSkill = isSkill;
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the recommended technology: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandleGuildTechInfoUpdate(byte[] body)
+        {
+            try
+            {
+                var update = Protocol.ParseGuildTechInfoUpdateNotice(body);
+                lock (_guildTechLock)
+                {
+                    if (update.TechId != 0 && update.TechInfo is { } techInfo)
+                    {
+                        _guildTechInfos[update.TechId] = techInfo;
+                        _guildTechKnown = true;
+                    }
+
+                    if (update.TechId != 0 && update.SkillInfo is { } skillInfo)
+                    {
+                        _guildTechSkills[update.TechId] = skillInfo;
+                        _guildTechKnown = true;
+                    }
+
+                    if (update.ResearchTechId != 0)
+                        _guildTechResearchTechId = update.ResearchTechId;
+                    if (update.UsingSkillTechId != 0)
+                    {
+                        _guildTechUsingSkillId = update.UsingSkillTechId;
+                        _guildTechSkillEndTime = update.SkillEndTime;
+                    }
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the technology update: {exception.Message}", "debug");
+            }
+        }
+
+        private void StoreGuildTechDonateReply(GuildTechDonateReplyResult result)
+        {
+            lock (_guildTechLock)
+            {
+                if (result.DonateInfo is { } donateInfo)
+                    _guildTechDonateInfo = donateInfo;
+                if (result.TechId != 0 && result.TechInfo is { } techInfo)
+                    _guildTechInfos[result.TechId] = techInfo;
+                if (result.TechId != 0 && result.SkillInfo is { } skillInfo)
+                    _guildTechSkills[result.TechId] = skillInfo;
+            }
+        }
+
+        private void HandleGuildGiftData(byte[] body)
+        {
+            try
+            {
+                UpsertGuildGifts(Protocol.ParseGuildGiftDataNotice(body));
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the alliance gift list: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandleGuildGiftInfoUpdate(byte[] body)
+        {
+            try
+            {
+                UpsertGuildGifts(Protocol.ParseGuildGiftInfoUpdateNotice(body));
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the alliance gift update: {exception.Message}", "debug");
+            }
+        }
+
+        private void UpsertGuildGifts(IReadOnlyList<(uint Type, GuildGiftEntry Entry)> gifts)
+        {
+            if (gifts.Count == 0)
+                return;
+            lock (_giftStateLock)
+            {
+                foreach (var (type, entry) in gifts)
+                    _guildGifts[entry.UniqueId] = (type, entry);
+            }
+        }
+
+        private void HandlePlayerAllActivity(byte[] body)
+        {
+            try
+            {
+                var tasks = Protocol.ParsePlayerAllActivityNotice(body);
+                if (tasks.Count == 0)
+                    return;
+                lock (_giftStateLock)
+                {
+                    foreach (var (activityId, subId, task) in tasks)
+                    {
+                        if (!_activityTasks.TryGetValue((activityId, subId), out var map))
+                            _activityTasks[(activityId, subId)] = map = new Dictionary<uint, uint>();
+                        map[task.TaskId] = task.Status;
+                    }
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the activity listing: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandlePlayerActivityTaskUpdate(byte[] body)
+        {
+            try
+            {
+                var (activityId, subId, task) = Protocol.ParsePlayerActivityTaskUpdateNotice(body);
+                if (task is null || activityId == 0)
+                    return;
+                lock (_giftStateLock)
+                {
+                    if (!_activityTasks.TryGetValue((activityId, subId), out var map))
+                        _activityTasks[(activityId, subId)] = map = new Dictionary<uint, uint>();
+                    map[task.TaskId] = task.Status;
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the activity task update: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandleNewMallAllActivityTasks(byte[] body)
+        {
+            try
+            {
+                var activities = Protocol.ParseNewMallAllActivityTaskDataNotify(body);
+                if (activities.Count == 0)
+                    return;
+                lock (_giftStateLock)
+                {
+                    foreach (var (activityId, tasks) in activities)
+                        _mallActivities[activityId] = tasks;
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the shop task listing: {exception.Message}", "debug");
+            }
+        }
+
+        private void HandleNewMallActivityTask(byte[] body)
+        {
+            try
+            {
+                if (Protocol.ParseNewMallActivityTaskDataNotify(body) is { } parsed)
+                {
+                    lock (_giftStateLock)
+                        _mallActivities[parsed.ActivityId] = parsed.Tasks;
+                }
+            }
+            catch (ProtocolError exception)
+            {
+                Log($"Could not decode the shop task update: {exception.Message}", "debug");
             }
         }
 
@@ -1980,7 +7369,7 @@ internal sealed class BackendService : IDisposable
                         "Reconnect to retry.", "warn");
                     EmitAutoFarmStatus("error", detail:
                         $"The game did not provide {missing} for this session, so Auto Farm cannot find nodes. " +
-                        "Reconnect the account; if it keeps happening, the session is Alliance-only (world unavailable).");
+                        "Reconnect the account to retry the world handshake.");
                 }
 
                 if (DateTime.UtcNow - _farmLastMapNoticeUtc >= TimeSpan.FromMinutes(1))
@@ -2042,6 +7431,8 @@ internal sealed class BackendService : IDisposable
                     {
                         case FarmTargetVerdict.Activated:
                             current.ActiveReported = true;
+                            if (currentNode is not null)
+                                LearnFarmMarchSpeedLocked(current, currentNode);
                             EmitAutoFarmStatus("active", current.Slot, current.Target, includeFormation: false);
                             return true;
                         case FarmTargetVerdict.StillActive:
@@ -2064,13 +7455,13 @@ internal sealed class BackendService : IDisposable
                         case FarmTargetVerdict.StillReturning:
                             return true;
                         case FarmTargetVerdict.Returned:
-                            _farmTargets.Resolve(slot.Index, returned: true, now);
+                            _farmTargets.Resolve(slot.Index, returned: true, now, EstimateFarmTravelLocked(current));
                             ArmHumanSimWait(slot.Index, now);
                             returnedDetail =
                                 "March returned; searching for the next nearest free node.";
                             break;
                         case FarmTargetVerdict.LostNodeGone:
-                            _farmTargets.Resolve(slot.Index, returned: false, now);
+                            _farmTargets.Resolve(slot.Index, returned: false, now, EstimateFarmTravelLocked(current));
                             // The march did not return, but the slot is about
                             // to re-dispatch: the human simulator paces it the
                             // same way, on top of the walk-home hold.
@@ -2095,16 +7486,24 @@ internal sealed class BackendService : IDisposable
                 // A march the server already stands behind on this node (for
                 // example dispatched before a reconnect) is adopted as the
                 // slot's target instead of marching twice. Skipped when this
-                // pass already resolved the slot above.
+                // pass already resolved the slot above, and when the node is
+                // the one this slot resolved within the last 3 minutes —
+                // that occupied sighting is the slot's OWN finishing march
+                // (the sync still shows it occupied right after the resolve),
+                // not a pre-existing march; adopting it reset the walk-home
+                // travel to zero and walked straight into a 5017 (live-verified).
                 if (returnedDetail is null && lostDetail is null && blockedDetail is null &&
-                    !_farmTargets.Contains(slot.Index) && _farmPlayerId != 0)
+                    !_farmTargets.Contains(slot.Index) &&
+                    !_farmMarchOutcomeUnknown && !_farmOutcomeUnknownSlots.Contains(slot.Index) &&
+                    _farmPlayerId != 0)
                 {
                     var used = _farmTargets.TargetedIds;
                     var activeNode = _farmNodes.Values.FirstOrDefault(node =>
                         !used.Contains(node.EntityId) &&
-                        node.Kind == 103 &&
+                        node.Kind == Protocol.CollectEntityKind &&
                         node.PlayerId == _farmPlayerId &&
                         node.IsOccupied &&
+                        !_farmTargets.RecentlyResolvedNode(slot.Index, node.EntityId, now, TimeSpan.FromMinutes(3)) &&
                         NodeMatches(node, slot));
                     if (activeNode is not null)
                     {
@@ -2169,8 +7568,15 @@ internal sealed class BackendService : IDisposable
                 if (_farmTargets.IsCoolingDown(slot.Index, now))
                 {
                     if (ShouldReportFarmIssue(slot.Index))
+                    {
+                        var retryText = _farmTargets.RetryAtUtc(slot.Index) is { } retryAt
+                            ? retryAt.ToLocalTime().ToString("HH:mm:ss")
+                            : "?";
                         EmitAutoFarmStatus("blocked", slot,
-                            detail: $"Slot is backing off after a server rejection; retrying at {( _farmTargets.RetryAtUtc(slot.Index)?.ToString("HH:mm:ss") ?? "?")}.");
+                            detail: _farmTargets.CooldownKind(slot.Index) == FarmCooldownKind.WalkHome
+                                ? $"Slot is waiting for its march to walk home; retrying at {retryText}."
+                                : $"Slot is backing off after a server rejection; retrying at {retryText}.");
+                    }
                     return;
                 }
 
@@ -2185,6 +7591,27 @@ internal sealed class BackendService : IDisposable
                         EmitAutoFarmStatus("human_wait", slot,
                             detail: $"next dispatch ≈ {humanDispatchAt.ToLocalTime():HH:mm:ss}");
                     return;
+                }
+
+                // The previous march is still out (no home evidence yet): the
+                // hero and troops are busy no matter what the node sync or
+                // the walk-home timer says, so asking again only earns a
+                // 5017/5043 rejection. The home stop (or the collect report)
+                // releases the slot immediately; BusyUntilUtc is the fallback
+                // bound that only fires when that evidence was missed.
+                if (_farmMarchBusy.TryGetValue(slot.Index, out var busyMarch))
+                {
+                    if (now < busyMarch.BusyUntilUtc)
+                    {
+                        if (ShouldReportFarmIssue(slot.Index))
+                            EmitAutoFarmStatus("waiting_march_home", slot,
+                                detail: $"The previous march is still out; the next dispatch waits until it is home (at the latest {busyMarch.BusyUntilUtc.ToLocalTime():HH:mm:ss}).");
+                        return;
+                    }
+
+                    _farmMarchBusy.Remove(slot.Index);
+                    Log($"Auto Farm slot {slot.Index + 1}: the previous march's busy-until bound passed " +
+                        "without home evidence; releasing the slot.", "debug");
                 }
 
                 var used = _farmTargets.ExcludedIds(now);
@@ -2271,19 +7698,70 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            // The vehicle square holds one of two different things:
+            // * a troop-type vehicle (consumable Type-4 stack): one unit rides
+            //   inside the army troops list, reserved like any other stack;
+            // * a special Custom Hub vehicle (config 30000-30012): permanent,
+            //   reusable in every march, sent as the scalar VehicleId field
+            //   outside the army — but only when this account actually owns it.
+            // Anything else (or a special vehicle this account does not own,
+            // e.g. a plan copied from an account with the Custom Hub) is
+            // dropped for this march instead of failing the dispatch with
+            // server error 16605 on every retry.
             var troops = new List<(uint TroopId, ulong Count)>();
-            if (slot.VehicleId != 0 && slot.VehicleId != slot.TroopId)
+            uint specialVehicleId = 0;
+            uint effectiveVehicleId = 0;
+            bool vehicleDisabled;
+            lock (_farmLock)
+                vehicleDisabled = _farmVehicleDisabledSlots.Contains(slot.Index);
+            if (slot.VehicleId != 0 && slot.VehicleId == slot.TroopId)
             {
-                var reservedVehicles = activeSlots
-                    .Where(active => active.VehicleId == slot.VehicleId && active.VehicleId != active.TroopId)
-                    .Aggregate(0UL, (total, active) => total + 1);
-                if (ownedVehicles <= reservedVehicles)
+                effectiveVehicleId = slot.VehicleId;
+            }
+            else if (slot.VehicleId != 0 && !vehicleDisabled)
+            {
+                if (FarmCatalog.IsSpecialVehicle(slot.VehicleId))
                 {
-                    if (ShouldReportFarmIssue(slot.Index))
-                        EmitAutoFarmStatus("waiting_formation", slot);
-                    return;
+                    bool owned;
+                    bool known;
+                    lock (_bountyLock)
+                    {
+                        known = _specialVehiclesKnown;
+                        owned = _specialVehicles.Contains(slot.VehicleId);
+                    }
+
+                    if (owned)
+                    {
+                        specialVehicleId = slot.VehicleId;
+                        effectiveVehicleId = slot.VehicleId;
+                    }
+                    else if (ShouldReportFarmIssue(slot.Index))
+                    {
+                        Log($"Slot {slot.Index + 1}: special vehicle {slot.VehicleId} is not owned by this account" +
+                            (known ? string.Empty : " (owned-vehicle list not received yet)") +
+                            "; marching without a vehicle.", "warn");
+                    }
                 }
-                troops.Add((slot.VehicleId, 1));
+                else if (FarmCatalog.IsVehicle(slot.VehicleId))
+                {
+                    var reservedVehicles = activeSlots
+                        .Where(active => active.VehicleId == slot.VehicleId && active.VehicleId != active.TroopId)
+                        .Aggregate(0UL, (total, active) => total + 1);
+                    if (ownedVehicles <= reservedVehicles)
+                    {
+                        if (ShouldReportFarmIssue(slot.Index))
+                            EmitAutoFarmStatus("waiting_formation", slot);
+                        return;
+                    }
+
+                    troops.Add((slot.VehicleId, 1));
+                    effectiveVehicleId = slot.VehicleId;
+                }
+                else if (ShouldReportFarmIssue(slot.Index))
+                {
+                    Log($"Slot {slot.Index + 1}: vehicle {slot.VehicleId} is neither a troop vehicle nor a known " +
+                        "special vehicle; marching without a vehicle.", "warn");
+                }
             }
 
             troops.Add((slot.TroopId, troopCount));
@@ -2298,7 +7776,8 @@ internal sealed class BackendService : IDisposable
                 hero2?.Id ?? 0,
                 hero2?.Level ?? 0,
                 hero2?.Awakened ?? false,
-                troops);
+                troops,
+                specialVehicleId);
 
             // The plan no longer pins a node level (nearest node of the chosen
             // resource type wins), so the statuses report the real level of the
@@ -2315,7 +7794,7 @@ internal sealed class BackendService : IDisposable
                 NodeLevel = dispatchedLevel,
                 Hero1 = slot.Hero1,
                 Hero2 = slot.Hero2,
-                VehicleId = slot.VehicleId,
+                VehicleId = effectiveVehicleId,
                 TroopId = slot.TroopId,
                 TroopCount = troopCount,
                 TargetPercent = 100
@@ -2342,17 +7821,28 @@ internal sealed class BackendService : IDisposable
                         Log($"Discarding {discarded} stale create-march {(discarded == 1 ? "reply" : "replies")} before dispatching slot {slot.Index + 1}.", "warn");
 
                     game.Send(request);
-                    var reply = _farmReplyGate.AwaitNext(TimeSpan.FromSeconds(12));
+                    // The server's create-march reply can legitimately lag:
+                    // a dispatch sent while the previous march was still
+                    // walking home was answered ~17 s later, once that march
+                    // landed (live-verified 2026-12-08). 12 s was too tight
+                    // and the timeout then killed the whole farm worker.
+                    var reply = _farmReplyGate.AwaitNext(TimeSpan.FromSeconds(30));
                     if (reply is null)
                     {
                         // D4: no fresh reply attributable to this request — the outcome is UNKNOWN, never a success.
+                        // Unknown for THIS slot only (the other slots keep
+                        // farming); a late reply is discarded by the next
+                        // dispatch's stale-drain, and if the march was in
+                        // fact accepted the adoption path picks it up.
                         lock (_farmLock)
-                            _farmMarchOutcomeUnknown = true;
-                        _farmWorkerStop = true;
-                        Log($"Slot {slot.Index + 1}: the server did not answer the gathering request within 12s; " +
-                            "the march outcome is unknown until a reconnect (no re-dispatch will be attempted).", "warn");
+                        {
+                            _farmTargets.Remove(slot.Index);
+                            _farmOutcomeUnknownSlots.Add(slot.Index);
+                        }
+                        Log($"Slot {slot.Index + 1}: the server did not answer the gathering request within 30s; " +
+                            "this slot's march outcome is unknown until a reconnect (the other slots keep farming).", "warn");
                         EmitAutoFarmStatus("blocked", dispatchedSlot, target,
-                            "The server did not reply to the gathering request; the outcome is unknown. Reconnect the account to resume Auto Farm.");
+                            "The server did not reply to the gathering request; this slot's outcome is unknown. Reconnect the account to resume this slot.");
                         return;
                     }
 
@@ -2371,8 +7861,15 @@ internal sealed class BackendService : IDisposable
                         var heroBusy = reply.ErrorCode == HeroBusyMarchErrorCode;
                         var armyBusy = reply.ErrorCode == ArmyBusyMarchErrorCode;
                         var busyArmy = heroBusy || armyBusy;
+                        // 16605 (vehicle equip error) / 16620 (vehicle not open):
+                        // the configured vehicle cannot be equipped by this
+                        // account. That says nothing about the node — drop the
+                        // vehicle for this slot and retry right away without it
+                        // instead of backing off on a march that can never pass.
+                        var vehicleEquip = IsVehicleEquipRejection(reply.ErrorCode, slot.VehicleId);
                         var classKey = heroBusy ? "hero_busy"
                             : armyBusy ? "army_busy"
+                            : vehicleEquip ? "vehicle_equip"
                             : $"error_{reply.ErrorCode}";
                         string? detail = null;
                         lock (_farmLock)
@@ -2381,23 +7878,29 @@ internal sealed class BackendService : IDisposable
                             // retry ladders from the 2 min floor. 5043: the army is
                             // home within minutes of the node freeing, so a flat 25 s
                             // keeps the slot on the node without hammering the server.
+                            if (vehicleEquip)
+                                _farmVehicleDisabledSlots.Add(slot.Index);
                             var delay = _farmTargets.NoteRejectedDispatch(slot.Index, farmTarget, target,
-                                classKey, nodeSuspect: !busyArmy, DateTime.UtcNow,
+                                classKey, nodeSuspect: !busyArmy && !vehicleEquip, DateTime.UtcNow,
                                 heroBusy ? FarmTargetLedger.HeroBusyRetryFloor : null,
-                                armyBusy ? TimeSpan.FromSeconds(25) : null);
+                                vehicleEquip ? TimeSpan.FromSeconds(2)
+                                    : armyBusy ? TimeSpan.FromSeconds(25) : null);
                             var classes = _farmTargets.ServerErrorClasses(slot.Index);
                             detail = heroBusy
                                 ? $"One of this slot's heroes is already leading another march; recall it or pick a different hero. Retry in {(int)delay.TotalSeconds}s."
                                 : armyBusy
                                     ? "This slot's army is still inside its previous march; the same node is retried when the march is home. " +
                                       $"Retry in {(int)delay.TotalSeconds}s."
-                                    : $"The server rejected the gathering request (error {reply.ErrorCode}); " +
-                                      $"retry in {(int)delay.TotalSeconds}s.";
+                                    : vehicleEquip
+                                        ? $"The server rejected this slot's vehicle (error {reply.ErrorCode}); " +
+                                          $"retrying without a vehicle in {(int)delay.TotalSeconds}s."
+                                        : $"The server rejected the gathering request (error {reply.ErrorCode}); " +
+                                          $"retry in {(int)delay.TotalSeconds}s.";
                             Log($"Slot {slot.Index + 1}: {detail} Rejection classes: {FormatErrorClasses(classes)}.", "warn");
                         }
 
                         EmitAutoFarmStatus("blocked", dispatchedSlot, target, detail,
-                            errorKind: heroBusy ? "hero_busy" : armyBusy ? "army_busy" : null);
+                            errorKind: heroBusy ? "hero_busy" : armyBusy ? "army_busy" : vehicleEquip ? "vehicle_equip" : null);
                         return;
                     }
 
@@ -2410,6 +7913,12 @@ internal sealed class BackendService : IDisposable
                         farmTarget.MarchEntityId = reply.MarchEntityId;
                         if (reply.MarchEntityId != 0)
                             _farmMarchEntities[reply.MarchEntityId] = (slot.Index, DateTime.UtcNow);
+                        var sentAt = DateTime.UtcNow;
+                        var gatherSeconds = EstimateFarmGatherSeconds(dispatchedSlot, target);
+                        _farmMarchBusy[slot.Index] = (
+                            reply.MarchEntityId, target.EntityId, target.X, target.Y, sentAt,
+                            EstimateMarchBusyUntilLocked(sentAt, gatherSeconds, target.X, target.Y),
+                            gatherSeconds);
                     }
 
                     EmitAutoFarmStatus("sent", dispatchedSlot, target);
@@ -2498,10 +8007,10 @@ internal sealed class BackendService : IDisposable
                 return;
             lock (_farmLock)
             {
-                // Purge stale entries lazily; a march never walks longer than
-                // a few minutes in practice.
+                // Purge stale entries lazily, on the ledger's own march-entity
+                // TTL: a long gather must not lose its home-stop recognition.
                 var expired = _farmMarchEntities
-                    .Where(pair => DateTime.UtcNow - pair.Value.SentAtUtc > TimeSpan.FromMinutes(30))
+                    .Where(pair => DateTime.UtcNow - pair.Value.SentAtUtc > _farmTargets.Durations.MarchEntityTtl)
                     .Select(pair => pair.Key)
                     .ToList();
                 foreach (var key in expired)
@@ -2531,7 +8040,23 @@ internal sealed class BackendService : IDisposable
                         // The march reached its node: the exact arrival, and the
                         // walk-home measurement starts here.
                         if (machine is not null && machine.ActivatedAtUtc is null)
+                        {
                             machine.MarkActivated(DateTime.UtcNow);
+                            LearnFarmMarchSpeedLocked(machine, machine.Target);
+                        }
+
+                        // Re-arm the busy bound from the actual arrival: gather
+                        // (catalog-rate estimate) + walk home + margin.
+                        var atSlot = machine?.Slot.Index
+                            ?? (_farmMarchEntities.TryGetValue(stop.EntityId, out var arrived) ? arrived.Slot : -1);
+                        if (atSlot >= 0 && _farmMarchBusy.TryGetValue(atSlot, out var busyAtNode))
+                        {
+                            var until = EstimateMarchBusyUntilLocked(
+                                DateTime.UtcNow, busyAtNode.GatherSeconds, busyAtNode.X, busyAtNode.Y);
+                            if (until > busyAtNode.BusyUntilUtc)
+                                _farmMarchBusy[atSlot] = (busyAtNode.MarchEntityId, busyAtNode.NodeEntityId,
+                                    busyAtNode.X, busyAtNode.Y, busyAtNode.SentAtUtc, until, busyAtNode.GatherSeconds);
+                        }
                         break;
                     }
 
@@ -2544,9 +8069,10 @@ internal sealed class BackendService : IDisposable
                         var slotIndex = machine?.Slot.Index
                             ?? (_farmMarchEntities.TryGetValue(stop.EntityId, out var march) ? march.Slot : -1);
                         _farmMarchEntities.Remove(stop.EntityId);
+                        _farmMarchBusy.Remove(slotIndex);
                         if (machine is not null)
                         {
-                            _farmTargets.Resolve(machine.Slot.Index, returned: true, DateTime.UtcNow);
+                            _farmTargets.Resolve(machine.Slot.Index, returned: true, DateTime.UtcNow, EstimateFarmTravelLocked(machine));
                             ArmHumanSimWait(machine.Slot.Index, DateTime.UtcNow);
                         }
                         _farmTargets.ClearSlotCooldown(slotIndex);
@@ -2589,9 +8115,11 @@ internal sealed class BackendService : IDisposable
             try
             {
                 game.Send(Protocol.Pack(Protocol.Move, Protocol.Concat(
-                    Protocol.FVarint(1, marchIndex),
-                    Protocol.FMsg(2, Protocol.FVarint(3, 3), Protocol.FVarint(5, 1)),
-                    Protocol.FVarint(3, _farmRegionId))));
+                    Protocol.FVarint(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "MarchIndex", 1), marchIndex),
+                    Protocol.FMsg(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "Command", 2),
+                        Protocol.FVarint(Protocol.LayoutField("MarchCommand", "TargetType", 3), 3),
+                        Protocol.FVarint(Protocol.LayoutField("MarchCommand", "IsQuarter", 5), 1)),
+                    Protocol.FVarint(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "RegionId", 3), _farmRegionId))));
                 Log($"Auto Farm slot {slotIndex + 1}: the march was recalled; the slot stays paused until resumed.", "info");
                 EmitAutoFarmState();
             }
@@ -2809,10 +8337,12 @@ internal sealed class BackendService : IDisposable
             ulong requested;
             lock (_carriageLock)
             {
-                target = _carriageTarget ?? 0;
-                subType = _carriageSubType;
-                requested = _carriageAmount;
-                _carriageTarget = null;
+                // Replies arrive in send order on this connection, so the head
+                // of the queue is this reply's transport even when a second
+                // send raced ahead of the first reply.
+                (target, subType, requested, _) = _carriagePending.Count > 0
+                    ? _carriagePending.Dequeue()
+                    : (0UL, 0u, 0UL, 0UL);
             }
 
             var targetName = string.Empty;
@@ -2867,11 +8397,7 @@ internal sealed class BackendService : IDisposable
             if (!enabled.Value)
             {
                 _autoSpin = false;
-                lock (_spinLock)
-                {
-                    _spinPending = null;
-                }
-
+                CancelSpinPending();
                 _spinWorkerStop = true;
                 EmitSpinState("off", false);
                 Log("Bounty wheel stopped.");
@@ -2901,11 +8427,30 @@ internal sealed class BackendService : IDisposable
             });
         }
 
+        /// <summary>
+        /// Cancel the in-flight wheel draw (if any) so its 20 s wait ends now
+        /// instead of timing out later and stopping a re-enabled wheel.
+        /// </summary>
+        private void CancelSpinPending()
+        {
+            TaskCompletionSource<BountyTurntableReply>? pending;
+            lock (_spinLock)
+            {
+                pending = _spinPending;
+                _spinPending = null;
+            }
+
+            pending?.TrySetCanceled();
+        }
+
         private void EnsureSpinWorker()
         {
+            // Clear the stop flag BEFORE the alive check: a worker sleeping
+            // between ticks is alive but about to exit on the old stop flag;
+            // clearing it first lets that same worker carry on.
+            _spinWorkerStop = false;
             if (_spinWorker is { IsAlive: true })
                 return;
-            _spinWorkerStop = false;
             _spinWorker = new Thread(SpinLoop) { IsBackground = true, Name = $"spin-{Id}" };
             _spinWorker.Start();
         }
@@ -3002,6 +8547,12 @@ internal sealed class BackendService : IDisposable
                 if (!pending.Task.Wait(TimeSpan.FromSeconds(20)))
                     throw new TimeoutException("Timed out waiting for the Bounty wheel reply.");
                 reply = pending.Task.Result;
+            }
+            catch (Exception) when (pending.Task.IsCanceled)
+            {
+                // Disabled/disconnected while drawing: not an error, and it
+                // must not stop a wheel the user has since re-enabled.
+                return;
             }
             catch (Exception exception)
             {
@@ -3164,6 +8715,8 @@ internal sealed class BackendService : IDisposable
             lock (_helpLock)
             {
                 _helpEnabled = false;
+                _helpRetryAt = 0.0;
+                _helpRetryCount = 0;
             }
 
             EmitHelpState(state, false);
@@ -3174,11 +8727,12 @@ internal sealed class BackendService : IDisposable
         {
             if (string.IsNullOrWhiteSpace(mode))
                 throw new ArgumentException(
-                    "Alliance Auto Help mode must be \"human\", \"fast\" or \"instant\".");
+                    "Alliance Auto Help mode must be \"human\", \"fast\", \"instant\" or \"disabled\".");
             mode = mode.Trim().ToLowerInvariant();
-            if (mode is not (AllianceHelpModeHuman or AllianceHelpModeFast or AllianceHelpModeInstant))
+            if (mode is not (AllianceHelpModeHuman or AllianceHelpModeFast or
+                AllianceHelpModeInstant or AllianceHelpModeDisabled))
                 throw new ArgumentException(
-                    "Alliance Auto Help mode must be \"human\", \"fast\" or \"instant\".");
+                    "Alliance Auto Help mode must be \"human\", \"fast\", \"instant\" or \"disabled\".");
 
             lock (_helpLock)
             {
@@ -3187,10 +8741,18 @@ internal sealed class BackendService : IDisposable
                 // delay the previous mode put on the timers.
                 _lastListRequest = 0.0;
                 _lastHelpRequest = 0.0;
+                if (mode == AllianceHelpModeDisabled)
+                {
+                    _helpEnabled = false;
+                    _helpRetryAt = 0.0;
+                    _helpRetryCount = 0;
+                }
             }
 
-            Log($"Alliance Auto Help speed set to {DescribeHelpMode(mode)}.");
-            EmitHelpState(IsHelpEnabled() ? "waiting" : "off");
+            Log(mode == AllianceHelpModeDisabled
+                ? "Alliance Auto Help disabled."
+                : $"Alliance Auto Help speed set to {DescribeHelpMode(mode)}.");
+            EmitHelpState(mode != AllianceHelpModeDisabled && IsHelpEnabled() ? "waiting" : "off");
         }
 
         /// <summary>The pace between assistance-list refreshes; call under <see cref="_helpLock"/>.</summary>
@@ -3223,8 +8785,52 @@ internal sealed class BackendService : IDisposable
         {
             AllianceHelpModeFast => "fast (random 100-500 ms delay)",
             AllianceHelpModeInstant => "instant (no delay)",
+            AllianceHelpModeDisabled => "disabled",
             _ => "human-like (2 s list refresh, 5 s help cooldown)"
         };
+
+        /// <summary>Schedule the next assist-list refresh after a rejection/error/cooldown, with exponential backoff. Call under _helpLock-free context; locks internally.</summary>
+        private void ScheduleHelpRetry()
+        {
+            lock (_helpLock)
+            {
+                var step = _helpMode switch
+                {
+                    AllianceHelpModeInstant => 0.0,
+                    AllianceHelpModeFast => RandomHelpDelay(),
+                    _ => 5.0
+                };
+                var delay = step == 0.0
+                    ? 0.0
+                    : Math.Min(60.0, step * (1 << Math.Min(_helpRetryCount, 4)));
+                _helpRetryCount++;
+                _helpRetryAt = Monotonic.Now + delay;
+            }
+        }
+
+        private void ResetHelpRetry()
+        {
+            lock (_helpLock)
+            {
+                _helpRetryCount = 0;
+                _helpRetryAt = 0.0;
+            }
+        }
+
+        /// <summary>Called from the reader's idle loop: fire a scheduled retry when due.</summary>
+        private void PollHelpRetry()
+        {
+            bool due;
+            lock (_helpLock)
+            {
+                due = _helpEnabled && _helpRetryAt > 0 && Monotonic.Now >= _helpRetryAt;
+                if (due)
+                    _helpRetryAt = 0.0;
+            }
+
+            if (due)
+                RequestAllianceAssistList(force: true);
+        }
 
         private bool RequestAllianceAssistList(bool force = false)
         {
@@ -3274,10 +8880,13 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
-            if (_game is null)
-                throw new ArgumentException("Connect this account before starting Alliance Auto Help.");
             lock (_helpLock)
             {
+                if (_helpMode == AllianceHelpModeDisabled)
+                    throw new ArgumentException(
+                        "Alliance Auto Help is disabled; choose a speed mode before enabling it.");
+                if (_game is null)
+                    throw new ArgumentException("Connect this account before starting Alliance Auto Help.");
                 _helpEnabled = true;
                 _lastListRequest = 0.0;
                 _lastHelpRequest = 0.0;
@@ -3337,9 +8946,11 @@ internal sealed class BackendService : IDisposable
                 {
                     Log($"Game server rejected Alliance Auto Help (error {errorCode}).", "warn");
                     EmitHelpState("help_rejected", true, 0, (int)errorCode);
+                    ScheduleHelpRetry();
                 }
                 else
                 {
+                    ResetHelpRetry();
                     lock (_helpLock)
                     {
                         _totalHelps += assistCount;
@@ -3387,12 +8998,10 @@ internal sealed class BackendService : IDisposable
                     }
 
                     Log($"Alliance assistance list returned error {result.ErrorCode}.", "warn");
-                    EmitHelpState("error", false);
-                    lock (_helpLock)
-                    {
-                        _helpEnabled = false;
-                    }
-
+                    // A transient list error must not permanently disable Auto
+                    // Help: stay enabled and retry with backoff.
+                    EmitHelpState("error", true);
+                    ScheduleHelpRetry();
                     return;
                 }
 
@@ -3415,7 +9024,13 @@ internal sealed class BackendService : IDisposable
                     if (!_helpEnabled)
                         return;
                     if (Monotonic.Now - _lastHelpRequest < HelpCooldownSeconds())
+                    {
+                        // Cooldown-discarded lists used to be dropped until the
+                        // next notice; retry exactly when the cooldown ends.
+                        _helpRetryAt = _lastHelpRequest + HelpCooldownSeconds();
                         return;
+                    }
+
                     game = _game;
                     if (game is null)
                         return;
@@ -3470,6 +9085,7 @@ internal sealed class BackendService : IDisposable
                 _bountyNextAction = 0;
                 _bountyFailures = 0;
                 _bountyError = 0;
+                _bountyArmy = null; // re-pick the formation on a fresh enable
                 _bountyStateName = "scanning";
             }
 
@@ -3487,9 +9103,9 @@ internal sealed class BackendService : IDisposable
 
         private void EnsureBountyWorker()
         {
+            _bountyWorkerStop = false;
             if (_bountyWorker is { IsAlive: true })
                 return;
-            _bountyWorkerStop = false;
             _bountyWorker = new Thread(BountyLoop) { IsBackground = true, Name = $"bounty-{Id}" };
             _bountyWorker.Start();
         }
@@ -3713,6 +9329,25 @@ internal sealed class BackendService : IDisposable
 
             if (info.ErrorCode != 0)
             {
+                if (info.ErrorCode == Protocol.EatChickenUnknownError)
+                {
+                    // 14000 from the pairing-info poll means the same as from
+                    // registration: below the mode's requirement. Lock the
+                    // account off instead of rescanning every 30 s forever.
+                    _bountyUnavailable = true;
+                    _bountyAuto = false;
+                    lock (_bountyLock)
+                    {
+                        _bountyError = Protocol.EatChickenUnknownError;
+                    }
+
+                    SetBountyPhase(BountyPhase.Off, 0, "unavailable",
+                        "Bounty OFF for this account: the game reports error 14000 (below the Battle Royale " +
+                        "power requirement, or no usable hero/troop). This account will not retry; " +
+                        "the other accounts keep starting matches.", "error");
+                    return;
+                }
+
                 SetBountyPhase(BountyPhase.NeedInfo, Monotonic.Now + 30, "scanning");
                 Log($"Battle Royale pairing state returned error {info.ErrorCode}.", "warn");
                 return;
@@ -3813,6 +9448,18 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            if (reply.ErrorCode == Protocol.EatChickenFormError)
+            {
+                // 14010: the cached formation itself was rejected. Drop it so
+                // the next attempt re-picks a hero/troop instead of resending
+                // the same refused army forever.
+                lock (_bountyLock)
+                {
+                    _bountyArmy = null;
+                    _bountySavedArmy = null;
+                }
+            }
+
             int failures;
             lock (_bountyLock)
             {
@@ -3850,7 +9497,7 @@ internal sealed class BackendService : IDisposable
             ulong regionId;
             try
             {
-                regionId = Protocol.ParseEatChickenRegionId(body);
+                regionId = Protocol.ParseEatChickenRegionId(body, "MsgGS2CLEatChickenPairingSucceedNotice");
             }
             catch (ProtocolError)
             {
@@ -3883,7 +9530,7 @@ internal sealed class BackendService : IDisposable
             ulong regionId = 0;
             try
             {
-                regionId = Protocol.ParseEatChickenRegionId(body);
+                regionId = Protocol.ParseEatChickenRegionId(body, "MsgGS2CLEatChickenGameEndDataNotice");
             }
             catch (ProtocolError)
             {
@@ -4051,6 +9698,11 @@ internal sealed class BackendService : IDisposable
                     }
 
                     break;
+                case Protocol.MailNewNotice:
+                    // A gathering march that came home mails its collect
+                    // report; every other mail is ignored here.
+                    HandleCollectReportMail(body);
+                    break;
                 case Protocol.SyncEntitiesNotice:
                     HandleSyncEntities(body);
                     break;
@@ -4068,6 +9720,162 @@ internal sealed class BackendService : IDisposable
                     break;
                 case Protocol.CityInfoReply:
                     HandleCityInfoReply(body);
+                    break;
+                case Protocol.CityBuildQueueNotice:
+                    HandleCityBuildQueueNotice(body);
+                    break;
+                case Protocol.CityUpgradeReply:
+                    HandleCityUpgradeReply(body);
+                    break;
+                case Protocol.CityBuildingUpdateNotice:
+                    HandleCityBuildingUpdateNotice(body);
+                    break;
+                case Protocol.CityCreateBuildingReply:
+                    HandleCityCreateBuildingReply(body);
+                    break;
+                case Protocol.AllTechNotice:
+                    HandleAllTechNotice(body);
+                    break;
+                case Protocol.ResearchReply:
+                    HandleResearchReply(body);
+                    break;
+                case Protocol.DealResearchReply:
+                    HandleDealResearchReply(body);
+                    break;
+                case Protocol.KingdomBuffMainInfoReply:
+                    HandleKingdomBuffReply(body);
+                    break;
+                case Protocol.RefineryNotice:
+                    HandleRefineryNotice(body);
+                    break;
+                case Protocol.RefineryQueryReply:
+                    HandleRefineryQueryReply(body);
+                    break;
+                case Protocol.RefineryPlantReply:
+                    HandleRefineryPlantReply(body);
+                    break;
+                case Protocol.RefineryHarvestReply:
+                    HandleRefineryHarvestReply(body);
+                    break;
+                case Protocol.RefineryGetBagResReply:
+                    HandleRefineryGetBagResReply(body);
+                    break;
+                case Protocol.RefineryUplevReply:
+                    HandleRefineryUplevReply(body);
+                    break;
+                case Protocol.GuildGiftDataNotice:
+                    HandleGuildGiftData(body);
+                    break;
+                case Protocol.GuildGiftInfoUpdateNotice:
+                    HandleGuildGiftInfoUpdate(body);
+                    break;
+                case Protocol.GuildGiftClaimReply:
+                    try
+                    {
+                        var claim = Protocol.ParseGuildGiftClaimReply(body);
+                        CompleteGiftStep(new GiftStepReply(
+                            claim.ErrorCode, claim.ErrorCode == 0 ? 1 : 0, 0, 0, claim.Type));
+                    }
+                    catch (ProtocolError)
+                    {
+                    }
+                    break;
+                case Protocol.GuildGiftClaimAllReply:
+                    try
+                    {
+                        var claimAll = Protocol.ParseGuildGiftClaimAllReply(body);
+                        CompleteGiftStep(new GiftStepReply(
+                            claimAll.ErrorCode, claimAll.ClaimedCount, 0, 0, claimAll.Type));
+                    }
+                    catch (ProtocolError)
+                    {
+                    }
+                    break;
+                case Protocol.AllianceFortClaimReply:
+                    try
+                    {
+                        CompleteAllianceFortClaim(Protocol.ParseAllianceFortClaimReply(body));
+                    }
+                    catch (ProtocolError exception)
+                    {
+                        Log($"Could not decode the Alliance Fort claim reply: {exception.Message}", "warn");
+                    }
+                    break;
+                case Protocol.PlayerAllActivityNotice:
+                    HandlePlayerAllActivity(body);
+                    break;
+                case Protocol.PlayerActivityTaskUpdateNotice:
+                    HandlePlayerActivityTaskUpdate(body);
+                    break;
+                case Protocol.ActivityAllTaskRewardReply:
+                    try
+                    {
+                        var batch = Protocol.ParseActivityAllTaskRewardReply(body);
+                        CompleteGiftStep(new GiftStepReply(
+                            batch.ErrorCode, batch.ClaimedCount, batch.ActivityId, batch.SubId, 0));
+                    }
+                    catch (ProtocolError)
+                    {
+                    }
+                    break;
+                case Protocol.NewMallAllActivityTaskDataNotify:
+                    HandleNewMallAllActivityTasks(body);
+                    break;
+                case Protocol.NewMallActivityTaskDataNotify:
+                    HandleNewMallActivityTask(body);
+                    break;
+                case Protocol.NewMallFetchAllTaskRewardReply:
+                case Protocol.NewMallFetchTaskRewardReply:
+                    try
+                    {
+                        var mall = Protocol.ParseNewMallFetchAllTaskRewardReply(body);
+                        CompleteGiftStep(new GiftStepReply(
+                            mall.ErrorCode, mall.ErrorCode == 0 ? 1 : 0, mall.ActivityId, 0, 0));
+                    }
+                    catch (ProtocolError)
+                    {
+                    }
+                    break;
+                case Protocol.GuildTechDataNotice:
+                    HandleGuildTechData(body);
+                    break;
+                case Protocol.GuildTechDonateDataNotice:
+                    HandleGuildTechDonateData(body);
+                    break;
+                case Protocol.GuildTechDailyRefreshNotice:
+                    HandleGuildTechDailyRefresh(body);
+                    break;
+                case Protocol.GuildTechRecommendNotice:
+                    HandleGuildTechRecommend(body);
+                    break;
+                case Protocol.GuildTechInfoUpdateNotice:
+                    HandleGuildTechInfoUpdate(body);
+                    break;
+                case Protocol.GuildTechDonateReply:
+                    try
+                    {
+                        var donated = Protocol.ParseGuildTechDonateReply(body);
+                        StoreGuildTechDonateReply(donated);
+                        CompleteAllianceTechStep(new AllianceTechStepReply(donated.ErrorCode, donated, null));
+                    }
+                    catch (ProtocolError)
+                    {
+                    }
+                    break;
+                case Protocol.GuildTechInfoReply:
+                    try
+                    {
+                        var info = Protocol.ParseGuildTechInfoReply(body);
+                        if (info.TechId != 0 && info.Info is { } techInfo)
+                        {
+                            lock (_guildTechLock)
+                                _guildTechInfos[info.TechId] = techInfo;
+                        }
+                        CompleteAllianceTechStep(new AllianceTechStepReply(info.ErrorCode, null, info));
+                    }
+                    catch (ProtocolError)
+                    {
+                    }
                     break;
                 case Protocol.CarriageCapacityReply:
                     HandleTransportCapacityReply(body);
@@ -4111,18 +9919,54 @@ internal sealed class BackendService : IDisposable
                     {
                         StoreHeroes(Protocol.ParseAllHeroNotice(body));
                     }
-                    catch (ProtocolError)
+                    catch (ProtocolError exception)
                     {
+                        Log($"Could not decode the hero roster: {exception.Message}", "warn");
                     }
 
+                    break;
+                case Protocol.UpdateHeroNotice:
+                    HandleUpdateHeroNotice(body);
+                    break;
+                case Protocol.HeroAttrNotice:
+                    HandleHeroAttrNotice(body);
                     break;
                 case Protocol.AllArmyNotice:
                     try
                     {
                         StoreTroops(Protocol.ParseAllArmyNotice(body));
                     }
+                    catch (ProtocolError exception)
+                    {
+                        Log($"Could not decode the army roster: {exception.Message}", "warn");
+                    }
+
+                    break;
+                case Protocol.CarportVehicleBaseNotice:
+                    try
+                    {
+                        StoreSpecialVehicles(Protocol.ParseCarportVehicleBaseNotice(body));
+                    }
+                    catch (ProtocolError exception)
+                    {
+                        Log($"Could not decode the special vehicle list: {exception.Message}", "warn");
+                    }
+
+                    break;
+                case Protocol.CarportBaseNotice:
+                    try
+                    {
+                        if (Protocol.ParseCarportBaseNotice(body) is { } carport)
+                        {
+                            // Debug only: the owned-vehicle list itself arrives
+                            // with CarportVehicleBaseNotice above.
+                            Log($"Custom Hub: level {carport.Level}, exp {carport.Exp:N0}, " +
+                                $"function {(carport.IsFuncOpen ? "open" : "closed")}.", "debug");
+                        }
+                    }
                     catch (ProtocolError)
                     {
+                        // The building presence from CityInfo stays authoritative.
                     }
 
                     break;
@@ -4131,8 +9975,9 @@ internal sealed class BackendService : IDisposable
                     {
                         StoreItems(Protocol.ParseAllItemNotice(body));
                     }
-                    catch (ProtocolError)
+                    catch (ProtocolError exception)
                     {
+                        Log($"Could not decode the item list: {exception.Message}", "warn");
                     }
 
                     break;
@@ -4145,8 +9990,9 @@ internal sealed class BackendService : IDisposable
                         if (Protocol.ParseUpdateItemNotice(body) is { } item)
                             StoreItemUpdate(item);
                     }
-                    catch (ProtocolError)
+                    catch (ProtocolError exception)
                     {
+                        Log($"Could not decode the item update: {exception.Message}", "warn");
                     }
 
                     break;
@@ -4280,7 +10126,11 @@ internal sealed class BackendService : IDisposable
             {
                 if (action == "join_by_name")
                 {
-                    var tagMatch = Regex.Match(guildName!.Trim(), @"\[([^\]]+)\]\s*(.+)");
+                    var tagMatch = Regex.Match(
+                        guildName!.Trim(),
+                        @"\[([^\]]+)\]\s*(.+)",
+                        RegexOptions.CultureInvariant,
+                        TimeSpan.FromMilliseconds(250));
                     var tag = tagMatch.Success ? tagMatch.Groups[1].Value : guildName!.Trim();
                     game.Send(Protocol.BuildGuildSearchRequest(tag));
                     var searchReply = WaitGuildActionReply(Protocol.GuildSearchReply);
@@ -4293,16 +10143,31 @@ internal sealed class BackendService : IDisposable
                 game.Send(request);
                 var gotReply = false;
                 var gotNotice = false;
+                var replyAt = 0.0;
                 var deadline = Monotonic.Now + 12.0;
                 while (true)
                 {
-                    if (gotReply && gotNotice)
+                    // A valid reply (error 0, right guild) is authoritative:
+                    // the notice is only confirmatory, so after a short grace
+                    // period without it we still report success and refresh
+                    // the guild state below instead of a false timeout.
+                    if (gotReply && (gotNotice || Monotonic.Now - replyAt >= 3.0))
                         break;
-                    var remaining = deadline - Monotonic.Now;
+                    var waitUntil = gotReply ? replyAt + 3.0 : deadline;
+                    var remaining = waitUntil - Monotonic.Now;
                     if (remaining <= 0)
+                    {
+                        if (gotReply)
+                            break;
                         throw new TimeoutException("Timed out waiting for the alliance action reply.");
+                    }
+
                     if (!_guildReplies.TryTake(out var entry, TimeSpan.FromSeconds(remaining)))
+                    {
+                        if (gotReply)
+                            break;
                         throw new TimeoutException("Timed out waiting for the alliance action reply.");
+                    }
                     if (entry.Opcode == expectedOpcode)
                     {
                         if (action is "join" or "join_by_name")
@@ -4331,6 +10196,7 @@ internal sealed class BackendService : IDisposable
                         }
 
                         gotReply = true;
+                        replyAt = Monotonic.Now;
                         continue;
                     }
 
@@ -4401,13 +10267,17 @@ internal sealed class BackendService : IDisposable
 
         private void StartReader(GameClient game)
         {
+            // Generation-scoped: a reader from a previous session must exit
+            // even though the new session resets _stopReader to false.
+            var generation = Interlocked.Increment(ref _sessionGeneration);
             _stopReader = false;
+            bool IsCurrent() => generation == Volatile.Read(ref _sessionGeneration) && !_stopReader;
             var reader = new Thread(() =>
             {
                 var nextPing = Monotonic.Now + 15.0;
                 var nextGuildCheck = Monotonic.Now + 30.0;
                 string? disconnected = null;
-                while (!_stopReader)
+                while (IsCurrent())
                 {
                     (ushort Opcode, byte[] Body) frame;
                     try
@@ -4416,6 +10286,7 @@ internal sealed class BackendService : IDisposable
                     }
                     catch (TimeoutException)
                     {
+                        PollHelpRetry();
                         // Keep the Alliance state fresh: a join made while this
                         // session is open must resume Auto Help without a reconnect.
                         if (Monotonic.Now >= nextGuildCheck)
@@ -4448,6 +10319,14 @@ internal sealed class BackendService : IDisposable
                         disconnected = $"Game server disconnected: {exception.Message}";
                         break;
                     }
+                    catch (Exception exception)
+                    {
+                        // A handler failure must end this session cleanly
+                        // (disconnect cleanup below), never kill the reader
+                        // thread and leave a zombie connection behind.
+                        disconnected = $"Game server disconnected: {exception.Message}";
+                        break;
+                    }
 
                     if (frame.Opcode == Protocol.Ping)
                     {
@@ -4473,7 +10352,7 @@ internal sealed class BackendService : IDisposable
                     // Bounty) twice.
                 }
 
-                if (disconnected is not null && !_stopReader)
+                if (disconnected is not null && IsCurrent())
                 {
                     if (ReferenceEquals(_game, game))
                         _game = null;
@@ -4493,6 +10372,15 @@ internal sealed class BackendService : IDisposable
 
         private void Connect(string capturePath, string? customServerHost)
         {
+            var generation = Volatile.Read(ref _sessionGeneration);
+            bool Superseded() => _shutdown || generation != Volatile.Read(ref _sessionGeneration);
+
+            // Remember how this session connects so the Auto Disconnect For
+            // Next Farm cycle can reconnect the same way (custom host included).
+            if (!string.IsNullOrWhiteSpace(capturePath))
+                _lastCapturePath = capturePath;
+            _lastCustomServerHost = customServerHost;
+
             if (_game is not null)
             {
                 Log("Already connected.");
@@ -4526,6 +10414,18 @@ internal sealed class BackendService : IDisposable
             lock (_playerLock)
             {
                 _playerBase = null;
+            }
+
+            _stats.Reset();
+            lock (_refineryLock)
+            {
+                _refineryInfo = null;
+                _refineryVersion++;
+                _refineryPendingAction = null;
+                _refineryEnabled = false;
+                _refineryUplevAttempted = null;
+                _refineryBuildingKnown = false;
+                _refineryBuildingPresent = false;
             }
 
             if (!File.Exists(capturePath))
@@ -4570,7 +10470,10 @@ internal sealed class BackendService : IDisposable
                 campId: ReadNumber(request, "camp_id") ?? 0,
                 areaId: ReadNumber(request, "area_id") ?? 0,
                 gameId: ReadText(request, "game_id") ?? Protocol.DefaultGameId,
-                language: ReadNumber(request, "language") ?? 1);
+                language: ReadNumber(request, "language") ?? 1,
+                mac: ReadText(request, "mac") ?? string.Empty,
+                beManagedId: ReadNumber(request, "be_managed_id") ?? 0,
+                aiRobot: (ReadNumber(request, "ai_robot") ?? 0) != 0);
 
             byte[]? reply = null;
             Exception? lastError = null;
@@ -4600,7 +10503,8 @@ internal sealed class BackendService : IDisposable
                     login.Send(loginFrame);
                     try
                     {
-                        var (body, _) = login.WaitFor(Protocol.LsLoginReply, 10.0);
+                        var (body, _) = login.WaitFor(
+                            Protocol.LsLoginReply, 10.0);
                         reply = body;
                     }
                     catch (TimeoutException)
@@ -4645,7 +10549,9 @@ internal sealed class BackendService : IDisposable
                 _farmTargets.ClearExclusions();
                 _farmOutcomeUnknownSlots.Clear();
                 _farmRecalledSlots.Clear();
+                _farmVehicleDisabledSlots.Clear();
                 _farmMarchEntities.Clear();
+                _farmMarchBusy.Clear();
                 _farmHumanSimDispatchAt.Clear();
                 _farmHasCastlePosition = false;
                 _farmMarchOutcomeUnknown = false;
@@ -4721,6 +10627,13 @@ internal sealed class BackendService : IDisposable
                 }
 
                 game.Login(playerId, session.LoginSession!, deviceId!);
+                if (Superseded())
+                {
+                    game.Close();
+                    Log("Connect aborted: the account was disconnected or removed while connecting.", "warn");
+                    return;
+                }
+
                 if (game.LoginError is not null and not 0)
                     throw new InvalidOperationException($"GameServer rejected login (error {game.LoginError}).");
                 var worldDeadline = Monotonic.Now + 5.0;
@@ -4736,58 +10649,58 @@ internal sealed class BackendService : IDisposable
                     }
                 }
 
-                var worldAvailable = game.ArmyId is not null;
-                if (worldAvailable)
+                // The world/army data rides the pushes right after login, so
+                // give it that short grace window above — then ALWAYS run the
+                // full handshake (novice record + startup burst) and the
+                // guild/city queries, exactly like the real client. There is
+                // no degraded session mode: if the army id has not been
+                // announced yet, the handshake keeps learning it from the
+                // pushes it drains, and the reader thread keeps learning the
+                // region/castle afterwards. The farm waits for those signals
+                // (and says so) instead of being disabled for the whole
+                // session because one push was slow at connect time.
+                Log("Game login accepted; completing the world handshake.");
+                game.Handshake(playerId: playerId, burst: true, timeout: 10.0, quiet: 1.0);
+                var until = Monotonic.Now + 2.0;
+                while (Monotonic.Now < until)
                 {
-                    Log("Game login accepted; completing the world handshake.");
-                    game.Handshake(playerId: playerId, burst: true, timeout: 10.0, quiet: 1.0);
-                    var until = Monotonic.Now + 2.0;
-                    while (Monotonic.Now < until)
+                    try
                     {
-                        try
-                        {
-                            game.Recv(Math.Min(0.25, until - Monotonic.Now));
-                        }
-                        catch (TimeoutException)
-                        {
-                            continue;
-                        }
+                        game.Recv(Math.Min(0.25, until - Monotonic.Now));
+                    }
+                    catch (TimeoutException)
+                    {
+                        continue;
                     }
                 }
-                else
-                {
-                    Log("Game login accepted without world/army data. Skipping the remaining " +
-                        "world-dependent handshake and startup burst; this connection is Alliance-only.", "warn");
-                }
 
-                GuildState? guild = null;
-                if (worldAvailable)
+                var guild = QueryGuildState(game);
+                if (guild is null)
+                    Log("Could not read this account's Alliance state; Auto Help will ask again later.", "warn");
+                else
+                    SetGuildState(guild, "login");
+
+                if (Superseded())
                 {
-                    guild = QueryGuildState(game);
-                    if (guild is null)
-                        Log("Could not read this account's Alliance state; Auto Help will ask again later.", "warn");
-                    else
-                        SetGuildState(guild, "login");
+                    game.Close();
+                    Log("Connect aborted: the account was disconnected or removed while connecting.", "warn");
+                    return;
                 }
 
                 _game = game;
                 StartReader(game);
-                if (worldAvailable)
-                    RequestCityInfo();
+                _onConnected?.Invoke();
+                RequestCityInfo();
                 _emit("connection", Id, new JsonObject
                 {
                     ["connected"] = true,
                     ["player_id"] = JsonValue.Create(playerId),
                     ["army_id"] = game.ArmyId is null ? null : JsonValue.Create(game.ArmyId.Value),
-                    ["world_available"] = worldAvailable,
                     ["guild_known"] = guild?.Known ?? false,
                     ["in_guild"] = guild?.InGuild ?? false,
                     ["guild_name"] = guild?.DisplayName ?? string.Empty
                 });
-                if (worldAvailable)
-                    Log("Connected and ready for Alliance actions.");
-                else
-                    Log("Connected in Alliance-only mode; world features are unavailable.", "warn");
+                Log("Connected and ready for Alliance actions.");
 
 
             }
@@ -4800,12 +10713,67 @@ internal sealed class BackendService : IDisposable
 
         private void Disconnect(string message = "Disconnected by user.")
         {
+            // Invalidate any in-flight Connect/reader from the old session.
+            Interlocked.Increment(ref _sessionGeneration);
+            StopCityGrowth("City growth stopped because the account disconnected.", report: false);
+            StopGrowUp("GrowUP stopped because the account disconnected.", report: false);
+            StopRefinery("Refinery automation stopped because the account disconnected.", report: false);
+            lock (_refineryLock)
+            {
+                _refineryInfo = null;
+                _refineryVersion++;
+                _refineryPendingAction = null;
+                _refineryUplevAttempted = null;
+                _refineryBuildingKnown = false;
+                _refineryBuildingPresent = false;
+            }
+
+            EmitRefineryBuilding();
+            lock (_bountyLock)
+            {
+                _specialVehicles.Clear();
+                _specialVehiclesKnown = false;
+            }
+
+            CompleteGiftStep(new GiftStepReply(-1, 0, 0, 0, 0));
+            CompleteAllianceFortClaim(new AllianceFortClaimResult(Array.Empty<ResourceGrant>(), -1));
+            lock (_giftStateLock)
+            {
+                _giftCollectTcs?.TrySetResult(new GiftCollectOutcome { Error = "disconnected" });
+                _giftCollectTcs = null;
+            }
+            lock (_guildTechLock)
+            {
+                _guildTechInfos.Clear();
+                _guildTechSkills.Clear();
+                _guildTechRecommendedId = 0;
+                _guildTechRecommendedIsSkill = false;
+                _guildTechResearchTechId = 0;
+                _guildTechUsingSkillId = 0;
+                _guildTechSkillEndTime = 0;
+                _guildTechKnown = false;
+                _guildTechDonateInfo = null;
+                _allianceTechTcs?.TrySetResult(new AllianceTechOutcome { Error = "disconnected" });
+                _allianceTechTcs = null;
+            }
+            CompleteAllianceTechStep(new AllianceTechStepReply(-1, null, null));
+            lock (_cityGrowthLock)
+            {
+                _citySnapshot = null;
+            }
+
+            lock (_growUpLock)
+            {
+                _techLevels.Clear();
+                _techWork = null;
+                _techKnown = false;
+                _growUpDealSent = false;
+                _growUpResearchSentTech = 0;
+            }
+
             _autoSpin = false;
             _spinWorkerStop = true;
-            lock (_spinLock)
-            {
-                _spinPending = null;
-            }
+            CancelSpinPending();
 
             if (_spinStateName != "off")
                 EmitSpinState("off", false);
@@ -4819,6 +10787,8 @@ internal sealed class BackendService : IDisposable
 
             if (hadPlayerBase)
                 EmitPlayerBase(null);
+
+            _stats.Reset();
 
             bool hadBag;
             lock (_itemLock)
@@ -4843,7 +10813,7 @@ internal sealed class BackendService : IDisposable
 
             lock (_carriageLock)
             {
-                _carriageTarget = null;
+                _carriagePending.Clear();
             }
 
             if (hadTransport)
@@ -4859,6 +10829,8 @@ internal sealed class BackendService : IDisposable
                 _farmTargets.ClearTargets();
                 _farmTargets.ClearExclusions();
                 _farmOutcomeUnknownSlots.Clear();
+                _farmMarchOutcomeUnknown = false;
+                _farmMarchBusy.Clear();
                 _farmHumanSimDispatchAt.Clear();
                 _farmWaitingMapSinceUtc = DateTime.MinValue;
                 _farmMapUnknownReported = false;
@@ -4898,16 +10870,24 @@ internal sealed class BackendService : IDisposable
 
         public void Shutdown()
         {
+            _shutdown = true;
             _bountyWorkerStop = true;
             _bountyAuto = false;
+            _growUpWorkerStop = true;
+            _growUpEnabled = false;
+            _refineryWorkerStop = true;
+            _refineryEnabled = false;
+            CancelFarmAutoCycle();
             _spinWorkerStop = true;
             _autoSpin = false;
+            CancelSpinPending();
             _farmWorkerStop = true;
             _farmWake.Set();
             lock (_farmLock)
             {
                 _farmTargets.ClearAll();
                 _farmOutcomeUnknownSlots.Clear();
+                _farmMarchBusy.Clear();
             }
 
             Disconnect();
@@ -4916,6 +10896,26 @@ internal sealed class BackendService : IDisposable
                 _queue.CompleteAdding();
             }
             catch (ObjectDisposedException)
+            {
+            }
+
+            JoinQuietly(_reader, 1000);
+            JoinQuietly(_farmWorker, 500);
+            JoinQuietly(_spinWorker, 500);
+            JoinQuietly(_bountyWorker, 500);
+            if (!ReferenceEquals(Thread.CurrentThread, _worker))
+                JoinQuietly(_worker, 2000);
+        }
+
+        private void JoinQuietly(Thread? thread, int milliseconds)
+        {
+            if (thread is null || ReferenceEquals(Thread.CurrentThread, thread))
+                return;
+            try
+            {
+                thread.Join(milliseconds);
+            }
+            catch (Exception)
             {
             }
         }

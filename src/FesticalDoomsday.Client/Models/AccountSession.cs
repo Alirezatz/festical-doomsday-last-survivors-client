@@ -16,6 +16,11 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _isConnected;
     private bool _isConnecting;
     private bool _farmRunning;
+    private bool _cityGrowthEnabled;
+    private bool _growUpEnabled;
+    private bool _refineryEnabled;
+    private bool _refineryKnown;
+    private bool _refineryPresent;
     private bool _allianceHelpEnabled;
     private string _allianceHelpState = "off";
     private int _allianceHelpPendingCount;
@@ -42,7 +47,6 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _bagKnown;
     private bool _tradingPostKnown;
     private uint _tradingPostLevel;
-    private bool? _worldAvailable;
 
     /// <summary>Per-slot farm status lines shown on the Auto Farm cards.</summary>
     private readonly FarmSlotStatus[] _farmSlotStatuses =
@@ -63,7 +67,9 @@ public sealed class AccountSession : INotifyPropertyChanged
     public string Name => Path.GetFileNameWithoutExtension(CapturePath);
 
     public string DisplayName => Name +
-        (IsConnected ? " (Connected)" : IsConnecting ? " (Connecting)" : "");
+        (IsConnected ? " (" + Localizer.Instance["DisplayConnected"] + ")"
+            : IsConnecting ? " (" + Localizer.Instance["DisplayConnecting"] + ")"
+            : "");
 
     /// <summary>The state of the account, in the language of the window.</summary>
     public string StatusText => Localizer.Instance[
@@ -79,7 +85,13 @@ public sealed class AccountSession : INotifyPropertyChanged
         set
         {
             if (Set(ref _isConnected, value) && !value)
-                FarmRunning = false; // a dead session farms nothing
+            {
+                FarmRunning = false;
+                CityGrowthEnabled = false;
+                GrowUpEnabled = false;
+                RefineryEnabled = false;
+                ResetRefineryBuilding();
+            }
         }
     }
 
@@ -102,6 +114,89 @@ public sealed class AccountSession : INotifyPropertyChanged
                 Raise(nameof(FarmRunningTip));
         }
     }
+
+    public bool CityGrowthEnabled
+    {
+        get => _cityGrowthEnabled;
+        set
+        {
+            if (Set(ref _cityGrowthEnabled, value))
+            {
+                Raise(nameof(CityGrowthButtonText));
+                Raise(nameof(CityGrowthTip));
+            }
+        }
+    }
+
+    public string CityGrowthButtonText => Localizer.Instance[
+        CityGrowthEnabled ? "CityGrowthStop" : "CityGrowthStart"];
+
+    public string CityGrowthTip => Localizer.Instance[
+        CityGrowthEnabled ? "CityGrowthTipRunning" : "CityGrowthTip"];
+
+    /// <summary>True while the backend's GrowUP loop is upgrading this account's city.</summary>
+    public bool GrowUpEnabled
+    {
+        get => _growUpEnabled;
+        set
+        {
+            if (Set(ref _growUpEnabled, value))
+                Raise(nameof(GrowUpTip));
+        }
+    }
+
+    public string GrowUpTip => Localizer.Instance[
+        GrowUpEnabled ? "GrowUpTipRunning" : "GrowUpTip"];
+
+    /// <summary>True while the backend's Refinery automation is refining this account's vats.</summary>
+    public bool RefineryEnabled
+    {
+        get => _refineryEnabled;
+        set
+        {
+            if (Set(ref _refineryEnabled, value))
+                Raise(nameof(RefineryTip));
+        }
+    }
+
+    public string RefineryTip => RefineryEnabled
+        ? Localizer.Instance["RefineryTipRunning"]
+        : RefineryMissing
+            ? Localizer.Instance["RefineryNoRefinery"]
+            : Localizer.Instance["RefineryTip"];
+
+    /// <summary>True once the server reported this account's city (building presence known).</summary>
+    public bool RefineryKnown => _refineryKnown;
+
+    /// <summary>True when the Refinery building stands in this account's city.</summary>
+    public bool HasRefinery => _refineryKnown && _refineryPresent;
+
+    /// <summary>
+    /// True only when the server said this account has no Refinery building:
+    /// the card button then turns red and locks, instead of offering a
+    /// panel whose Start would only be refused by the server (error 24107).
+    /// </summary>
+    public bool RefineryMissing => _refineryKnown && !_refineryPresent;
+
+    /// <summary>The Refinery button is usable only once the building is known to exist.</summary>
+    public bool RefineryUsable => HasRefinery;
+
+    /// <summary>The city reply of the server: whether the Refinery building stands, or not.</summary>
+    public void SetRefineryBuilding(bool known, bool present)
+    {
+        if (_refineryKnown == known && _refineryPresent == present)
+            return;
+        _refineryKnown = known;
+        _refineryPresent = present;
+        Raise(nameof(RefineryKnown));
+        Raise(nameof(HasRefinery));
+        Raise(nameof(RefineryMissing));
+        Raise(nameof(RefineryUsable));
+        Raise(nameof(RefineryTip));
+    }
+
+    /// <summary>The session ended: whether the building exists is unknown again.</summary>
+    public void ResetRefineryBuilding() => SetRefineryBuilding(false, false);
 
     /// <summary>The AUTO FARM button's tooltip: what the farm is doing right now.</summary>
     public string FarmRunningTip => Localizer.Instance[
@@ -308,7 +403,10 @@ public sealed class AccountSession : INotifyPropertyChanged
         foreach (var stack in BagStacks)
         {
             if (stack.ResourceKey == resource)
-                total += stack.AmountPerUnit * stack.Count;
+            {
+                var value = stack.TotalValue;
+                total = total > ulong.MaxValue - value ? ulong.MaxValue : total + value;
+            }
         }
 
         return total.ToString("N0", CultureInfo.InvariantCulture);
@@ -553,26 +651,15 @@ public sealed class AccountSession : INotifyPropertyChanged
     /// <summary>The plan the SET AUTO FARM form of this account saved.</summary>
     public AutoFarmSettings AutoFarm { get; } = new();
 
-    /// <summary>
-    /// Whether the last known connection had the world channel (false means the
-    /// session is Alliance-only and Auto Farm cannot run). Null means unknown:
-    /// not connected in this build, or the backend did not report it.
-    /// </summary>
-    public bool? WorldAvailable
-    {
-        get => _worldAvailable;
-        set => Set(ref _worldAvailable, value);
-    }
-
     /// <summary>The Auto Farm health line of each slot, oldest state last-written; index 0-4.</summary>
     public IReadOnlyList<FarmSlotStatus> FarmSlotStatuses => _farmSlotStatuses;
 
     /// <summary>Set the visible state of one slot; no-op for an out-of-range index.</summary>
-    public void SetFarmSlotStatus(int slotIndex, string text, string level)
+    public void SetFarmSlotStatus(int slotIndex, string text, string level, Func<string>? textFactory = null)
     {
         if (slotIndex < 0 || slotIndex >= _farmSlotStatuses.Length)
             return;
-        _farmSlotStatuses[slotIndex].Set(text, level);
+        _farmSlotStatuses[slotIndex].Set(text, level, textFactory);
         Raise(nameof(FarmSlotStatuses));
     }
 
@@ -612,8 +699,14 @@ public sealed class AccountSession : INotifyPropertyChanged
     /// <summary>The troop stacks the game reported, vehicles included.</summary>
     public ObservableCollection<AutoFarmTroopRow> FarmArmy { get; } = [];
 
+    /// <summary>The special (Custom Hub) vehicles the game reported for this session.</summary>
+    public ObservableCollection<AutoFarmSpecialVehicleRow> FarmSpecialVehicles { get; } = [];
+
+    /// <summary>True once the server has sent the owned special-vehicle list this session.</summary>
+    public bool SpecialVehiclesKnown { get; private set; }
+
     /// <summary>True once the account's heroes or army are known.</summary>
-    public bool HasFarmRoster => FarmHeroes.Count > 0 || FarmArmy.Count > 0;
+    public bool HasFarmRoster => FarmHeroes.Count > 0 || FarmArmy.Count > 0 || FarmSpecialVehicles.Count > 0;
 
     /// <summary>The castle level the server reported; the farm slots follow it.</summary>
     public ulong CastleLevel => _level;
@@ -636,11 +729,25 @@ public sealed class AccountSession : INotifyPropertyChanged
         Raise(nameof(HasFarmRoster));
     }
 
+    /// <summary>Replaces the special-vehicle list with what the server just sent.</summary>
+    public void SetFarmSpecialVehicles(IEnumerable<uint> vehicleIds)
+    {
+        FarmSpecialVehicles.Clear();
+        foreach (var id in vehicleIds.Distinct().OrderBy(id => id))
+            FarmSpecialVehicles.Add(new AutoFarmSpecialVehicleRow { Id = id });
+        SpecialVehiclesKnown = true;
+        Raise(nameof(SpecialVehiclesKnown));
+        Raise(nameof(HasFarmRoster));
+    }
+
     /// <summary>The session ended: its heroes and army are gone with it.</summary>
     public void ResetFarmRoster()
     {
         FarmHeroes.Clear();
         FarmArmy.Clear();
+        FarmSpecialVehicles.Clear();
+        SpecialVehiclesKnown = false;
+        Raise(nameof(SpecialVehiclesKnown));
         Raise(nameof(HasFarmRoster));
     }
 
@@ -679,6 +786,7 @@ public sealed class AccountSession : INotifyPropertyChanged
     /// <summary>Refreshes the texts that depend on the language of the window.</summary>
     public void RefreshLocalizedText()
     {
+        Raise(nameof(DisplayName));
         Raise(nameof(StatusText));
         Raise(nameof(ActionText));
         Raise(nameof(GuildStatusText));
@@ -687,6 +795,13 @@ public sealed class AccountSession : INotifyPropertyChanged
         Raise(nameof(AutoSpinLabel));
         Raise(nameof(TransportTip));
         Raise(nameof(FarmRunningTip));
+        Raise(nameof(CityGrowthButtonText));
+        Raise(nameof(CityGrowthTip));
+        Raise(nameof(GrowUpTip));
+        Raise(nameof(RefineryTip));
+        Raise(nameof(FarmSlotStatuses));
+        foreach (var status in _farmSlotStatuses)
+            status.RefreshLocalizedText();
         RaiseBagTexts();
         foreach (var stack in BagStacks)
             stack.RefreshLocalizedText();

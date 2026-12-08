@@ -71,6 +71,9 @@ public sealed record TransportCapacity
 {
     public int ErrorCode { get; init; }
 
+    /// <summary>The receiver this reply describes (0 when the server omitted it).</summary>
+    public ulong TargetId { get; init; }
+
     /// <summary>The sender's own entry, when the server listed it.</summary>
     public TransportLimit? Self { get; init; }
 

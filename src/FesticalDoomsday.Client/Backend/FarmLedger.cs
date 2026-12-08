@@ -81,6 +81,16 @@ public sealed class FarmTargetDurations
     /// <summary>How long Returning may last without a conclusive free/vanish signal before it is called returned.</summary>
     public TimeSpan ReturningTtl { get; init; } = TimeSpan.FromMinutes(45);
 
+    /// <summary>
+    /// Grace after entering Active before a free-node sighting may conclude
+    /// "returned". The node's occupancy in the 0x298D sync lags the march's
+    /// stationed-in notice by a few seconds, so a free sighting immediately
+    /// after activation is stale data, not a finished gather (verified live:
+    /// the free sighting landed ~0.5 s after the arrival stop and resolved
+    /// the march mid-gather, straight into a 5017 hero-busy rejection).
+    /// </summary>
+    public TimeSpan ActiveFreeGrace { get; init; } = TimeSpan.FromSeconds(20);
+
     /// <summary>How long a lost/depleted node is excluded from re-selection per slot.</summary>
     public TimeSpan LostExclusion { get; init; } = TimeSpan.FromMinutes(30);
 
@@ -147,6 +157,15 @@ public sealed class FarmTargetMachine
     /// </summary>
     public ulong MarchEntityId { get; set; }
 
+    /// <summary>
+    /// The node was seen occupied through a 0x298D sync at least once since
+    /// dispatch. A march activated by its own arrival stop (0x2957) whose
+    /// node sync has not caught up yet must not be concluded "returned" from
+    /// the still-free cache entry — the sync occupancy lags the stationed-in
+    /// notice by seconds (verified live, 2026-12-08).
+    /// </summary>
+    public bool SeenOccupied { get; private set; }
+
     public FarmTargetMachine(ulong entityId, AutoFarmSlotPayload slot, WorldEntity target, DateTime sentAtUtc)
     {
         EntityId = entityId;
@@ -155,6 +174,11 @@ public sealed class FarmTargetMachine
         Target = target;
         Phase = FarmTargetPhase.PendingConfirm;
         PhaseSinceUtc = sentAtUtc;
+        // Seed the stock estimate from the dispatch-time node snapshot so a
+        // gather ETA exists from the first active observation, before the
+        // learned-rate samples accumulate.
+        LastRemainingResource = target.RemainingResource;
+        LastRemainingAtUtc = target.RemainingResource is null ? null : sentAtUtc;
     }
 
     /// <summary>Construct already in Active (adopted pre-existing march).</summary>
@@ -195,8 +219,110 @@ public sealed class FarmTargetMachine
     }
 
     /// <summary>Fold one "node present" observation into the state machine.</summary>
+    /// <summary>When the node was first absent from a view; a transient gap must not conclude anything.</summary>
+    public DateTime? FirstMissingAtUtc { get; private set; }
+
+    /// <summary>Latest observed remaining stock of the target node while gathering.</summary>
+    public ulong? LastRemainingResource { get; private set; }
+
+    /// <summary>When <see cref="LastRemainingResource"/> was observed.</summary>
+    public DateTime? LastRemainingAtUtc { get; private set; }
+
+    /// <summary>
+    /// The node's measured depletion rate (resources/second) while this march
+    /// gathers, learned from consecutive remaining-stock observations. This
+    /// absorbs hero/tech gathering bonuses and other gatherers on the same
+    /// node, which the static catalog rate cannot see.
+    /// </summary>
+    public double? GatherRatePerSecond { get; private set; }
+
+    /// <summary>
+    /// Fold one remaining-stock observation into the rate estimate. Only
+    /// decreases while <see cref="FarmTargetPhase.Active"/> are sampled: the
+    /// depletion before our march arrived belongs to other gatherers.
+    /// </summary>
+    public void NoteRemainingResource(ulong remaining, DateTime now)
+    {
+        if (Phase != FarmTargetPhase.Active)
+        {
+            // Still en route: keep the seeded stock fresh without learning a
+            // rate from other gatherers' depletion.
+            LastRemainingResource = remaining;
+            LastRemainingAtUtc = now;
+            return;
+        }
+        if (LastRemainingResource is { } previous &&
+            LastRemainingAtUtc is { } previousAt &&
+            remaining < previous)
+        {
+            var elapsed = (now - previousAt).TotalSeconds;
+            if (elapsed >= 1)
+            {
+                var rate = (previous - remaining) / elapsed;
+                GatherRatePerSecond = GatherRatePerSecond is { } old
+                    ? old * 0.5 + rate * 0.5
+                    : rate;
+            }
+        }
+
+        LastRemainingResource = remaining;
+        LastRemainingAtUtc = now;
+    }
+
+    /// <summary>
+    /// Estimated moment gathering finishes (the march starts walking home):
+    /// the node drains or the march fills, whichever comes first. Uses the
+    /// measured depletion rate when available and falls back to the catalog
+    /// node rate. Returns null while the march has not entered the farm or
+    /// no usable rate/stock observation exists yet.
+    /// </summary>
+    public DateTime? EstimateGatherFinishUtc(DateTime now, double? catalogRatePerSecond, ulong marchLoad)
+    {
+        if (Phase == FarmTargetPhase.Returning)
+            return PhaseSinceUtc;
+        if (Phase != FarmTargetPhase.Active || LastRemainingResource is not { } remaining)
+            return null;
+        if (remaining == 0)
+            return now;
+
+        var rate = GatherRatePerSecond ?? catalogRatePerSecond;
+        if (rate is not { } perSecond || perSecond <= 0)
+            return null;
+
+        var amount = marchLoad > 0
+            ? Math.Min((double)remaining, (double)marchLoad)
+            : remaining;
+        return now.AddSeconds(amount / perSecond);
+    }
+
+    /// <summary>
+    /// Estimated moment the army is back at the castle: gather finish plus
+    /// the return trip (the outbound trip mirrored). The caller supplies the
+    /// travel estimate (measured outbound trip, or distance over the learned
+    /// march speed for adopted marches whose outbound trip is unknown).
+    /// </summary>
+    public DateTime? EstimateHomeUtc(
+        DateTime now,
+        TimeSpan? outboundTravel,
+        double? catalogRatePerSecond,
+        ulong marchLoad)
+    {
+        if (outboundTravel is not { } travel || travel < TimeSpan.Zero)
+            return null;
+        if (Phase == FarmTargetPhase.Returning)
+            return PhaseSinceUtc + travel;
+        return EstimateGatherFinishUtc(now, catalogRatePerSecond, marchLoad) is { } finish
+            ? finish + travel
+            : null;
+    }
+
     public FarmTargetVerdict ObserveNode(WorldEntity node, DateTime now, FarmTargetDurations durations)
     {
+        FirstMissingAtUtc = null;
+        if (node.IsOccupied)
+            SeenOccupied = true;
+        if (node.RemainingResource is { } remaining)
+            NoteRemainingResource(remaining, now);
         switch (Phase)
         {
             case FarmTargetPhase.PendingConfirm:
@@ -226,7 +352,22 @@ public sealed class FarmTargetMachine
                 }
 
                 if (!node.IsOccupied)
+                {
+                    // A free sighting concludes the gather only when the sync
+                    // has actually seen this march on the node (SeenOccupied)
+                    // and the arrival grace has passed. Activated by the
+                    // 0x2957 arrival stop alone, the cache still shows the
+                    // node free for a few seconds — concluding here resolved
+                    // the march mid-gather and re-dispatched its busy hero
+                    // straight into server error 5017 (live-verified).
+                    if (!SeenOccupied)
+                        return now - SentAtUtc > durations.ReturningTtl
+                            ? FarmTargetVerdict.Returned
+                            : FarmTargetVerdict.StillActive;
+                    if (now - PhaseSinceUtc < durations.ActiveFreeGrace)
+                        return FarmTargetVerdict.StillActive;
                     return FarmTargetVerdict.Returned;
+                }
 
                 return FarmTargetVerdict.StillActive;
 
@@ -244,14 +385,31 @@ public sealed class FarmTargetMachine
         }
     }
 
-    /// <summary>Fold "node absent from the map view" into the state machine. Absence is conclusive once the cache TTL passed.</summary>
-    public FarmTargetVerdict ObserveMissing(DateTime now, FarmTargetDurations durations) => Phase switch
+    /// <summary>
+    /// Fold "node absent from the map view" into the state machine. A single
+    /// absence is usually a view/cache gap, so absence only becomes conclusive
+    /// once it has persisted for the node-cache TTL; before that the verdict
+    /// stays non-conclusive for the current phase.
+    /// </summary>
+    public FarmTargetVerdict ObserveMissing(DateTime now, FarmTargetDurations durations)
     {
-        FarmTargetPhase.PendingConfirm => FarmTargetVerdict.LostNodeGone,
-        FarmTargetPhase.Active => FarmTargetVerdict.Returned,
-        FarmTargetPhase.Returning => FarmTargetVerdict.Returned,
-        _ => FarmTargetVerdict.Returned
-    };
+        FirstMissingAtUtc ??= now;
+        if (now - FirstMissingAtUtc.Value < durations.NodeCacheTtl)
+        {
+            return Phase switch
+            {
+                FarmTargetPhase.PendingConfirm => FarmTargetVerdict.AwaitingArrival,
+                FarmTargetPhase.Returning => FarmTargetVerdict.StillReturning,
+                _ => FarmTargetVerdict.StillActive
+            };
+        }
+
+        return Phase switch
+        {
+            FarmTargetPhase.PendingConfirm => FarmTargetVerdict.LostNodeGone,
+            _ => FarmTargetVerdict.Returned
+        };
+    }
 }
 
 /// <summary>
@@ -268,6 +426,11 @@ public sealed class FarmTargetLedger
     private readonly Dictionary<int, (DateTime RetryAtUtc, FarmCooldownKind Kind, string ClassKey)> _nextAttemptUtc = new();
     private readonly Dictionary<int, Dictionary<string, int>> _serverErrorClasses = new();
     private readonly Dictionary<int, int> _serverErrorTotal = new();
+    // The node each slot most recently resolved, and when. Adoption must not
+    // re-adopt the slot's OWN just-finished march (its node still reads
+    // occupied in the sync for a few seconds after the resolve) as if it
+    // were a pre-existing march from before the farm started.
+    private readonly Dictionary<int, (ulong EntityId, DateTime ResolvedAtUtc)> _lastResolved = new();
 
     public FarmTargetLedger(FarmTargetDurations? durations = null) =>
         Durations = durations ?? FarmTargetDurations.Default;
@@ -293,13 +456,17 @@ public sealed class FarmTargetLedger
 
     public bool Contains(int slotIndex) => _targets.ContainsKey(slotIndex);
 
-    /// <summary>Drop every target (reconnect / session reset). Exclusions survive — they are cheap and expire on their own.</summary>
+    /// <summary>Drop only the node exclusions. Targets, cooldowns and ladders survive; session-boundary callers pair this with <see cref="ClearTargets"/>.</summary>
     public void ClearExclusions() => _exclusions.Clear();
 
+    /// <summary>Drop targets, cooldowns and server-error ladders (reconnect / session reset). Exclusions survive unless the caller also clears them.</summary>
     public void ClearTargets()
     {
         _targets.Clear();
         _nextAttemptUtc.Clear();
+        _serverErrorClasses.Clear();
+        _serverErrorTotal.Clear();
+        _lastResolved.Clear();
     }
 
     /// <summary>Drop targets and exclusions (full shutdown).</summary>
@@ -353,17 +520,28 @@ public sealed class FarmTargetLedger
     public void Exclude(ulong entityId, DateTime expiresUtc) =>
         _exclusions.Add((entityId, expiresUtc));
 
+    /// <summary>True when this slot resolved a march on <paramref name="entityId"/> within <paramref name="window"/> — that occupied sighting is the slot's own finishing march, not a pre-existing one to adopt.</summary>
+    public bool RecentlyResolvedNode(int slotIndex, ulong entityId, DateTime now, TimeSpan window) =>
+        _lastResolved.TryGetValue(slotIndex, out var last) &&
+        last.EntityId == entityId &&
+        now - last.ResolvedAtUtc < window;
+
     /// <summary>
     /// Conclusive resolution: drop the target and hold the slot while the
     /// march walks home. A node the march successfully gathered from is not
     /// excluded — it stays a candidate until it is drained.
+    /// <paramref name="travelEstimate"/> supplies the outbound-trip estimate
+    /// for machines that were never measured (adopted marches): without it
+    /// their walk-home hold collapses to the 15 s floor while the real walk
+    /// takes ~40 s, and the next dispatch earns a 5017 hero-busy rejection.
     /// </summary>
-    public void Resolve(int slotIndex, bool returned, DateTime now)
+    public void Resolve(int slotIndex, bool returned, DateTime now, TimeSpan? travelEstimate = null)
     {
         FarmTargetMachine? machine = null;
         if (_targets.TryGetValue(slotIndex, out var current))
         {
             machine = current;
+            _lastResolved[slotIndex] = (machine.EntityId, now);
             // A node the march successfully gathered from is NOT excluded: the
             // march goes back to the same node until it is drained (the user's
             // rule: stay on one node until it is finished, then move on). Only
@@ -391,9 +569,10 @@ public sealed class FarmTargetLedger
         // the busy-army error 5043 — so even the shortest trip gets the floor.
         // A march that was never seen on its node turned around somewhere on
         // the way: the time it has been out is the upper bound of its way back.
-        var travel = machine.ActivatedAtUtc is { } activated
-            ? activated - machine.SentAtUtc
-            : returned ? TimeSpan.Zero : now - machine.SentAtUtc;
+        var travel = travelEstimate
+            ?? (machine.ActivatedAtUtc is { } activated
+                ? activated - machine.SentAtUtc
+                : returned ? TimeSpan.Zero : now - machine.SentAtUtc);
         _nextAttemptUtc[slotIndex] = (
             now.AddSeconds(Math.Max(travel.TotalSeconds * 1.5 + 10, WalkHomeHoldFloor.TotalSeconds)),
             FarmCooldownKind.WalkHome,
@@ -459,13 +638,16 @@ public sealed class FarmTargetLedger
             _serverErrorClasses[slotIndex] = classes = new Dictionary<string, int>();
         classes[classKey] = classes.GetValueOrDefault(classKey) + 1;
 
-        var total = _serverErrorTotal.GetValueOrDefault(slotIndex) + 1;
-        _serverErrorTotal[slotIndex] = total;
+        _serverErrorTotal[slotIndex] = _serverErrorTotal.GetValueOrDefault(slotIndex) + 1;
+        // The ladder is keyed by error class (distinct counters per class):
+        // a class's first rejection starts at the bottom even when other
+        // classes have already driven this slot deep into their ladders.
+        var classCount = classes[classKey];
         var delaySeconds = flatDelay is { } flat
             ? flat.TotalSeconds
             : Math.Max(
                 minimumDelay?.TotalSeconds ?? 0,
-                Math.Min(300, 30 * (1 << Math.Min(total - 1, 4))));
+                Math.Min(300, 30 * (1 << Math.Min(classCount - 1, 4))));
         _nextAttemptUtc[slotIndex] = (now.AddSeconds(delaySeconds), FarmCooldownKind.Rejected, classKey);
         return TimeSpan.FromSeconds(delaySeconds);
     }
@@ -516,7 +698,7 @@ public static class FarmMarchGeometry
     {
         var castleDistance = hasCastle ? Distance(x, y, castleX, castleY) : long.MaxValue;
         var nodeDistance = hasNode ? Distance(x, y, nodeX, nodeY) : long.MaxValue;
-        if (nodeDistance < ArrivalRadius && nodeDistance < castleDistance)
+        if (nodeDistance < ArrivalRadius && nodeDistance <= castleDistance)
             return FarmMarchStop.AtNode;
         return castleDistance < ArrivalRadius ? FarmMarchStop.Home : FarmMarchStop.Elsewhere;
     }
@@ -580,7 +762,7 @@ public sealed class FarmNodeCache
     public void InsertOrMerge(WorldEntity entity, DateTime now)
     {
         entity.LastSeenUtc = now;
-        if (entity.Kind == 103 &&
+        if (entity.Kind == Protocol.CollectEntityKind &&
             _nodes.TryGetValue(entity.EntityId, out var current))
         {
             entity = WorldEntity.MergeNodeUpdate(current, entity);
@@ -720,14 +902,11 @@ public sealed class FarmMapRefreshTracker
 /// <summary>What the UI should do with a Farm plan right now (D9).</summary>
 public enum FarmPlanSend
 {
-    /// <summary>Connected, world available: send the plan to the backend now.</summary>
+    /// <summary>Connected: send the plan to the backend now.</summary>
     Send,
 
     /// <summary>Not connected: keep the saved plan; it is applied on the next connect.</summary>
     OfflineWillStart,
-
-    /// <summary>Connected Alliance-only (world not available): auto farm cannot run in this session.</summary>
-    AllianceOnly,
 
     /// <summary>Auto Farm is disabled; nothing to send.</summary>
     Stopped
@@ -736,9 +915,8 @@ public enum FarmPlanSend
 /// <summary>Pure decision behind the Save button's messaging (D9).</summary>
 public static class FarmPlanSendPolicy
 {
-    public static FarmPlanSend Decide(bool connected, bool? worldAvailable, bool planEnabled) =>
+    public static FarmPlanSend Decide(bool connected, bool planEnabled) =>
         !planEnabled ? FarmPlanSend.Stopped
         : !connected ? FarmPlanSend.OfflineWillStart
-        : worldAvailable == false ? FarmPlanSend.AllianceOnly
         : FarmPlanSend.Send;
 }

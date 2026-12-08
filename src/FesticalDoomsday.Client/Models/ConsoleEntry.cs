@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace FesticalDoomsday.Client.Models;
 
 /// <summary>
@@ -8,7 +10,7 @@ public sealed class ConsoleEntry
 {
     public ConsoleEntry(DateTime timestamp, string level, string message)
     {
-        Time = timestamp.ToString("HH:mm:ss");
+        Time = timestamp.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         Level = level;
         Message = message;
     }

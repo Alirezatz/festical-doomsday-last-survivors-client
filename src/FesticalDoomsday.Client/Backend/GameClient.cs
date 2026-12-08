@@ -29,8 +29,10 @@ public sealed class ServerClosedException : IOException
 internal sealed class GameClient : IDisposable
 {
     private readonly object _sendLock = new();
+    private readonly object _recvLock = new();
     private readonly Protocol.FrameReader _reader = new();
     private readonly Queue<(ushort Opcode, byte[] Body)> _queue = new();
+    private readonly byte[] _recvBuffer = new byte[65536];
 
     private Socket? _socket;
 
@@ -70,6 +72,9 @@ internal sealed class GameClient : IDisposable
 
     public GameClient Connect()
     {
+        // Reconnecting this instance must not leak the previous socket or
+        // carry stale queued frames/learned state into the new session.
+        Close();
         IPAddress[] addresses;
         try
         {
@@ -99,6 +104,17 @@ internal sealed class GameClient : IDisposable
                 connect.GetAwaiter().GetResult();
                 socket.ReceiveTimeout = TimeoutMilliseconds;
                 socket.SendTimeout = TimeoutMilliseconds;
+                lock (_recvLock)
+                {
+                    _queue.Clear();
+                    _reader.Reset();
+                }
+                ArmyId = null;
+                LoginError = null;
+                Build = null;
+                Packages = 0;
+                PackageFrames = 0;
+                PackageErrors = 0;
                 _socket = socket;
                 return this;
             }
@@ -118,22 +134,25 @@ internal sealed class GameClient : IDisposable
 
     public void Close()
     {
-        var socket = Interlocked.Exchange(ref _socket, null);
-        if (socket is null)
-            return;
-        try
+        lock (_sendLock)
         {
-            socket.Shutdown(SocketShutdown.Both);
-        }
-        catch (SocketException)
-        {
-            // The peer may already be gone; closing is all that matters.
-        }
-        catch (ObjectDisposedException)
-        {
-        }
+            var socket = Interlocked.Exchange(ref _socket, null);
+            if (socket is null)
+                return;
+            try
+            {
+                socket.Shutdown(SocketShutdown.Both);
+            }
+            catch (SocketException)
+            {
+                // The peer may already be gone; closing is all that matters.
+            }
+            catch (ObjectDisposedException)
+            {
+            }
 
-        socket.Dispose();
+            socket.Dispose();
+        }
     }
 
     public void Dispose() => Close();
@@ -142,13 +161,28 @@ internal sealed class GameClient : IDisposable
 
     public void Send(byte[] frame)
     {
-        var socket = _socket ?? throw new IOException("the game connection is closed.");
         lock (_sendLock)
         {
-            var sent = 0;
-            while (sent < frame.Length)
+            var socket = _socket ?? throw new IOException("the game connection is closed.");
+            try
             {
-                sent += socket.Send(frame, sent, frame.Length - sent, SocketFlags.None);
+                var sent = 0;
+                while (frame.Length > sent)
+                {
+                    var n = socket.Send(frame, sent, frame.Length - sent, SocketFlags.None);
+                    if (n == 0)
+                        throw new IOException("connection closed during send");
+                    sent += n;
+                }
+            }
+            catch (Exception exception) when (exception is SocketException or ObjectDisposedException or IOException)
+            {
+                // A failed send may already have put part of the frame on
+                // the wire, which desynchronises the stream beyond repair.
+                // Close instead of leaving a zombie socket that later
+                // sends would keep scribbling half-frames onto.
+                Close();
+                throw;
             }
         }
     }
@@ -156,34 +190,51 @@ internal sealed class GameClient : IDisposable
     /// <summary>Return the next (opcode, body); throws TimeoutException if nothing arrives.</summary>
     public (ushort Opcode, byte[] Body) Recv(double? timeout = null)
     {
-        var socket = _socket ?? throw new IOException("the game connection is closed.");
-        var deadline = Monotonic.Now + (timeout ?? Timeout);
-        while (_queue.Count == 0)
+        lock (_recvLock)
         {
-            var left = deadline - Monotonic.Now;
-            if (left <= 0)
-                throw new TimeoutException("no frame received in time");
-            socket.ReceiveTimeout = (int)Math.Clamp(left * 1000.0, 1.0, int.MaxValue);
-            var buffer = new byte[65536];
-            int read;
-            try
+            if (_queue.Count > 0)
+                return _queue.Dequeue();
+
+            var socket = _socket ?? throw new IOException("the game connection is closed.");
+            var deadline = Monotonic.Now + (timeout ?? Timeout);
+            while (_queue.Count == 0)
             {
-                read = socket.Receive(buffer, SocketFlags.None);
-            }
-            catch (SocketException exception) when (exception.SocketErrorCode is SocketError.TimedOut
-                                                       or SocketError.WouldBlock)
-            {
-                throw new TimeoutException("no frame received in time");
+                var left = deadline - Monotonic.Now;
+                if (left <= 0)
+                    throw new TimeoutException("no frame received in time");
+                socket.ReceiveTimeout = (int)Math.Clamp(left * 1000.0, 1.0, int.MaxValue);
+                int read;
+                try
+                {
+                    read = socket.Receive(_recvBuffer, SocketFlags.None);
+                }
+                catch (SocketException exception) when (exception.SocketErrorCode is SocketError.TimedOut
+                                                           or SocketError.WouldBlock)
+                {
+                    throw new TimeoutException("no frame received in time");
+                }
+
+                if (read == 0)
+                    throw new ServerClosedException("server closed the connection");
+                List<(ushort Opcode, byte[] Body)> frames;
+                try
+                {
+                    frames = _reader.Feed(_recvBuffer.AsSpan(0, read));
+                }
+                catch (ProtocolError exception)
+                {
+                    // A desynchronised frame stream cannot be resynchronised:
+                    // close cleanly and surface an IOException (which the
+                    // reader thread already handles) instead of letting a
+                    // ProtocolError escape and kill the process.
+                    Close();
+                    throw new IOException($"game frame stream desynchronised: {exception.Message}", exception);
+                }
+                Expand(frames);
             }
 
-            if (read == 0)
-                throw new ServerClosedException("server closed the connection");
-            var chunk = new byte[read];
-            Array.Copy(buffer, 0, chunk, 0, read);
-            Expand(_reader.Feed(chunk));
+            return _queue.Dequeue();
         }
-
-        return _queue.Dequeue();
     }
 
     /// <summary>
@@ -199,8 +250,7 @@ internal sealed class GameClient : IDisposable
             if (opcode != Protocol.CompressPackage)
             {
                 _queue.Enqueue((opcode, body));
-                Learn(opcode, body);
-                OnFrame?.Invoke(opcode, body);
+                NotifyFrame(opcode, body);
                 continue;
             }
 
@@ -225,9 +275,35 @@ internal sealed class GameClient : IDisposable
 
             foreach (var (innerOpcode, innerBody) in inner)
             {
-                Learn(innerOpcode, innerBody);
-                OnFrame?.Invoke(innerOpcode, innerBody);
+                NotifyFrame(innerOpcode, innerBody);
             }
+        }
+    }
+
+    /// <summary>
+    /// Run the passive observers (Learn + OnFrame) for one frame. A failure
+    /// here must never abort the batch: the frame is already queued for the
+    /// caller, and later frames in the same chunk still deserve their callbacks.
+    /// </summary>
+    private void NotifyFrame(ushort opcode, byte[] body)
+    {
+        try
+        {
+            Learn(opcode, body);
+        }
+        catch (Exception)
+        {
+            // Learning is best-effort; a malformed push must not lose the rest.
+        }
+
+        try
+        {
+            OnFrame?.Invoke(opcode, body);
+        }
+        catch (Exception)
+        {
+            // OnFrame is a passive observer; its failure must not abort Recv
+            // or skip the remaining frames' callbacks.
         }
     }
 
@@ -287,13 +363,15 @@ internal sealed class GameClient : IDisposable
     {
         Send(Protocol.BuildLogin(playerId, sessionToken, deviceId, version));
         var (body, _) = WaitFor(Protocol.LoginAck);
-        var fields = Protocol.Parse(body);
-        Build = Protocol.DecodeText(Protocol.GetBytes(fields, 3)) ?? string.Empty;
-        var error = Protocol.Get(fields, 1);
-        LoginError = error is { IsVarint: true } ? error.Varint : 0;
-        // MsgGS2CLLoginReply is {ErrorCode(1), ServerVersion(3)}: a non-zero
+        // MsgGS2CLLoginReply is {ServerVersion(3), ErrorCode(99)} per the
+        // game's own layout: a non-zero
+        var loginReply = Protocol.ParseGsLoginReply(body);
+        Build = loginReply.ServerVersion;
+        LoginError = loginReply.ErrorCode;
         // ErrorCode means the login itself was refused - report it, do not
-        // blindly continue into the world.
+        // blindly continue into the world. The caller reads LoginError.
+        if (LoginError is { } loginError && loginError != 0)
+            return Build;
         // The REAL client asks to enter the game within ~30ms. Without it the
         // server never sends the world and eventually drops the connection.
         Send(Protocol.BuildEnterGame());
@@ -309,7 +387,9 @@ internal sealed class GameClient : IDisposable
         }
         catch (TimeoutException)
         {
-            // The server did not announce an army id; the caller decides what to do.
+            // The server did not announce an army id yet; the caller still
+            // completes the full world handshake, which keeps learning it
+            // from the pushes it drains.
         }
 
         return Build;
@@ -352,14 +432,17 @@ internal sealed class GameClient : IDisposable
         var gotAck = false;
         try
         {
-            var (body, _) = WaitFor(Protocol.NoviceRecordAck, 3.0);
+            var (body, _) = WaitFor(
+                Protocol.NoviceRecordAck, 3.0);
             gotAck = true;
             var fields = Protocol.Parse(body);
-            Say($"[handshake] NOVICE_RECORD_ACK guide_id={Protocol.GetVarint(fields, 1)} " +
-                $"error={Protocol.GetVarint(fields, 2)}");
+            // MsgGS2CLNoviceRecordReply is {GuideId(1), ErrorCode(99)}.
+            Say($"[handshake] NOVICE_RECORD_ACK guide_id={Protocol.GetVarint(fields, Protocol.LayoutField("MsgGS2CLNoviceRecordReply", "GuideId", 1))} " +
+                $"error={Protocol.GetVarint(fields, Protocol.LayoutField("MsgGS2CLNoviceRecordReply", "ErrorCode", 99))}");
         }
-        catch (TimeoutException)
+        catch (Exception exception) when (exception is TimeoutException or ProtocolError)
         {
+            // A garbled ack must degrade like a missing one, not abort setup.
             Say("[handshake] no NOVICE_RECORD_ACK within 3s (continuing)");
         }
 

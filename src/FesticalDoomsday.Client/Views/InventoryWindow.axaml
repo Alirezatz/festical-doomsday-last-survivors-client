@@ -35,7 +35,7 @@
                 <TextBlock Text="{loc:Loc Key=BagSubtitle}" Classes="caption" Margin="0,2,0,0"
                            TextTrimming="CharacterEllipsis" />
             </StackPanel>
-            <Button Grid.Column="2" Classes="ghost" Content="✕" Width="28" Height="28" Padding="0"
+            <Button Grid.Column="2" Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
                     FontSize="11" Click="Close_Click"
                     AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
                     ToolTip.Tip="{loc:Loc Key=CloseWindow}" />

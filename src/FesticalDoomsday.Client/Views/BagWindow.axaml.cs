@@ -17,6 +17,8 @@ public partial class BagWindow : Window
     private readonly AccountSession? _account;
     private readonly Action<AccountSession, BagStack, bool>? _useItem;
 
+    public AccountSession? Account => _account;
+
     public BagWindow() : this(null)
     {
     }

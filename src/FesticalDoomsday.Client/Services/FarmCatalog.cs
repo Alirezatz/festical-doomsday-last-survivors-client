@@ -52,6 +52,20 @@ public sealed class FarmNodeDefinition
     public ulong Hourly { get; init; }
 }
 
+/// <summary>One Refinery seed: its config id and the ore item it refines into.</summary>
+public sealed class FarmRefinerySeedDefinition
+{
+    public uint SeedId { get; init; }
+    public uint ItemId { get; init; }
+}
+
+/// <summary>One special (workshop) vehicle and its English name.</summary>
+public sealed class FarmSpecialVehicleDefinition
+{
+    public uint Id { get; init; }
+    public string Name { get; init; } = string.Empty;
+}
+
 /// <summary>What a castle level unlocks: march slots and the load of one march.</summary>
 public sealed class FarmCastleLimit
 {
@@ -78,6 +92,11 @@ public sealed class FarmVipLimit
 /// This is what lets the Auto Farm panel show the real roster and its numbers:
 /// the load of every unit, the march slots and troop capacity of a castle
 /// level, and how fast a farm of a given level fills a march.
+///
+/// The catalog is refreshed by Update Client from the installed game client
+/// (CatalogExtractors.ExtractFarmCatalog); a runtime copy in the per-user data
+/// folder wins over the embedded snapshot, and a broken or empty runtime
+/// copy falls back to the embedded one.
 /// </summary>
 public static class FarmCatalog
 {
@@ -97,6 +116,25 @@ public static class FarmCatalog
     private static readonly List<FarmNodeDefinition> NodeRows;
     private static readonly List<FarmCastleLimit> CastleRows;
     private static readonly List<FarmVipLimit> VipRows;
+    private static readonly Dictionary<uint, ulong> RefineryOreBySeedId;
+    private static readonly Dictionary<uint, string> LoadedSpecialVehicleNames;
+    private static readonly bool SpecialVehiclesFromCatalog;
+
+    /// <summary>The catalog refreshed by Update Client from the installed game client.</summary>
+    public static string RuntimePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DlsResourceFarm",
+        "farm_catalog.json");
+
+    /// <summary>Refinery exp needed to advance from each level (index 0 = level 1),
+    /// from <c>gameconfig_troopequip_farm_lv</c>; empty when the catalog carries none.</summary>
+    public static IReadOnlyList<ulong> RefineryLevelExpCosts { get; }
+
+    /// <summary>The ore item a refinery seed produces (from
+    /// <c>gameconfig_troopequip_farm_seed</c>), or <paramref name="fallback"/>
+    /// when the catalog does not carry the seed.</summary>
+    public static ulong RefineryOreItemId(uint seedId, ulong fallback) =>
+        RefineryOreBySeedId.GetValueOrDefault(seedId, fallback);
 
     static FarmCatalog()
     {
@@ -106,8 +144,19 @@ public static class FarmCatalog
         NodeRows = catalog?.Nodes ?? [];
         CastleRows = catalog?.Castles ?? [];
         VipRows = catalog?.Vip ?? [];
-        TroopById = TroopRows.ToDictionary(troop => troop.Id);
-        HeroById = HeroRows.ToDictionary(hero => hero.Id);
+        RefineryLevelExpCosts = catalog?.RefineryLevelExpCosts ?? [];
+        RefineryOreBySeedId = (catalog?.RefinerySeeds ?? [])
+            .GroupBy(seed => seed.SeedId)
+            .ToDictionary(group => group.Key, group => (ulong)group.First().ItemId);
+        SpecialVehiclesFromCatalog = catalog?.SpecialVehicles is { Count: > 0 };
+        LoadedSpecialVehicleNames = SpecialVehiclesFromCatalog
+            ? catalog!.SpecialVehicles!.GroupBy(vehicle => vehicle.Id)
+                .ToDictionary(group => group.Key, group => group.First().Name)
+            : new Dictionary<uint, string>(FallbackSpecialVehicleNames);
+        // First row wins on a duplicate id: a regenerated catalog with one
+        // duplicated row must degrade gracefully, not crash the type init.
+        TroopById = TroopRows.GroupBy(troop => troop.Id).ToDictionary(group => group.Key, group => group.First());
+        HeroById = HeroRows.GroupBy(hero => hero.Id).ToDictionary(group => group.Key, group => group.First());
     }
 
     public static bool IsLoaded => TroopRows.Count > 0 && CastleRows.Count > 0;
@@ -123,6 +172,42 @@ public static class FarmCatalog
     public static FarmHeroDefinition? Hero(uint id) => HeroById.GetValueOrDefault(id);
 
     public static bool IsVehicle(uint troopId) => Troop(troopId)?.Type == VehicleType;
+
+    /// <summary>
+    /// Special (Custom Hub) vehicles of the game's <c>workshop_vehicle</c>
+    /// table: permanent vehicles that ride in the march's scalar VehicleId
+    /// field, unlike the consumable Type-4 troop vehicles above. When the
+    /// catalog carries the table its ids are authoritative; the historic
+    /// 30000-30012 range is only the no-catalog fallback.
+    /// </summary>
+    public static bool IsSpecialVehicle(uint vehicleId) =>
+        SpecialVehiclesFromCatalog
+            ? LoadedSpecialVehicleNames.ContainsKey(vehicleId)
+            : vehicleId is >= 30000 and <= 30012;
+
+    /// <summary>The special vehicles and their in-game names (workshop_vehicle NameKey),
+    /// refreshed by Update Client; the compiled table below is the fallback.</summary>
+    public static IReadOnlyDictionary<uint, string> SpecialVehicleNames => LoadedSpecialVehicleNames;
+
+    private static readonly Dictionary<uint, string> FallbackSpecialVehicleNames =
+        new Dictionary<uint, string>
+        {
+            [30000] = "Beetle",
+            [30001] = "Bourbon 1500",
+            [30002] = "Dickey Z4",
+            [30003] = "Roland NA50",
+            [30004] = "SV-001",
+            [30005] = "Z3 Combat Tractor",
+            [30006] = "Titan Roar",
+            [30007] = "HEAV Craft",
+            [30008] = "Sun Chariot",
+            [30009] = "Tidewalker",
+            [30010] = "Goalbreaker",
+            [30011] = "Sail of Life"
+        };
+
+    public static string? SpecialVehicleName(uint vehicleId) =>
+        SpecialVehicleNames.GetValueOrDefault(vehicleId);
 
     /// <summary>How much one unit of this stack carries; 0 for an unknown unit.</summary>
     public static ulong LoadOf(uint troopId) => Troop(troopId)?.Load ?? 0;
@@ -194,16 +279,32 @@ public static class FarmCatalog
 
     private static FarmCatalogFile? Load()
     {
+        // A table refreshed by Update Client wins over the embedded copy,
+        // but a missing, broken or empty runtime table must not leave the
+        // farm panel without its roster when the embedded copy is right there.
+        try
+        {
+            if (File.Exists(RuntimePath))
+            {
+                var runtime = JsonSerializer.Deserialize<FarmCatalogFile>(
+                    File.ReadAllText(RuntimePath), CatalogJsonOptions);
+                if (runtime?.Troops is { Count: > 0 })
+                    return runtime;
+            }
+        }
+        catch (Exception)
+        {
+            // Fall through to the embedded copy below.
+        }
+
         try
         {
             using var stream = typeof(FarmCatalog).Assembly.GetManifestResourceStream(
                 "FesticalDoomsday.Client.Assets.farm_catalog.json");
-            if (stream is null)
-                throw new InvalidOperationException("The embedded farm catalog resource is missing.");
-            return JsonSerializer.Deserialize<FarmCatalogFile>(stream, new JsonSerializerOptions
+            if (stream is not null)
             {
-                PropertyNameCaseInsensitive = true
-            });
+                return JsonSerializer.Deserialize<FarmCatalogFile>(stream, CatalogJsonOptions);
+            }
         }
         catch (Exception)
         {
@@ -220,14 +321,18 @@ public static class FarmCatalog
                 path = Path.Combine("src", "FesticalDoomsday.Client", "Assets", "farm_catalog.json");
             if (!File.Exists(path))
                 return null;
-            return JsonSerializer.Deserialize<FarmCatalogFile>(File.ReadAllText(path),
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return JsonSerializer.Deserialize<FarmCatalogFile>(File.ReadAllText(path), CatalogJsonOptions);
         }
         catch (Exception)
         {
             return null;
         }
     }
+
+    private static readonly JsonSerializerOptions CatalogJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
 
     private sealed class FarmCatalogFile
     {
@@ -236,6 +341,9 @@ public static class FarmCatalog
         public List<FarmNodeDefinition>? Nodes { get; init; }
         public List<FarmCastleLimit>? Slots { get; init; }
         public List<FarmVipLimit>? Vip { get; init; }
+        public List<ulong>? RefineryLevelExpCosts { get; init; }
+        public List<FarmRefinerySeedDefinition>? RefinerySeeds { get; init; }
+        public List<FarmSpecialVehicleDefinition>? SpecialVehicles { get; init; }
 
         public List<FarmCastleLimit> Castles => Slots ?? [];
     }

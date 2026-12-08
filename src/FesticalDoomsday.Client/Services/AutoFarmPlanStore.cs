@@ -32,10 +32,9 @@ public sealed class AutoFarmPlanStore
 
     public AutoFarmPlanStore(string path)
     {
+        // Deliberately no directory creation here: an unwritable profile must
+        // not kill startup before any window exists. Save creates it on demand.
         _path = path;
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
     }
 
     /// <summary>Default location: a sibling of the account registry.</summary>
@@ -102,12 +101,22 @@ public sealed class AutoFarmPlanStore
                 if (plan is null)
                     return false;
 
+                // Validate fully before touching the caller's settings, so a
+                // broken plan really leaves the defaults untouched: null slot
+                // entries and a short slot list are rejected up front and all
+                // assignments afterwards are plain field copies.
+                if (settings.Slots.Count < AutoFarmSettings.MaxSlots)
+                    return false;
+                var storedSlots = (plan.Slots ?? [])
+                    .Where(entry => entry is not null)
+                    .ToList();
+
                 settings.Enabled = plan.Enabled;
                 settings.CastleLevel = plan.CastleLevel;
                 settings.VipBonus = plan.VipBonus;
                 settings.HumanSimulate = plan.HumanSimulate;
                 settings.DeveloperMode = plan.DeveloperMode;
-                var storedSlots = plan.Slots ?? [];
+                settings.AutoDisconnectNextFarm = plan.AutoDisconnectNextFarm;
                 for (var index = 0; index < AutoFarmSettings.MaxSlots; index++)
                 {
                     var slot = settings.Slots[index];
@@ -137,17 +146,40 @@ public sealed class AutoFarmPlanStore
 
     private JsonObject ReadDocument()
     {
+        if (!File.Exists(_path))
+            return new JsonObject();
         try
         {
-            return File.Exists(_path)
-                ? JsonNode.Parse(File.ReadAllText(_path)) as JsonObject ?? new JsonObject()
-                : new JsonObject();
+            if (JsonNode.Parse(File.ReadAllText(_path)) is JsonObject document)
+                return document;
         }
-        catch (Exception)
+        catch (JsonException)
         {
-            // A broken document is replaced on save; losing it is not an option
-            // silently, so Save will overwrite it with this one account's plan.
-            return new JsonObject();
+            // Corrupt JSON: fall through to quarantine below. (IO errors are
+            // NOT caught here: Save must fail visibly instead of overwriting
+            // a document it merely failed to read.)
+        }
+
+        // Corrupt or non-object document: set it aside intact instead of
+        // silently replacing every account's plan with just this one.
+        QuarantineCorruptDocument();
+        return new JsonObject();
+    }
+
+    private void QuarantineCorruptDocument()
+    {
+        var quarantinePath = _path + ".corrupt-" +
+            DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + "-" +
+            Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            File.Move(_path, quarantinePath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException(
+                "The saved Auto Farm plans file is corrupt and could not be set aside; refusing to overwrite it.",
+                exception);
         }
     }
 
@@ -160,9 +192,13 @@ public sealed class AutoFarmPlanStore
         var temporaryPath = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporaryPath,
-                root.ToJsonString(WriteOptions),
-                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                writer.Write(root.ToJsonString(WriteOptions));
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
             File.Move(temporaryPath, _path, overwrite: true);
         }
         catch
@@ -201,6 +237,7 @@ public sealed class AutoFarmPlanStore
             ["vip_bonus"] = settings.VipBonus,
             ["human_simulate"] = settings.HumanSimulate,
             ["developer_mode"] = settings.DeveloperMode,
+            ["auto_disconnect_next_farm"] = settings.AutoDisconnectNextFarm,
             ["slots"] = slots
         };
     }
@@ -221,6 +258,9 @@ public sealed class AutoFarmPlanStore
 
         [JsonPropertyName("developer_mode")]
         public bool DeveloperMode { get; set; }
+
+        [JsonPropertyName("auto_disconnect_next_farm")]
+        public bool AutoDisconnectNextFarm { get; set; }
 
         [JsonPropertyName("slots")]
         public List<StoredSlot>? Slots { get; set; }

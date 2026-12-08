@@ -29,7 +29,7 @@
             <Border Height="1" Background="{StaticResource AccentRuleBrush}" />
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
                 <Button x:Name="CancelButton" Content="{loc:Loc Key=DialogCancel}" MinWidth="96"
-                        Classes="secondary" />
+                        Classes="secondary" IsDefault="True" IsCancel="True" />
                 <Button x:Name="ConfirmButton" Content="{loc:Loc Key=DialogConfirm}" MinWidth="96" />
             </StackPanel>
         </StackPanel>

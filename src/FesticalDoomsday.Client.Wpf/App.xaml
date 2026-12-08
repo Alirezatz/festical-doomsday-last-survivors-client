@@ -5,8 +5,8 @@
     <Application.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
         <Color x:Key="Ink">#E9F4ED</Color>
-        <Color x:Key="Muted">#83998E</Color>
-        <Color x:Key="MutedStrong">#A9BDB3</Color>
+        <Color x:Key="Muted">#96AAA0</Color>
+        <Color x:Key="MutedStrong">#BFD0C7</Color>
         <Color x:Key="Paper">#060B09</Color>
         <Color x:Key="Card">#0F1915</Color>
         <Color x:Key="Accent">#2BE38B</Color>
@@ -14,14 +14,16 @@
         <Color x:Key="AccentText">#04150C</Color>
         <Color x:Key="AccentLight">#11302A</Color>
         <Color x:Key="AccentLightText">#74F2B8</Color>
-        <Color x:Key="Line">#1F2E28</Color>
-        <Color x:Key="LineStrong">#2C4038</Color>
+        <Color x:Key="Line">#263831</Color>
+        <Color x:Key="LineStrong">#385248</Color>
         <Color x:Key="Surface">#152320</Color>
         <Color x:Key="Field">#090F0D</Color>
         <Color x:Key="Danger">#2C1715</Color>
         <Color x:Key="DangerText">#FF9389</Color>
         <Color x:Key="Warn">#E8B84B</Color>
         <Color x:Key="ConsoleText">#A9DCBF</Color>
+        <Color x:Key="VersionBadge">#6D35A8</Color>
+        <Color x:Key="VersionBadgeText">#F3E8FF</Color>
         <SolidColorBrush x:Key="InkBrush" Color="{StaticResource Ink}" />
         <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource Muted}" />
         <SolidColorBrush x:Key="MutedStrongBrush" Color="{StaticResource MutedStrong}" />
@@ -39,6 +41,8 @@
         <SolidColorBrush x:Key="DangerTextBrush" Color="{StaticResource DangerText}" />
         <SolidColorBrush x:Key="WarnBrush" Color="{StaticResource Warn}" />
         <SolidColorBrush x:Key="ConsoleTextBrush" Color="{StaticResource ConsoleText}" />
+        <SolidColorBrush x:Key="VersionBadgeBrush" Color="{StaticResource VersionBadge}" />
+        <SolidColorBrush x:Key="VersionBadgeTextBrush" Color="{StaticResource VersionBadgeText}" />
         <LinearGradientBrush x:Key="WindowBackgroundBrush" StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="#0B1613" Offset="0" />
             <GradientStop Color="#050A08" Offset="1" />
@@ -64,6 +68,7 @@
             <Setter Property="BorderBrush" Value="{StaticResource LineStrongBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="13,8" />
+            <Setter Property="MinHeight" Value="36" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
@@ -80,6 +85,12 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Chrome" Property="Opacity" Value="0.78" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Chrome" Property="Opacity" Value="0.45" />
@@ -104,6 +115,16 @@
             <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="10,8" />
+            <Setter Property="MinHeight" Value="36" />
+            <Style.Triggers>
+                <Trigger Property="IsKeyboardFocused" Value="True">
+                    <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                    <Setter Property="CaretBrush" Value="{StaticResource AccentBrush}" />
+                </Trigger>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="BorderBrush" Value="{StaticResource LineStrongBrush}" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style TargetType="{x:Type ComboBox}">
             <Setter Property="Foreground" Value="{StaticResource InkBrush}" />

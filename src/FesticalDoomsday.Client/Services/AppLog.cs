@@ -27,6 +27,13 @@ public static class AppLog
 {
     private static readonly object SettingsLock = new();
 
+    /// <summary>
+    /// The lock guarding the shared settings.json read-modify-write. The opcode
+    /// update store shares this file (and its lock) so the two writers cannot
+    /// interleave and silently revert each other's keys.
+    /// </summary>
+    internal static object SharedSettingsLock => SettingsLock;
+
     private static string? _settingsPath;
     private static int _level = (int)LogVerbosity.Normal;
 
@@ -51,6 +58,36 @@ public static class AppLog
         LogVerbosity.Debug => true,
         _ => level != "debug"
     };
+
+    /// <summary>The persisted UI language from settings.json, if one was saved.</summary>
+    public static bool? PersistedPersian { get; private set; }
+
+    private static int _giftCollectEnabled;
+
+    /// <summary>
+    /// The persisted Auto Collect Rewards switch (collect alliance gifts,
+    /// activity rewards and shop rewards every 30 minutes on every connected
+    /// account). The backend seeds its scheduler from this at startup.
+    /// </summary>
+    public static bool GiftCollectEnabled
+    {
+        get => Volatile.Read(ref _giftCollectEnabled) != 0;
+        private set => Volatile.Write(ref _giftCollectEnabled, value ? 1 : 0);
+    }
+
+    private static int _allianceTechEnabled;
+
+    /// <summary>
+    /// The persisted Alliance Technology switch (donate every available
+    /// donation chance to the alliance-recommended technology every hour on
+    /// every connected account). The backend seeds its scheduler from this
+    /// at startup.
+    /// </summary>
+    public static bool AllianceTechEnabled
+    {
+        get => Volatile.Read(ref _allianceTechEnabled) != 0;
+        private set => Volatile.Write(ref _allianceTechEnabled, value ? 1 : 0);
+    }
 
     /// <summary>Reads the remembered level next to the account list.</summary>
     public static void Load(string accountsRegistryPath)
@@ -77,11 +114,49 @@ public static class AppLog
                 {
                     Level = level;
                 }
+
+                if (settings["gift_collect_enabled"] is JsonValue giftCollect &&
+                    giftCollect.TryGetValue<bool>(out var giftCollectEnabled))
+                {
+                    GiftCollectEnabled = giftCollectEnabled;
+                }
+
+                if (settings["alliance_tech_enabled"] is JsonValue allianceTech &&
+                    allianceTech.TryGetValue<bool>(out var allianceTechEnabled))
+                {
+                    AllianceTechEnabled = allianceTechEnabled;
+                }
+
+                if (settings["ui_language"] is JsonValue language &&
+                    language.TryGetValue<string>(out var languageText))
+                {
+                    PersistedPersian = languageText.Trim().ToLowerInvariant() is "fa" or "persian" or "true"
+                        ? true
+                        : languageText.Trim().ToLowerInvariant() is "en" or "english" or "false"
+                            ? false
+                            : null;
+                }
             }
             catch (Exception)
             {
                 // A broken settings file simply falls back to the default level.
             }
+        }
+    }
+
+    private static bool TryQuarantineCorrupt(string path)
+    {
+        try
+        {
+            var quarantinePath = path + ".corrupt-" +
+                DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + "-" +
+                System.Guid.NewGuid().ToString("N")[..8];
+            File.Move(path, quarantinePath);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
         }
     }
 
@@ -94,17 +169,130 @@ public static class AppLog
                 return;
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
-                var settings = new JsonObject
-                {
-                    ["log_level"] = Level.ToString().ToLowerInvariant()
-                };
-                File.WriteAllText(_settingsPath, settings.ToJsonString());
+                var settings = ReadSettingsForWriteLocked();
+                if (settings is null)
+                    return;
+                settings["log_level"] = Level.ToString().ToLowerInvariant();
+                WriteSettingsLocked(settings);
             }
             catch (Exception)
             {
                 // Logging must never be able to take the window down.
             }
+        }
+    }
+
+    /// <summary>Stores the picked UI language so the next run starts in it.</summary>
+    /// <summary>Stores the Auto Collect Rewards switch so the next run starts with it.</summary>
+    public static void SaveGiftCollect(bool enabled)
+    {
+        GiftCollectEnabled = enabled;
+        lock (SettingsLock)
+        {
+            if (_settingsPath is null)
+                return;
+            try
+            {
+                var settings = ReadSettingsForWriteLocked();
+                if (settings is null)
+                    return;
+                settings["gift_collect_enabled"] = enabled;
+                WriteSettingsLocked(settings);
+            }
+            catch (Exception)
+            {
+                // A settings preference must never take the caller down.
+            }
+        }
+    }
+
+    /// <summary>Stores the Alliance Technology switch so the next run starts with it.</summary>
+    public static void SaveAllianceTech(bool enabled)
+    {
+        AllianceTechEnabled = enabled;
+        lock (SettingsLock)
+        {
+            if (_settingsPath is null)
+                return;
+            try
+            {
+                var settings = ReadSettingsForWriteLocked();
+                if (settings is null)
+                    return;
+                settings["alliance_tech_enabled"] = enabled;
+                WriteSettingsLocked(settings);
+            }
+            catch (Exception)
+            {
+                // A settings preference must never take the caller down.
+            }
+        }
+    }
+
+    public static void SaveLanguage(bool persian)
+    {
+        PersistedPersian = persian;
+        lock (SettingsLock)
+        {
+            if (_settingsPath is null)
+                return;
+            try
+            {
+                var settings = ReadSettingsForWriteLocked();
+                if (settings is null)
+                    return;
+                settings["ui_language"] = persian ? "fa" : "en";
+                WriteSettingsLocked(settings);
+            }
+            catch (Exception)
+            {
+                // A language preference must never take the window down.
+            }
+        }
+    }
+
+    /// <summary>Read the shared settings for a read-modify-write, quarantining a corrupt file. Caller holds SettingsLock. Null means "leave the file untouched".</summary>
+    private static JsonObject? ReadSettingsForWriteLocked()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath!)!);
+        if (!File.Exists(_settingsPath))
+            return new JsonObject();
+        JsonObject? parsed = null;
+        try
+        {
+            parsed = JsonNode.Parse(File.ReadAllText(_settingsPath)) as JsonObject;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Corrupt settings: set the file aside and start fresh below,
+            // instead of failing every save forever.
+        }
+
+        if (parsed is not null)
+            return parsed;
+        return TryQuarantineCorrupt(_settingsPath) ? new JsonObject() : null;
+    }
+
+    private static void WriteSettingsLocked(JsonObject settings)
+    {
+        var temporaryPath = _settingsPath + "." + System.Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                writer.Write(settings.ToJsonString());
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporaryPath, _settingsPath!, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+            throw;
         }
     }
 }

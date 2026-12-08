@@ -14,7 +14,7 @@
         FontFamily="Inter"
         WindowStartupLocation="CenterOwner">
     <!-- The form is one rounded card: with no window border, these corners are
-         the shape of the window itself. Left: the roster to drag from. Right:
+         the shape of the window itself. Left: the roster to pick from. Right:
          the five march cards. -->
     <Border CornerRadius="16" ClipToBounds="True"
             Background="{StaticResource WindowBackgroundBrush}">
@@ -47,7 +47,11 @@
                           Checked="DevModeChanged" Unchecked="DevModeChanged"
                           AutomationProperties.Name="{loc:Loc Key=AutoFarmDeveloperMode}"
                           ToolTip.Tip="{loc:Loc Key=AutoFarmDeveloperModeTip}" />
-                <Button Classes="ghost" Content="✕" Width="30" Height="30" Padding="0"
+                <CheckBox x:Name="AutoDisconnectCheck" FontSize="10.5" Padding="4,0,0,0"
+                          Checked="AutoDisconnectChanged" Unchecked="AutoDisconnectChanged"
+                          AutomationProperties.Name="{loc:Loc Key=AutoFarmAutoDisconnect}"
+                          ToolTip.Tip="{loc:Loc Key=AutoFarmAutoDisconnectTip}" />
+                <Button Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
                         FontSize="12" Click="Close_Click"
                         AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
                         ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
@@ -68,21 +72,12 @@
                                FontWeight="SemiBold" FontSize="12" />
                 </Border>
 
-                <!-- ===== Alliance-only: the world is unavailable ===== -->
-                <Border x:Name="AllianceOnlyBanner" IsVisible="False"
-                        Background="{StaticResource WarnSoftBrush}"
-                        BorderBrush="{StaticResource WarnBrush}" BorderThickness="1"
-                        CornerRadius="12" Padding="14,11">
-                    <TextBlock Text="{loc:Loc Key=AutoFarmAllianceOnlySession}" TextWrapping="Wrap"
-                               Foreground="{StaticResource WarnBrush}"
-                               FontWeight="SemiBold" FontSize="12" />
-                </Border>
             </StackPanel>
 
-            <!-- roster to drag from | the five march cards -->
+            <!-- roster to pick from | the five march cards -->
             <Grid Grid.Row="1" ColumnDefinitions="180,10,*">
 
-                <!-- ===== the roster: heroes / troops to drag ===== -->
+                <!-- ===== the roster: heroes / troops to pick ===== -->
                 <Border Background="{StaticResource CardGradientBrush}"
                         BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                         CornerRadius="14" Padding="10,10">

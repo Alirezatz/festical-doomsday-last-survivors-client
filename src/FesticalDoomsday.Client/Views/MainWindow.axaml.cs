@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -14,6 +15,7 @@ using Avalonia.Threading;
 using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Models;
 using FesticalDoomsday.Client.Services;
+using FesticalDoomsday.Client.Updates;
 
 namespace FesticalDoomsday.Client.Views;
 
@@ -24,24 +26,44 @@ namespace FesticalDoomsday.Client.Views;
 /// </summary>
 public partial class MainWindow : Window
 {
-    private readonly ObservableCollection<ConsoleEntry> _console = [];
+    private readonly AvaloniaList<ConsoleEntry> _console = [];
     private readonly ObservableCollection<AccountSession> _accounts = [];
     private readonly Queue<ConsoleEntry> _pendingLogs = new();
     private readonly AccountStore _store;
     private readonly AutoFarmPlanStore _planStore;
+    private readonly OpcodeUpdateSettingsStore _opcodeUpdateSettings;
     private readonly DispatcherTimer _memoryTimer = new();
     private readonly DispatcherTimer _logFlushTimer = new();
     private readonly Process _selfProcess = Process.GetCurrentProcess();
 
+    // Optional on-disk mirror of the console (env FTCLIENT_LOG_FILE): the
+    // in-window console is capped and drops the oldest lines, which makes a
+    // long Debug session impossible to reconstruct after the fact. With the
+    // variable unset this costs nothing.
+    private readonly StreamWriter? _logFile = OpenConsoleLogFile();
+    private readonly object _logFileLock = new();
+
     private BackendBridge? _bridge;
     private TransportWindow? _transportWindow;
+    private GrowUpWindow? _growUpWindow;
+    private RefineryWindow? _refineryWindow;
     private AutoFarmWindow? _autoFarmWindow;
+    private BagWindow? _bagWindow;
+    private InventoryWindow? _inventoryWindow;
+    private AutoCollectRewardsWindow? _autoCollectRewardsWindow;
+    private AllianceTechnologyWindow? _allianceTechWindow;
+    private readonly Dictionary<string, AccountStatsWindow> _accountStatsWindows =
+        new(StringComparer.OrdinalIgnoreCase);
+    private bool _windowClosed;
+    private bool _buildCaptureRunning;
     private bool _isPersian;
     private bool _bulkConnectRunning;
     private bool _guildActionRunning;
     private bool _disconnectAllRunning;
     private bool _customServerEnabled;
     private bool _autoBountyEnabled;
+    private bool _giftCollectEnabled;
+    private bool _allianceTechEnabled;
     private string _helpMode = "human";
     private bool _consoleVisible = true;
     private string? _customServerHost;
@@ -56,7 +78,7 @@ public partial class MainWindow : Window
         Busy
     }
 
-    public MainWindow() : this(AccountStore.DefaultRegistryPath, false)
+    public MainWindow() : this(AccountStore.DefaultRegistryPath, null)
     {
     }
 
@@ -65,16 +87,22 @@ public partial class MainWindow : Window
     /// language. The snapshot tool uses this to render the window without
     /// touching the real account list.
     /// </summary>
-    internal MainWindow(string registryPath, bool persian = false)
+    internal MainWindow(string registryPath, bool? persian = null)
     {
         _store = new AccountStore(registryPath);
         _planStore = new AutoFarmPlanStore(AutoFarmPlanStore.PathFor(registryPath));
-        // The remembered level has to be known before the first line is logged.
+        _opcodeUpdateSettings = new OpcodeUpdateSettingsStore(
+            Path.Combine(Path.GetDirectoryName(registryPath) ?? string.Empty, "settings.json"));
+        // The remembered level (and language) has to be known before the
+        // first line is logged / the window is built.
         AppLog.Load(registryPath);
-        _isPersian = persian;
+        _giftCollectEnabled = AppLog.GiftCollectEnabled;
+        _allianceTechEnabled = AppLog.AllianceTechEnabled;
+        var effectivePersian = persian ?? AppLog.PersistedPersian ?? false;
+        _isPersian = effectivePersian;
         // The language has to be set before the window is built: every text of
         // the window reads the localizer while it is created.
-        Localizer.Instance.SetLanguage(persian);
+        Localizer.Instance.SetLanguage(effectivePersian);
         InitializeComponent();
         DataContext = this;
         Icon = LoadWindowIcon();
@@ -83,8 +111,10 @@ public partial class MainWindow : Window
         _logFlushTimer.Interval = TimeSpan.FromMilliseconds(120);
         _logFlushTimer.Tick += (_, _) => FlushConsoleQueue();
         Localizer.Instance.LanguageChanged += OnLanguageChanged;
-        ApplyLanguage(persian);
+        ApplyLanguage(effectivePersian);
         UpdateLogLevelButton();
+        AutoCollectRewardsButton.Classes.Set("active", _giftCollectEnabled);
+        AllianceTechnologyButton.Classes.Set("active", _allianceTechEnabled);
         // Logging off means no console at all: the panel goes away instead of
         // sitting there empty.
         _consoleVisible = !AppLog.IsOff;
@@ -99,11 +129,23 @@ public partial class MainWindow : Window
         _memoryTimer.Start();
         Closed += (_, _) =>
         {
+            _windowClosed = true;
+            try
+            {
+                _logFile?.Dispose();
+            }
+            catch (Exception)
+            {
+                // The log mirror must never block shutdown.
+            }
+            foreach (var account in _accounts.ToList())
+                account.ConnectionAttempt?.TrySetResult(false);
             _memoryTimer.Stop();
             _logFlushTimer.Stop();
             Localizer.Instance.LanguageChanged -= OnLanguageChanged;
             _bridge?.Dispose();
             _bridge = null;
+            _selfProcess.Dispose();
         };
     }
 
@@ -127,18 +169,28 @@ public partial class MainWindow : Window
     {
         if (_bridge is { IsRunning: true })
             return _bridge;
-        _bridge?.Dispose();
-        _bridge = new BackendBridge(HandleBackendEvent);
-        _bridge.Start();
-        return _bridge;
+        var stale = _bridge;
+        _bridge = null;
+        stale?.Dispose();
+        BackendBridge? created = null;
+        created = new BackendBridge(message =>
+        {
+            // Drop events from a disposed/replaced bridge generation.
+            if (ReferenceEquals(_bridge, created))
+                HandleBackendEvent(message);
+        });
+        _bridge = created;
+        created.Start();
+        return created;
     }
 
     private void ResetBridgeIfDead()
     {
         if (_bridge is { IsRunning: false })
         {
-            _bridge.Dispose();
+            var stale = _bridge;
             _bridge = null;
+            stale.Dispose();
         }
     }
 
@@ -181,6 +233,13 @@ public partial class MainWindow : Window
             return;
         if (sender is not Button { Tag: AccountSession account })
             return;
+        if (account.IsConnecting)
+        {
+            AddLog(Localize(
+                $"{account.Name}: disconnect this account first, then remove it.",
+                $"{account.Name}: ابتدا اتصال این اکانت را قطع کنید، سپس آن را حذف کنید."), "warn");
+            return;
+        }
 
         var confirmed = await Dialogs.ConfirmAsync(this,
             Localize("Remove account", "حذف اکانت"),
@@ -192,6 +251,7 @@ public partial class MainWindow : Window
 
         if (_bridge is { IsRunning: true })
             TrySendToBackend(account, new { action = "remove", account = account.CapturePath });
+        CloseWindowsForAccount(account);
         ResetAccountState(account);
         _accounts.Remove(account);
         try
@@ -215,8 +275,36 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: AccountSession account })
             return;
 
+        if (_inventoryWindow is { } openInventory &&
+            ReferenceEquals(openInventory.Account, account))
+        {
+            openInventory.Activate();
+            return;
+        }
+
+        _inventoryWindow?.Close();
         var window = new InventoryWindow(account);
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_inventoryWindow, window))
+                _inventoryWindow = null;
+        };
+        _inventoryWindow = window;
         window.Show(this);
+    }
+
+    private async void UpdateOpcodes_Click(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var dialog = new UpdateOpcodesWindow(_opcodeUpdateSettings);
+            await dialog.ShowDialog(this);
+        }
+        catch (Exception ex)
+        {
+            AddLog(Localize($"Could not open the opcode updater: {ex.Message}",
+                $"باز کردن به‌روزرسانی Opcode ناموفق بود: {ex.Message}"), "error");
+        }
     }
 
     /// <summary>
@@ -232,7 +320,20 @@ public partial class MainWindow : Window
         if (account.IsConnected)
             TrySendToBackend(account, new { action = "bag_items", account = account.CapturePath });
 
+        if (_bagWindow is { } openBag && ReferenceEquals(openBag.Account, account))
+        {
+            openBag.Activate();
+            return;
+        }
+
+        _bagWindow?.Close();
         var window = new BagWindow(account, UseBagItem);
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_bagWindow, window))
+                _bagWindow = null;
+        };
+        _bagWindow = window;
         window.Show(this);
     }
 
@@ -275,6 +376,209 @@ public partial class MainWindow : Window
             window.ApplySnapshotMissing();
 
         window.Show(this);
+    }
+
+    /// <summary>
+    /// Opens the GrowUP form of one account: pick the targets (city) and
+    /// press Start; the backend then upgrades the city's buildings in
+    /// priority order, waiting out each construction with the server's
+    /// own queue times (buffs and alliance help included).
+    /// </summary>
+    private void GrowUp_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account })
+            return;
+
+        if (_growUpWindow is { } open)
+        {
+            if (ReferenceEquals(open.Account, account))
+            {
+                open.Activate();
+                return;
+            }
+
+            open.Close();
+        }
+
+        var window = new GrowUpWindow(account);
+        window.StartRequested += OnGrowUpStartRequested;
+        window.StopRequested += OnGrowUpStopRequested;
+        window.Closed += (_, _) =>
+        {
+            window.StartRequested -= OnGrowUpStartRequested;
+            window.StopRequested -= OnGrowUpStopRequested;
+            if (ReferenceEquals(_growUpWindow, window))
+                _growUpWindow = null;
+        };
+        _growUpWindow = window;
+
+        if (account.GrowUpEnabled)
+        {
+            window.ApplyState(true, "started",
+                Localizer.Instance["GrowUpRunning"], 0, 0, 0);
+        }
+
+        window.Show(this);
+        RequestAccountStats(account);
+    }
+
+    private void OnGrowUpStartRequested(AccountSession account, bool city, bool research, bool heroes)
+    {
+        if (!account.IsConnected)
+        {
+            AddLog(Localize(
+                $"{account.Name}: connect this account before starting GrowUP.",
+                $"{account.Name}: برای شروع GrowUP ابتدا این اکانت را متصل کنید."), "warn");
+            if (_growUpWindow is { } window && ReferenceEquals(window.Account, account))
+            {
+                window.ApplyState(false, "disconnected",
+                    Localizer.Instance["GrowUpConnectHint"], 0, 0, 0);
+            }
+            return;
+        }
+
+        TrySendToBackend(account, new
+        {
+            action = "growup_start",
+            account = account.CapturePath,
+            mode = city ? "city" : null,
+            research,
+            heroes
+        });
+    }
+
+    private void OnGrowUpStopRequested(AccountSession account)
+    {
+        TrySendToBackend(account, new
+        {
+            action = "growup_stop",
+            account = account.CapturePath
+        });
+    }
+
+    /// <summary>
+    /// Opens the Refinery form of one account: choose the automation steps
+    /// (refill empty vats, harvest finished ones, level up) and press Start;
+    /// the backend then keeps every Smelting Vat busy on the server's own
+    /// ready times.
+    /// </summary>
+    private void Refinery_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account })
+            return;
+
+        if (account.RefineryMissing)
+        {
+            AddLog(Localize(
+                $"{account.Name}: this account has no Refinery building yet.",
+                $"{account.Name}: این اکانت هنوز ساختمان Refinery ندارد."), "warn");
+            return;
+        }
+
+        if (!account.RefineryUsable)
+            return;
+
+        if (_refineryWindow is { } open)
+        {
+            if (ReferenceEquals(open.Account, account))
+            {
+                open.Activate();
+                return;
+            }
+
+            open.Close();
+        }
+
+        var window = new RefineryWindow(account);
+        window.StartRequested += OnRefineryStartRequested;
+        window.StopRequested += OnRefineryStopRequested;
+        window.Closed += (_, _) =>
+        {
+            window.StartRequested -= OnRefineryStartRequested;
+            window.StopRequested -= OnRefineryStopRequested;
+            if (ReferenceEquals(_refineryWindow, window))
+                _refineryWindow = null;
+        };
+        _refineryWindow = window;
+
+        if (account.RefineryEnabled)
+        {
+            window.ApplyState(true, "started",
+                Localizer.Instance["RefineryRunning"], 0, 0, 0, 0, 0, 0, 0);
+        }
+
+        window.Show(this);
+    }
+
+    private void OnRefineryStartRequested(AccountSession account, string mode)
+    {
+        if (!account.IsConnected)
+        {
+            AddLog(Localize(
+                $"{account.Name}: connect this account before starting the Refinery automation.",
+                $"{account.Name}: قبل از شروع اتوماسیون Refinery ابتدا این اکانت را متصل کنید."), "warn");
+            if (_refineryWindow is { } window && ReferenceEquals(window.Account, account))
+            {
+                window.ApplyState(false, "disconnected",
+                    Localizer.Instance["RefineryConnectHint"], 0, 0, 0, 0, 0, 0, 0);
+            }
+            return;
+        }
+
+        TrySendToBackend(account, new
+        {
+            action = "refinery_start",
+            account = account.CapturePath,
+            mode
+        });
+    }
+
+    private void OnRefineryStopRequested(AccountSession account)
+    {
+        TrySendToBackend(account, new
+        {
+            action = "refinery_stop",
+            account = account.CapturePath
+        });
+    }
+
+    /// <summary>
+    /// Opens the 📊 statistics form of one account: Power growth, resource
+    /// growth against the at-connect baseline, what returning marches
+    /// gathered and the building upgrades of this session. The backend
+    /// tracks it all and answers <c>account_stats</c> on request.
+    /// </summary>
+    private void AccountStats_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account })
+            return;
+
+        if (_accountStatsWindows.TryGetValue(account.CapturePath, out var existing))
+        {
+            existing.Activate();
+            RequestAccountStats(account);
+            return;
+        }
+
+        var window = new AccountStatsWindow(account);
+        window.RefreshRequested += RequestAccountStats;
+        window.Closed += (_, _) =>
+        {
+            window.RefreshRequested -= RequestAccountStats;
+            _accountStatsWindows.Remove(account.CapturePath);
+        };
+        _accountStatsWindows[account.CapturePath] = window;
+        window.Show(this);
+        RequestAccountStats(account);
+    }
+
+    private void RequestAccountStats(AccountSession account)
+    {
+        TrySendToBackend(account, new
+        {
+            action = "account_stats",
+            account = account.CapturePath
+        });
     }
 
     /// <summary>
@@ -331,10 +635,8 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Sends the account's saved Auto Farm plan to the backend. Used by the Save
-    /// button and by the connection event. When the session cannot run the farm
-    /// (Alliance-only / world unavailable) the plan is not sent and the caller is
-    /// told why; when the account is offline the caller keeps the saved plan and
-    /// it is applied on the next connect.
+    /// button and by the connection event. When the account is offline the
+    /// caller keeps the saved plan and it is applied on the next connect.
     /// </summary>
     /// <summary>
     /// Persist the plan next to the account registry, then apply it to the
@@ -364,7 +666,7 @@ public partial class MainWindow : Window
         if (!account.AutoFarm.Enabled)
             account.ClearFarmSlotStatuses();
 
-        switch (FarmPlanSendPolicy.Decide(account.IsConnected, account.WorldAvailable, account.AutoFarm.Enabled))
+        switch (FarmPlanSendPolicy.Decide(account.IsConnected, account.AutoFarm.Enabled))
         {
             case FarmPlanSend.Stopped:
                 // A disabled plan must still reach the backend while the session
@@ -379,11 +681,7 @@ public partial class MainWindow : Window
                 break;
             case FarmPlanSend.OfflineWillStart:
                 args.ResultLevel = "success";
-                args.ResultMessage = Localizer.Instance["AutoFarmSavedOffline"];
-                break;
-            case FarmPlanSend.AllianceOnly:
-                args.ResultLevel = "warn";
-                args.ResultMessage = Localizer.Instance["AutoFarmAllianceOnly"];
+                args.ResultMessage = Localizer.Instance["AutoFarmOffline"];
                 break;
             default:
                 SendAutoFarmPlan(account);
@@ -396,27 +694,12 @@ public partial class MainWindow : Window
 
     private void SendAutoFarmPlan(AccountSession account)
     {
-        var decision = FarmPlanSendPolicy.Decide(
-            account.IsConnected, account.WorldAvailable, account.AutoFarm.Enabled);
+        var decision = FarmPlanSendPolicy.Decide(account.IsConnected, account.AutoFarm.Enabled);
         if (decision is FarmPlanSend.OfflineWillStart)
             return;
         // A STOPPED plan must still reach the backend: the disabled plan is
         // what turns the farm worker off. Skipping the send here would leave
         // the worker marching with the last enabled plan.
-
-        if (decision == FarmPlanSend.AllianceOnly)
-        {
-            if (account.AutoFarm.Enabled)
-            {
-                var prefix = $"{account.Name}: ";
-                AddLog(prefix + Localize(
-                        "This session is Alliance-only; the world is unavailable, so Auto Farm cannot run. Reconnect to the full world to use it.",
-                        "این نشست فقط Alliance است؛ جهان در دسترس نیست و فارم خودکار اجرا نمی‌شود. برای استفاده، دوباره به جهان وصل شو."),
-                    "warn");
-            }
-
-            return;
-        }
 
         var settings = account.AutoFarm;
         // The castle level the SESSION reported decides the march count — the
@@ -433,6 +716,7 @@ public partial class MainWindow : Window
             // calm mode disagrees with what the user ticked.
             HumanSimulate = settings.HumanSimulate,
             DeveloperMode = settings.DeveloperMode,
+            AutoDisconnectNextFarm = settings.AutoDisconnectNextFarm,
             Slots = settings.Slots.Take((int)slotLimit).Select((slot, index) =>
             {
                 var requestedLevel = slot.NodeLevel > 0 ? slot.NodeLevel : castleLevel;
@@ -479,13 +763,15 @@ public partial class MainWindow : Window
     /// </summary>
     private void MarkSlotsGathering(AccountSession account)
     {
-        var gathering = Localizer.Instance["AutoFarmStateGathering"];
         var slots = account.AutoFarm.Slots;
         for (var index = 0; index < slots.Count && index < AutoFarmSettings.MaxSlots; index++)
         {
             var slot = slots[index];
             if (slot.Enabled && slot.TroopId != 0 && slot.TroopCount > 0 && slot.Hero1 != 0)
-                account.SetFarmSlotStatus(index, gathering, "success");
+            {
+                account.SetFarmSlotStatus(index, Localizer.Instance["AutoFarmStateGathering"], "success",
+                    () => Localizer.Instance["AutoFarmStateGathering"]);
+            }
         }
     }
 
@@ -597,10 +883,30 @@ public partial class MainWindow : Window
         account.ConnectionAttempt?.TrySetResult(false);
     }
 
+    /// <summary>Close every child window bound to this account, so a removed/disconnected account's windows cannot keep sending commands for it.</summary>
+    private void CloseWindowsForAccount(AccountSession account)
+    {
+        if (_transportWindow is { } transport && ReferenceEquals(transport.Account, account))
+            transport.Close();
+        if (_autoFarmWindow is { } farm && ReferenceEquals(farm.Account, account))
+            farm.Close();
+        if (_bagWindow is { } bag && ReferenceEquals(bag.Account, account))
+            bag.Close();
+        if (_inventoryWindow is { } inventory && ReferenceEquals(inventory.Account, account))
+            inventory.Close();
+        if (_growUpWindow is { } growUp && ReferenceEquals(growUp.Account, account))
+            growUp.Close();
+        if (_refineryWindow is { } refinery && ReferenceEquals(refinery.Account, account))
+            refinery.Close();
+        if (_accountStatsWindows.TryGetValue(account.CapturePath, out var stats))
+            stats.Close();
+    }
+
     private void DisconnectAccount(AccountSession account)
     {
         if (_bridge is { IsRunning: true })
             TrySendToBackend(account, new { action = "disconnect", account = account.CapturePath });
+        CloseWindowsForAccount(account);
         ResetAccountState(account);
         RefreshUi();
     }
@@ -614,8 +920,9 @@ public partial class MainWindow : Window
 
         account.IsConnecting = true;
         account.ResetBountyTickets();
-        account.ConnectionAttempt = new TaskCompletionSource<bool>(
+        var attempt = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
+        account.ConnectionAttempt = attempt;
         RefreshUi();
         try
         {
@@ -630,7 +937,7 @@ public partial class MainWindow : Window
             AddLog(Localize($"{account.Name}: connecting to the game server.",
                 $"{account.Name}: در حال اتصال به سرور بازی."));
 
-            var connected = await account.ConnectionAttempt.Task.WaitAsync(TimeSpan.FromSeconds(45));
+            var connected = await attempt.Task.WaitAsync(TimeSpan.FromSeconds(45));
             if (connected)
             {
                 // Sync the current toggle state even when it is off: the
@@ -665,7 +972,10 @@ public partial class MainWindow : Window
         }
         finally
         {
-            account.ConnectionAttempt = null;
+            // Only clear if this attempt is still the current one: a reset may
+            // have completed/discarded it and a newer attempt may own the slot.
+            if (ReferenceEquals(account.ConnectionAttempt, attempt))
+                account.ConnectionAttempt = null;
             RefreshUi();
             EnableAllianceHelpForConnectedAccounts();
         }
@@ -711,9 +1021,16 @@ public partial class MainWindow : Window
     {
         _isPersian = persian;
         Localizer.Instance.SetLanguage(persian);
+        AppLog.SaveLanguage(persian);
         FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         EnglishButton.Classes.Set("active", !persian);
         PersianButton.Classes.Set("active", persian);
+        var arrow = persian ? "←" : "→";
+        TelegramArrow.Text = arrow;
+        YouTubeArrow.Text = arrow;
+        // The status line was localized when it was set; recompute it in the
+        // new language instead of showing the old language's text.
+        _statusMessage = string.Empty;
         RefreshUi();
     }
 
@@ -729,6 +1046,25 @@ public partial class MainWindow : Window
     // ---- files ------------------------------------------------------------
 
     private async void BuildCapture_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_buildCaptureRunning)
+            return;
+        _buildCaptureRunning = true;
+        try
+        {
+            await BuildCaptureCoreAsync();
+        }
+        catch (Exception ex)
+        {
+            AddLog(Localize($"Capture extraction error: {ex.Message}", $"خطای استخراج: {ex.Message}"), "error");
+        }
+        finally
+        {
+            _buildCaptureRunning = false;
+        }
+    }
+
+    private async Task BuildCaptureCoreAsync()
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
@@ -791,6 +1127,19 @@ public partial class MainWindow : Window
     }
 
     private async void ImportAccount_Click(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await ImportAccountCoreAsync();
+        }
+        catch (Exception ex)
+        {
+            AddLog(Localize($"Could not open the file picker: {ex.Message}",
+                $"باز کردن انتخاب‌کننده فایل ناموفق بود: {ex.Message}"), "error");
+        }
+    }
+
+    private async Task ImportAccountCoreAsync()
     {
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
@@ -966,8 +1315,8 @@ public partial class MainWindow : Window
             return "—";
         var megabytes = bytes / 1024.0 / 1024.0;
         return megabytes >= 1024
-            ? $"{megabytes / 1024.0:0.0} GB"
-            : $"{megabytes:0} MB";
+            ? FormattableString.Invariant($"{megabytes / 1024.0:0.0} GB")
+            : FormattableString.Invariant($"{megabytes:0} MB");
     }
 
     private void UpdateControls()
@@ -1095,6 +1444,79 @@ public partial class MainWindow : Window
     {
         if (!_customServerEnabled)
             UpdateControls();
+    }
+
+    /// <summary>
+    /// Opens the Auto Collect Rewards switch: one checkbox (Alliance Gift
+    /// Collect) and Apply. Applying sends the global gift_collect_set
+    /// command; the backend persists it and collects rewards on every
+    /// connected account every 30 minutes, one account at a time.
+    /// </summary>
+    private void AutoCollectRewards_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_autoCollectRewardsWindow is { } open)
+        {
+            open.Activate();
+            return;
+        }
+
+        var window = new AutoCollectRewardsWindow(_giftCollectEnabled);
+        window.ApplyRequested += OnAutoCollectRewardsApply;
+        window.Closed += (_, _) =>
+        {
+            window.ApplyRequested -= OnAutoCollectRewardsApply;
+            if (ReferenceEquals(_autoCollectRewardsWindow, window))
+                _autoCollectRewardsWindow = null;
+        };
+        _autoCollectRewardsWindow = window;
+        window.Show(this);
+    }
+
+    private void OnAutoCollectRewardsApply(bool enabled)
+    {
+        _giftCollectEnabled = enabled;
+        TrySendToBackend(null, new
+        {
+            action = "gift_collect_set",
+            enabled
+        });
+    }
+
+    /// <summary>
+    /// Opens the Alliance Technology switch: one checkbox (Alliance
+    /// Technology Donate) and Apply. Applying sends the global
+    /// alliance_tech_set command; the backend persists it and donates all
+    /// available donation chances to the marked technology on every
+    /// connected account every hour, one account at a time.
+    /// </summary>
+    private void AllianceTechnology_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_allianceTechWindow is { } open)
+        {
+            open.Activate();
+            return;
+        }
+
+        var window = new AllianceTechnologyWindow(_allianceTechEnabled);
+        window.ApplyRequested += OnAllianceTechnologyApply;
+        window.Closed += (_, _) =>
+        {
+            window.ApplyRequested -= OnAllianceTechnologyApply;
+            if (ReferenceEquals(_allianceTechWindow, window))
+                _allianceTechWindow = null;
+        };
+        _allianceTechWindow = window;
+        window.Show(this);
+    }
+
+    private void OnAllianceTechnologyApply(bool enabled)
+    {
+        _allianceTechEnabled = enabled;
+        TrySendToBackend(null, new
+        {
+            action = "alliance_tech_set",
+            enabled
+        });
     }
 
     private void AutoBounty_Click(object? sender, RoutedEventArgs e)
@@ -1266,6 +1688,9 @@ public partial class MainWindow : Window
 
     private void EnableAllianceHelpForConnectedAccounts()
     {
+        if (_helpMode == "disabled")
+            return;
+
         // An account does not have to wait for every other account: as soon as
         // it is in the world, its own alliance help can run. The backend keeps
         // the state per account and pauses it while the account is guildless.
@@ -1317,27 +1742,51 @@ public partial class MainWindow : Window
         // window start; the guard keeps that from talking to the backend.
         if (sender is not RadioButton { Tag: string mode } || mode == _helpMode)
             return;
+        var wasDisabled = _helpMode == "disabled";
         _helpMode = mode;
 
         var (english, persian) = HelpModeLabel(mode);
-        AddLog(Localize(
-            $"Alliance help speed set to {english} for connected accounts.",
-            $"سرعت کمک اتحاد برای اکانت‌های متصل روی {persian} تنظیم شد."));
+        var isDisabled = mode == "disabled";
+        AddLog(isDisabled
+            ? Localize("Alliance Auto Help disabled for connected accounts.",
+                "کمک خودکار اتحاد برای اکانت‌های متصل غیرفعال شد.")
+            : wasDisabled
+                ? Localize($"Alliance Auto Help resumed at {english} speed.",
+                    $"کمک خودکار اتحاد با سرعت {persian} دوباره فعال شد.")
+                : Localize($"Alliance help speed set to {english} for connected accounts.",
+                    $"سرعت کمک اتحاد برای اکانت‌های متصل روی {persian} تنظیم شد."),
+            isDisabled ? "success" : "info");
 
         var failed = 0;
+        var connected = 0;
         foreach (var account in _accounts.Where(a => a.IsConnected))
         {
-            if (!TrySendToBackend(account, new
+            connected++;
+            var modeSent = TrySendToBackend(account, new
                 {
                     action = "alliance_help_mode",
                     account = account.CapturePath,
                     mode
-                }))
+                });
+            if (!modeSent)
             {
                 failed++;
+                continue;
             }
+
+            if (wasDisabled && !isDisabled && !TrySendToBackend(account, new
+                {
+                    action = "alliance_auto_help",
+                    account = account.CapturePath,
+                    enabled = true
+                }))
+                failed++;
         }
 
+        if (connected == 0)
+            AddLog(Localize(
+                "No accounts are connected; this selection will apply on connect.",
+                "اکانتی متصل نیست؛ این تنظیم هنگام اتصال اعمال می‌شود."), "warn");
         if (failed > 0)
             AddLog(Localize($" {failed} account(s) failed to switch.",
                 $" تغییر حالت برای {failed} اکانت ناموفق بود."), "warn");
@@ -1347,6 +1796,7 @@ public partial class MainWindow : Window
     {
         "fast" => ("fast (random 100–500 ms delay)", "سریع (تاخیر تصادفی ۱۰۰ تا ۵۰۰ میلی‌ثانیه)"),
         "instant" => ("instant (no delay)", "بدون تاخیر (در لحظه)"),
+        "disabled" => ("disabled", "غیرفعال"),
         _ => ("human-like", "شبیه‌ساز انسانی")
     };
 
@@ -1541,7 +1991,9 @@ public partial class MainWindow : Window
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (!message.TryGetProperty("type", out var typeValue))
+          try
+          {
+            if (_windowClosed || !message.TryGetProperty("type", out var typeValue))
                 return;
             var type = typeValue.GetString();
             if (type == "ready")
@@ -1563,6 +2015,47 @@ public partial class MainWindow : Window
             if (account is null)
             {
                 // A global backend message that is not tied to one account.
+                if (type == "gift_collect_state")
+                {
+                    _giftCollectEnabled =
+                        message.TryGetProperty("enabled", out var giftCollectEnabled) &&
+                        giftCollectEnabled.ValueKind == JsonValueKind.True;
+                    AutoCollectRewardsButton.Classes.Set("active", _giftCollectEnabled);
+                    var giftCollectState = GetString(message, "state") ?? string.Empty;
+                    if (giftCollectState == "off")
+                        AddLog(Localizer.Instance["AutoCollectRewardsOff"]);
+                    else if (giftCollectState == "waiting")
+                        AddLog(Localizer.Instance["AutoCollectRewardsOn"], "success");
+                    else if (giftCollectState == "completed")
+                    {
+                        AddLog(Localizer.Instance.Format("GiftCollectPassDone",
+                            GetNumber(message, "collected_accounts"),
+                            GetNumber(message, "skipped_accounts"),
+                            GetNumber(message, "failed_accounts")));
+                    }
+                    return;
+                }
+                if (type == "alliance_tech_state")
+                {
+                    _allianceTechEnabled =
+                        message.TryGetProperty("enabled", out var allianceTechEnabled) &&
+                        allianceTechEnabled.ValueKind == JsonValueKind.True;
+                    AllianceTechnologyButton.Classes.Set("active", _allianceTechEnabled);
+                    var allianceTechState = GetString(message, "state") ?? string.Empty;
+                    if (allianceTechState == "off")
+                        AddLog(Localizer.Instance["AllianceTechnologyOff"]);
+                    else if (allianceTechState == "waiting")
+                        AddLog(Localizer.Instance["AllianceTechnologyOn"], "success");
+                    else if (allianceTechState == "completed")
+                    {
+                        AddLog(Localizer.Instance.Format("AllianceTechPassDone",
+                            GetNumber(message, "donated_accounts"),
+                            GetNumber(message, "total_donated"),
+                            GetNumber(message, "skipped_accounts"),
+                            GetNumber(message, "failed_accounts")));
+                    }
+                    return;
+                }
                 if (type == "error")
                     AddLog(GetString(message, "message") ?? "Backend error", "error");
                 else if (type == "log")
@@ -1575,7 +2068,7 @@ public partial class MainWindow : Window
             {
                 case "connection":
                     account.IsConnected = message.TryGetProperty("connected", out var connected) &&
-                                         connected.GetBoolean();
+                                         connected.ValueKind == JsonValueKind.True;
                     account.IsConnecting = false;
                     account.ConnectionAttempt?.TrySetResult(account.IsConnected);
                     if (!account.IsConnected)
@@ -1591,29 +2084,15 @@ public partial class MainWindow : Window
                         account.ResetBag();
                         account.ResetTradingPost();
                         account.ResetFarmRoster();
-                        account.WorldAvailable = null;
                         account.ClearFarmSlotStatuses();
                         if (IsTransportWindowOf(account))
                             _transportWindow!.ApplySnapshotMissing();
                         account.BountyMode = "off";
                         account.SetAutoSpin(false, "off");
                     }
-                    else if (message.TryGetProperty("world_available", out var worldAvailable))
-                    {
-                        account.WorldAvailable =
-                            worldAvailable.ValueKind == JsonValueKind.True;
-                        if (account.WorldAvailable == false && account.AutoFarm.Enabled)
-                        {
-                            for (var index = 0; index < AutoFarmSettings.MaxSlots; index++)
-                                if (account.AutoFarm.Slots[index].Enabled)
-                                    account.SetFarmSlotStatus(index,
-                                        Localize("Alliance-only session: the farm cannot run.",
-                                            "نشست فقط Alliance است؛ فارم اجرا نمی‌شود."),
-                                        "warn");
-                        }
-                    }
-                    else if (message.TryGetProperty("guild_known", out var guildKnown) &&
-                             guildKnown.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    if (account.IsConnected &&
+                        message.TryGetProperty("guild_known", out var guildKnown) &&
+                        guildKnown.ValueKind is JsonValueKind.True or JsonValueKind.False)
                     {
                         account.GuildKnown = guildKnown.GetBoolean();
                         account.InGuild = message.TryGetProperty("in_guild", out var inGuild) &&
@@ -1622,10 +2101,10 @@ public partial class MainWindow : Window
                     }
 
                     if (message.TryGetProperty("player_id", out var player) &&
-                        player.ValueKind == JsonValueKind.Number)
+                        player.ValueKind == JsonValueKind.Number && player.TryGetInt64(out var playerIdValue))
                     {
-                        AddLog(prefix + Localize($"Login accepted. Player ID: {player.GetInt64()}",
-                            $"ورود پذیرفته شد. Player ID: {player.GetInt64()}"), "success");
+                        AddLog(prefix + Localize($"Login accepted. Player ID: {playerIdValue}",
+                            $"ورود پذیرفته شد. Player ID: {playerIdValue}"), "success");
                     }
 
                     if (GetString(message, "message") is { Length: > 0 } statusMessage)
@@ -1675,6 +2154,7 @@ public partial class MainWindow : Window
                                 FarmFormation(message)),
                         "no_free_node" => Localizer.Instance.Format("AutoFarmNoNode", slotNumber, resourceName),
                         "waiting_formation" => Localizer.Instance.Format("AutoFarmWaitingFormation", slotNumber),
+                        "waiting_march_home" => Localizer.Instance.Format("AutoFarmWaitingMarchHome", slotNumber),
                         "returned" => Localizer.Instance.Format("AutoFarmReturned", slotNumber),
                         "pending_confirm" => Localizer.Instance.Format("AutoFarmDispatchPending", slotNumber),
                         "returning" => Localizer.Instance.Format("AutoFarmSlotReturning", slotNumber),
@@ -1779,12 +2259,16 @@ public partial class MainWindow : Window
                 }
                 case "alliance_help_state":
                     account.AllianceHelpEnabled = message.TryGetProperty("enabled", out var helpEnabled) &&
-                                                  helpEnabled.GetBoolean();
+                                                  helpEnabled.ValueKind == JsonValueKind.True;
                     account.AllianceHelpState = GetString(message, "state") ?? "off";
-                    account.AllianceHelpPendingCount = message.TryGetProperty("pending_count", out var pendingCount)
-                        ? pendingCount.GetInt32() : 0;
-                    account.AllianceHelpErrorCode = message.TryGetProperty("error_code", out var errorCode)
-                        ? errorCode.GetInt32() : 0;
+                    account.AllianceHelpPendingCount = message.TryGetProperty("pending_count", out var pendingCount) &&
+                                                       pendingCount.ValueKind == JsonValueKind.Number &&
+                                                       pendingCount.TryGetInt32(out var pendingCountValue)
+                        ? pendingCountValue : 0;
+                    account.AllianceHelpErrorCode = message.TryGetProperty("error_code", out var errorCode) &&
+                                                    errorCode.ValueKind == JsonValueKind.Number &&
+                                                    errorCode.TryGetInt32(out var errorCodeValue)
+                        ? errorCodeValue : 0;
                     if (message.TryGetProperty("total_helps", out var totalHelps) &&
                         totalHelps.ValueKind == JsonValueKind.Number && totalHelps.TryGetUInt64(out var helped))
                     {
@@ -1811,6 +2295,13 @@ public partial class MainWindow : Window
                         account.ResetPlayerBase();
                     }
 
+                    break;
+                case "account_stats":
+                    if (_accountStatsWindows.TryGetValue(account.CapturePath, out var statsWindow))
+                        statsWindow.ApplyStats(message);
+                    if (_growUpWindow is { } statsGrowUpWindow &&
+                        ReferenceEquals(statsGrowUpWindow.Account, account))
+                        statsGrowUpWindow.ApplyStats(message);
                     break;
                 case "bounty_state":
                 {
@@ -1856,7 +2347,7 @@ public partial class MainWindow : Window
                     // Only a routing detail of the wheel; nothing to draw.
                     return;
                 case "bounty_tickets":
-                    if (message.TryGetProperty("known", out var ticketsKnown) && ticketsKnown.GetBoolean() &&
+                    if (message.TryGetProperty("known", out var ticketsKnown) && ticketsKnown.ValueKind == JsonValueKind.True &&
                         message.TryGetProperty("tickets", out var ticketValue) &&
                         ticketValue.TryGetUInt64(out var tickets))
                     {
@@ -1891,7 +2382,7 @@ public partial class MainWindow : Window
 
                     account.GuildActionAttempt?.TrySetResult(new GuildActionResult(
                         message.TryGetProperty("success", out var actionSuccess) &&
-                        actionSuccess.GetBoolean(),
+                        actionSuccess.ValueKind == JsonValueKind.True,
                         GetString(message, "error"),
                         actionGuildId,
                         GetString(message, "guild_name")));
@@ -2008,6 +2499,187 @@ public partial class MainWindow : Window
                             $"The game server refused the transport (error {report.ErrorCode}).",
                             $"سرور بازی ارسال را رد کرد (خطای {report.ErrorCode})."), "warn");
                     }
+                    return;
+                }
+                case "city_growth_state":
+                {
+                    account.CityGrowthEnabled =
+                        message.TryGetProperty("enabled", out var cityGrowthEnabled) &&
+                        cityGrowthEnabled.ValueKind == JsonValueKind.True;
+                    var cityGrowthStatus = GetString(message, "status") ?? string.Empty;
+                    var cityGrowthText = cityGrowthStatus switch
+                    {
+                        "started" => Localizer.Instance["CityGrowthRunning"],
+                        "waiting" => Localizer.Instance["CityGrowthWaiting"],
+                        "unknown" => Localizer.Instance["CityGrowthUnknown"],
+                        "stale" => Localizer.Instance["CityGrowthStale"],
+                        "disconnected" => Localizer.Instance["CityGrowthConnectHint"],
+                        "busy" => Localizer.Instance["CityGrowthBusy"],
+                        "stopped" => Localizer.Instance["CityGrowthStopped"],
+                        _ => GetString(message, "message") ?? string.Empty
+                    };
+                    if (cityGrowthText.Length > 0)
+                    {
+                        AddLog(prefix + cityGrowthText,
+                            cityGrowthStatus is "stopped" or "unknown" or "stale" or "busy" or "disconnected" or "error"
+                                ? "warn"
+                                : "info");
+                    }
+
+                    return;
+                }
+                case "gift_collect_result":
+                {
+                    var gifts = (int)GetNumber(message, "gifts_claimed");
+                    var activities = (int)GetNumber(message, "activities_claimed");
+                    var mall = (int)GetNumber(message, "mall_claimed");
+                    var fortClaims = (int)GetNumber(message, "alliance_fort_claims");
+                    var errors = (int)GetNumber(message, "errors");
+                    if (gifts + activities + mall + fortClaims > 0 || errors > 0)
+                    {
+                        AddLog(prefix + Localizer.Instance.Format("GiftCollectResult",
+                            account.Name, gifts, activities, mall, fortClaims), errors > 0 ? "warn" : "info");
+                    }
+                    return;
+                }
+                case "alliance_tech_result":
+                {
+                    var donated = (int)GetNumber(message, "donated");
+                    var errors = (int)GetNumber(message, "errors");
+                    var techId = GetNumber(message, "tech_id");
+                    if (donated > 0 || errors > 0)
+                    {
+                        AddLog(prefix + Localizer.Instance.Format("AllianceTechResult",
+                            account.Name, donated, techId), errors > 0 ? "warn" : "info");
+                    }
+                    return;
+                }
+                case "growup_state":
+                {
+                    var growUpEnabled =
+                        message.TryGetProperty("enabled", out var growUpEnabledValue) &&
+                        growUpEnabledValue.ValueKind == JsonValueKind.True;
+                    account.GrowUpEnabled = growUpEnabled;
+                    var growUpStatus = GetString(message, "status") ?? string.Empty;
+                    var growUpBackendMessage = GetString(message, "message") ?? string.Empty;
+                    var growUpBuildingName = GetString(message, "building_name") ?? string.Empty;
+                    var growUpTechName = GetString(message, "tech_name") ?? string.Empty;
+                    var growUpHeroName = GetString(message, "hero_name") ?? string.Empty;
+                    var hasSubjectName = growUpBuildingName.Length > 0 ||
+                                         growUpTechName.Length > 0 ||
+                                         growUpHeroName.Length > 0;
+                    var growUpText = growUpStatus switch
+                    {
+                        // With a named subject the backend message is the
+                        // precise line (names, levels, costs, times): keep it.
+                        _ when hasSubjectName => growUpBackendMessage,
+                        "started" => Localizer.Instance["GrowUpRunning"],
+                        "waiting" => Localizer.Instance["GrowUpWaiting"],
+                        "waiting_build" => Localizer.Instance["GrowUpWaitingBuild"],
+                        "waiting_resources" => Localizer.Instance["GrowUpWaitingResources"],
+                        "upgrading" => Localizer.Instance["GrowUpUpgrading"],
+                        "creating" => Localizer.Instance["GrowUpCreating"],
+                        "waiting_research" => Localizer.Instance["GrowUpWaitingResearch"],
+                        "researching" => Localizer.Instance["GrowUpResearching"],
+                        "done" => Localizer.Instance["GrowUpResearchDone"],
+                        "waiting_heroes" => Localizer.Instance["GrowUpWaitingHeroes"],
+                        "hero_upgrading" => Localizer.Instance["GrowUpHeroUpgrading"],
+                        "unknown" => Localizer.Instance["GrowUpUnknown"],
+                        "no_target" => Localizer.Instance["GrowUpNoTarget"],
+                        "disconnected" => Localizer.Instance["GrowUpConnectHint"],
+                        "stopped" => Localizer.Instance["GrowUpStopped"],
+                        _ => growUpBackendMessage
+                    };
+                    if (growUpText.Length > 0)
+                    {
+                        AddLog(prefix + growUpText,
+                            growUpStatus is "stopped" or "unknown" or "no_target" or "disconnected" or "error" or "blocked"
+                                ? "warn"
+                                : "info");
+                    }
+
+                    if (_growUpWindow is { } growUpWindow &&
+                        ReferenceEquals(growUpWindow.Account, account))
+                    {
+                        var bonusPercent =
+                            message.TryGetProperty("buff_upgrade_percent", out var percentValue) &&
+                            percentValue.TryGetDouble(out var percent)
+                                ? percent
+                                : 0;
+                        growUpWindow.ApplyState(
+                            growUpEnabled,
+                            growUpStatus,
+                            growUpBackendMessage,
+                            (uint)GetNumber(message, "kingdom_buff_id"),
+                            bonusPercent,
+                            (long)GetNumber(message, "buff_flat_seconds"),
+                            (uint)GetNumber(message, "building_type"),
+                            (uint)GetNumber(message, "level"),
+                            (uint)GetNumber(message, "from_level"),
+                            growUpBuildingName,
+                            growUpTechName,
+                            growUpHeroName,
+                            (ulong)GetNumber(message, "eta_seconds"));
+                    }
+
+                    return;
+                }
+                case "refinery_building":
+                {
+                    var refineryKnown =
+                        message.TryGetProperty("known", out var refineryKnownValue) &&
+                        refineryKnownValue.ValueKind == JsonValueKind.True;
+                    var refineryPresent =
+                        message.TryGetProperty("present", out var refineryPresentValue) &&
+                        refineryPresentValue.ValueKind == JsonValueKind.True;
+                    account.SetRefineryBuilding(refineryKnown, refineryPresent);
+                    return;
+                }
+                case "refinery_state":
+                {
+                    var refineryEnabled =
+                        message.TryGetProperty("enabled", out var refineryEnabledValue) &&
+                        refineryEnabledValue.ValueKind == JsonValueKind.True;
+                    account.RefineryEnabled = refineryEnabled;
+                    var refineryStatus = GetString(message, "status") ?? string.Empty;
+                    var refineryBackendMessage = GetString(message, "message") ?? string.Empty;
+                    var refineryText = refineryStatus switch
+                    {
+                        "started" => Localizer.Instance["RefineryRunning"],
+                        "waiting" => Localizer.Instance["RefineryWaiting"],
+                        "harvesting" => Localizer.Instance["RefineryHarvesting"],
+                        "collecting" => Localizer.Instance["RefineryCollecting"],
+                        "planting" => Localizer.Instance["RefineryPlanting"],
+                        "leveling" => Localizer.Instance["RefineryLeveling"],
+                        "waiting_resources" => Localizer.Instance["RefineryWaitingResources"],
+                        "no_refinery" => Localizer.Instance["RefineryNoRefinery"],
+                        "disconnected" => Localizer.Instance["RefineryConnectHint"],
+                        "stopped" => Localizer.Instance["RefineryStopped"],
+                        _ => refineryBackendMessage
+                    };
+                    if (refineryText.Length > 0)
+                    {
+                        AddLog(prefix + refineryText,
+                            refineryStatus is "no_refinery" or "disconnected" or "error"
+                                ? "warn"
+                                : "info");
+                    }
+
+                    if (_refineryWindow is { } refineryWindow &&
+                        ReferenceEquals(refineryWindow.Account, account))
+                    {
+                        refineryWindow.ApplyState(
+                            refineryEnabled,
+                            refineryStatus,
+                            refineryBackendMessage,
+                            (uint)GetNumber(message, "level"),
+                            GetNumber(message, "exp"),
+                            (int)GetNumber(message, "lands_total"),
+                            (int)GetNumber(message, "lands_empty"),
+                            (int)GetNumber(message, "lands_growing"),
+                            (int)GetNumber(message, "lands_ready"),
+                            (long)GetNumber(message, "next_ready_time"));
+                    }
 
                     return;
                 }
@@ -2050,6 +2722,26 @@ public partial class MainWindow : Window
                     account.SetFarmArmy(roster);
                     return;
                 }
+                case "special_vehicles":
+                {
+                    // The permanent Custom Hub vehicles this account owns.
+                    var vehicles = new List<uint>();
+                    if (message.TryGetProperty("vehicles", out var vehicleList) &&
+                        vehicleList.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var entry in vehicleList.EnumerateArray())
+                        {
+                            var vehicleId = entry.ValueKind == JsonValueKind.Number
+                                ? entry.GetUInt64()
+                                : GetNumber(entry, "id");
+                            if (vehicleId is > 0 and <= uint.MaxValue)
+                                vehicles.Add((uint)vehicleId);
+                        }
+                    }
+
+                    account.SetFarmSpecialVehicles(vehicles);
+                    return;
+                }
                 case "log":
                     AddLog(prefix + (GetString(message, "message") ?? ""), GetString(message, "level") ?? "info");
                     // A log line changes nothing on the cards, so skip RefreshUi.
@@ -2070,6 +2762,20 @@ public partial class MainWindow : Window
             }
 
             RefreshUi();
+          }
+          catch (Exception exception)
+          {
+            // A malformed backend payload must never crash the dispatcher.
+            try
+            {
+                AddLog(Localize($"Ignored a malformed backend event: {exception.Message}",
+                    $"یک رویداد نامعتبر از بک‌اند نادیده گرفته شد: {exception.Message}"), "error");
+            }
+            catch (Exception)
+            {
+                // Logging itself must never take the window down.
+            }
+          }
         });
     }
 
@@ -2161,6 +2867,7 @@ public partial class MainWindow : Window
         return new TransportCapacity
         {
             ErrorCode = (int)GetNumber(message, "error_code"),
+            TargetId = targetId,
             Self = self,
             Target = target
         };
@@ -2210,7 +2917,7 @@ public partial class MainWindow : Window
         return value.ValueKind switch
         {
             JsonValueKind.Number when value.TryGetUInt64(out var number) => number,
-            JsonValueKind.String when ulong.TryParse(value.GetString(), out var number) => number,
+            JsonValueKind.String when ulong.TryParse(value.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var number) => number,
             _ => 0
         };
     }
@@ -2262,6 +2969,7 @@ public partial class MainWindow : Window
     private const int ConsoleLineLimit = 500;
     private const int DebugConsoleLineLimit = 2000;
     private const int ConsoleLinesPerFlush = 120;
+    private const int MaxPendingLogs = 4000;
 
     private void ClearConsole_Click(object? sender, RoutedEventArgs e)
     {
@@ -2277,12 +2985,52 @@ public partial class MainWindow : Window
     /// <see cref="FlushConsoleQueue"/>, which appends a burst of lines from every
     /// account in one batch instead of one layout pass per line.
     /// </summary>
+    private static StreamWriter? OpenConsoleLogFile()
+    {
+        var path = Environment.GetEnvironmentVariable("FTCLIENT_LOG_FILE");
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+            return new StreamWriter(
+                new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read),
+                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+            { AutoFlush = true };
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     internal void AddLog(string message, string level = "info")
     {
-        if (string.IsNullOrWhiteSpace(message) || !AppLog.Allows(level))
+        if (_windowClosed || string.IsNullOrWhiteSpace(message) || !AppLog.Allows(level))
             return;
 
-        _pendingLogs.Enqueue(new ConsoleEntry(DateTime.Now, level, message.Trim()));
+        var trimmed = message.Trim();
+        if (_logFile is not null)
+        {
+            try
+            {
+                lock (_logFileLock)
+                    _logFile.WriteLine($"{DateTime.Now:HH:mm:ss.fff} [{level}] {trimmed}");
+            }
+            catch (Exception)
+            {
+                // Logging to disk must never take the window down.
+            }
+        }
+
+        _pendingLogs.Enqueue(new ConsoleEntry(DateTime.Now, level, trimmed));
+        // A sustained Debug flood must not grow the pending queue without
+        // bound (the flush drains only ConsoleLinesPerFlush per tick): drop
+        // the oldest queued lines beyond the cap.
+        while (_pendingLogs.Count > MaxPendingLogs)
+            _pendingLogs.Dequeue();
         if (!_logFlushTimer.IsEnabled)
             _logFlushTimer.Start();
     }
@@ -2307,8 +3055,8 @@ public partial class MainWindow : Window
             _console.Add(_pendingLogs.Dequeue());
 
         var limit = AppLog.IsDebug ? DebugConsoleLineLimit : ConsoleLineLimit;
-        while (_console.Count > limit)
-            _console.RemoveAt(0);
+        if (_console.Count > limit)
+            _console.RemoveRange(0, _console.Count - limit);
 
         UpdateConsoleSummary();
         if (ConsoleList.Items.Count > 0)
@@ -2473,7 +3221,11 @@ public partial class MainWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        if (e.KeyModifiers != KeyModifiers.Control)
+            return;
+        // Never hijack Ctrl+O/B/L while the user is typing in a text box
+        // (for example the custom-server host or alliance TAG fields).
+        if (FocusManager?.GetFocusedElement() is TextBox)
             return;
 
         switch (e.Key)

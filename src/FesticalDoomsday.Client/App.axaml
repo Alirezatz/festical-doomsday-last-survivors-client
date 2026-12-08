@@ -7,8 +7,8 @@
     <Application.Resources>
         <!-- ===== palette ===== -->
         <Color x:Key="Ink">#E9F4ED</Color>
-        <Color x:Key="Muted">#83998E</Color>
-        <Color x:Key="MutedStrong">#A9BDB3</Color>
+        <Color x:Key="Muted">#96AAA0</Color>
+        <Color x:Key="MutedStrong">#BFD0C7</Color>
         <Color x:Key="Paper">#060B09</Color>
         <Color x:Key="Card">#0F1915</Color>
         <Color x:Key="Accent">#2BE38B</Color>
@@ -17,8 +17,8 @@
         <Color x:Key="AccentText">#04150C</Color>
         <Color x:Key="AccentLight">#11302A</Color>
         <Color x:Key="AccentLightText">#74F2B8</Color>
-        <Color x:Key="Line">#1F2E28</Color>
-        <Color x:Key="LineStrong">#2C4038</Color>
+        <Color x:Key="Line">#263831</Color>
+        <Color x:Key="LineStrong">#385248</Color>
         <Color x:Key="Surface">#152320</Color>
         <Color x:Key="SurfaceHover">#1C2E29</Color>
         <Color x:Key="Field">#090F0D</Color>
@@ -38,6 +38,8 @@
         <Color x:Key="TelegramSoft">#0C202B</Color>
         <Color x:Key="TelegramLine">#1B4358</Color>
         <Color x:Key="TelegramIcon">#102E3E</Color>
+        <Color x:Key="VersionBadge">#6D35A8</Color>
+        <Color x:Key="VersionBadgeText">#F3E8FF</Color>
         <Color x:Key="YouTube">#FF3B57</Color>
         <Color x:Key="YouTubeSoft">#280F17</Color>
         <Color x:Key="YouTubeLine">#4A1E28</Color>
@@ -77,6 +79,8 @@
         <SolidColorBrush x:Key="YouTubeSoftBrush" Color="{StaticResource YouTubeSoft}" />
         <SolidColorBrush x:Key="YouTubeLineBrush" Color="{StaticResource YouTubeLine}" />
         <SolidColorBrush x:Key="YouTubeIconBrush" Color="{StaticResource YouTubeIcon}" />
+        <SolidColorBrush x:Key="VersionBadgeBrush" Color="{StaticResource VersionBadge}" />
+        <SolidColorBrush x:Key="VersionBadgeTextBrush" Color="{StaticResource VersionBadgeText}" />
         <services:BagResourceIconConverter x:Key="BagResourceIconConverter" />
 
         <!-- The amount slider of the Transport Resource form: a green track
@@ -174,6 +178,7 @@
         <!-- ===== buttons ===== -->
         <Style Selector="Button">
             <Setter Property="Padding" Value="14,9" />
+            <Setter Property="MinHeight" Value="36" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="FontSize" Value="12" />
@@ -330,7 +335,7 @@
         <Style Selector="TextBox">
             <!-- The field is pinned to the button height so the inputs line up
                  with the buttons; the text line still fits. -->
-            <Setter Property="Height" Value="36" />
+            <Setter Property="Height" Value="38" />
             <Setter Property="Padding" Value="11,0" />
             <Setter Property="FontSize" Value="12" />
             <Setter Property="BorderBrush" Value="{StaticResource LineStrongBrush}" />
@@ -590,7 +595,7 @@
             <Setter Property="FontSize" Value="9.5" />
             <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="LetterSpacing" Value="0.6" />
-            <Setter Property="Foreground" Value="#5C7A6C" />
+            <Setter Property="Foreground" Value="#739184" />
         </Style>
         <Style Selector="TextBlock.resValue">
             <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono" />
@@ -612,7 +617,7 @@
             <Setter Property="FontSize" Value="9" />
             <Setter Property="FontWeight" Value="Bold" />
             <Setter Property="LetterSpacing" Value="1" />
-            <Setter Property="Foreground" Value="#5C7A6C" />
+            <Setter Property="Foreground" Value="#739184" />
         </Style>
         <!-- ===== the four resource tiles of the Transport Resource form ===== -->
         <Style Selector="ToggleButton.resPick">

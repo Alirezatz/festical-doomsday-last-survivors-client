@@ -21,7 +21,7 @@ public sealed class LocExtension : MarkupExtension
     private sealed class LocalizedTextConverter(string key) : IValueConverter
     {
         public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) =>
-            Localizer.Instance[key];
+            key is null ? string.Empty : Localizer.Instance[key];
 
         public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
             throw new NotSupportedException("Localized text bindings are one-way.");

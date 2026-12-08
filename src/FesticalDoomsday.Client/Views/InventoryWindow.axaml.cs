@@ -17,17 +17,27 @@ public partial class InventoryWindow : Window
     {
     }
 
+    public AccountSession? Account { get; }
+
     public InventoryWindow(AccountSession? account)
     {
+        Account = account;
         InitializeComponent();
         if (account is not null)
             DataContext = account;
         FlowDirection = Localizer.Instance.IsPersian
             ? Avalonia.Media.FlowDirection.RightToLeft
             : Avalonia.Media.FlowDirection.LeftToRight;
+        Localizer.Instance.LanguageChanged += LanguageChanged;
+        Closed += (_, _) => Localizer.Instance.LanguageChanged -= LanguageChanged;
         // The form has no window border; it is moved by pressing it anywhere.
         WindowDrag.Attach(this);
     }
+
+    private void LanguageChanged(object? sender, EventArgs e) =>
+        FlowDirection = Localizer.Instance.IsPersian
+            ? Avalonia.Media.FlowDirection.RightToLeft
+            : Avalonia.Media.FlowDirection.LeftToRight;
 
     private void Close_Click(object? sender, RoutedEventArgs e) => Close();
 

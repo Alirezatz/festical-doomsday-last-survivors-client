@@ -128,6 +128,8 @@ internal static class EdgeRoute
         }
     };
 
+    private static readonly HttpClient DohHttpClient = new();
+
     private static readonly (string Label, string Template)[] DohEndpoints =
     {
         ("doh:cloudflare", "https://cloudflare-dns.com/dns-query?name={name}&type=A"),
@@ -167,18 +169,30 @@ internal static class EdgeRoute
     /// need any file next to it. A newer table dropped next to the executable
     /// still wins, which keeps the game config refreshable without a rebuild.
     /// </summary>
+    /// <summary>
+    /// The edge table refreshed by Update Client from the installed game
+    /// client (same runtime folder as opcodes.json). It wins over the loose
+    /// copy next to the executable and the embedded snapshot, so a game
+    /// update that moves edge hosts takes effect without a rebuild.
+    /// </summary>
+    public static string RuntimeTablePath() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DlsResourceFarm",
+        "edge_servers.json");
+
     public static EdgeTable LoadTable()
     {
-        var path = DefaultTablePath();
-        if (File.Exists(path))
+        foreach (var path in new[] { RuntimeTablePath(), DefaultTablePath() })
         {
+            if (!File.Exists(path))
+                continue;
             try
             {
                 return LoadTable(path);
             }
             catch (Exception)
             {
-                // A broken override must not stop the embedded table from working.
+                // A broken override must not stop the next source from working.
             }
         }
 
@@ -233,23 +247,31 @@ internal static class EdgeRoute
                 KingdomId = GetInt64(item, "kingdom_id"),
                 InternalHost = GetString(item, "internal_host"),
                 EdgeHost = GetString(item, "edge_host"),
-                InternalGamePort = (int)GetInt64(item, "internal_game_port"),
-                EdgeGamePort = (int)GetInt64(item, "edge_game_port"),
-                InternalChatPort = (int)GetInt64(item, "internal_chat_port"),
-                EdgeChatPort = (int)GetInt64(item, "edge_chat_port")
+                InternalGamePort = CheckedPort(GetInt64(item, "internal_game_port")),
+                EdgeGamePort = CheckedPort(GetInt64(item, "edge_game_port")),
+                InternalChatPort = CheckedPort(GetInt64(item, "internal_chat_port")),
+                EdgeChatPort = CheckedPort(GetInt64(item, "edge_chat_port"))
             };
-            byHost[edge.InternalHost] = edge;
-            byKingdom[edge.KingdomId] = edge;
+            if (string.IsNullOrEmpty(edge.InternalHost) || string.IsNullOrEmpty(edge.EdgeHost))
+                continue;
+            // First row wins for duplicates instead of silently overwriting.
+            byHost.TryAdd(edge.InternalHost, edge);
+            byKingdom.TryAdd(edge.KingdomId, edge);
         }
 
         var source = root.TryGetProperty("source", out var sourceValue)
             ? sourceValue.GetString()
             : null;
-        var defaultHost = byHost.Count > 0
-            ? byHost.Values.First().EdgeHost
+        var defaultHost = byKingdom.Count > 0
+            ? byKingdom.OrderBy(pair => pair.Key).First().Value.EdgeHost
             : DefaultEdgeHost;
         return new EdgeTable(source, defaultHost, byHost, byKingdom);
     }
+
+    private static int CheckedPort(long value) =>
+        value is >= 1 and <= 65535
+            ? (int)value
+            : throw new InvalidDataException($"Edge table port {value} is outside 1-65535.");
 
     private static long GetInt64(IReadOnlyDictionary<string, JsonElement> item, string key) =>
         item.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.Number
@@ -274,8 +296,11 @@ internal static class EdgeRoute
             {
                 table = LoadTable(DefaultTablePath());
             }
-            catch (IOException)
+            catch (Exception exception) when (exception is IOException or JsonException or InvalidDataException
+                                              or KeyNotFoundException or ArgumentException or InvalidOperationException)
             {
+                // Any broken/missing override falls back to the formula route
+                // (matching LoadTable()'s embedded fallback semantics).
                 table = new EdgeTable("built-in formula", DefaultEdgeHost,
                     new Dictionary<string, EdgeRow>(StringComparer.Ordinal),
                     new Dictionary<long, EdgeRow>());
@@ -300,6 +325,12 @@ internal static class EdgeRoute
 
             // Current client config: Id == kingdom id and edge game port is
             // 10000 + 10 * id for every row; the edge host is global.
+            if (kingdomId.Value is < 0 or > 5553)
+            {
+                throw new ArgumentException(
+                    $"kingdom id {kingdomId.Value} cannot produce a valid edge port by the formula");
+            }
+
             row = new EdgeRow
             {
                 KingdomId = kingdomId.Value,
@@ -317,6 +348,8 @@ internal static class EdgeRoute
         if (port is <= 0 or > 65535)
             throw new ArgumentException($"computed public port {port} is invalid");
         var chatPort = row.EdgeChatPort + (row.InternalChatPort - 21000);
+        if (chatPort is <= 0 or > 65535)
+            throw new ArgumentException($"computed public chat port {chatPort} is invalid");
         return new Route
         {
             Host = row.EdgeHost,
@@ -347,7 +380,7 @@ internal static class EdgeRoute
         {
             addresses = Dns.GetHostAddresses(host);
         }
-        catch (SocketException)
+        catch (Exception exception) when (exception is SocketException or ArgumentException)
         {
             return result;
         }
@@ -404,7 +437,7 @@ internal static class EdgeRoute
     private static async Task<List<string>> DohLookupAsync(string template, string host, double timeout)
     {
         var url = template.Replace("{name}", Uri.EscapeDataString(host));
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(timeout + 5) };
+        var client = DohHttpClient;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.TryAddWithoutValidation("accept", "application/dns-json");
         request.Headers.TryAddWithoutValidation("user-agent", "dls-route/1");
@@ -434,8 +467,8 @@ internal static class EdgeRoute
             if (answer.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.String)
             {
                 var value = data.GetString();
-                if (!string.IsNullOrEmpty(value))
-                    addresses.Add(value);
+                if (!string.IsNullOrEmpty(value) && IPAddress.TryParse(value, out var parsed))
+                    addresses.Add(parsed.ToString());
             }
         }
 
@@ -448,10 +481,16 @@ internal static class EdgeRoute
         var name = new List<byte>();
         foreach (var label in labels)
         {
-            var bytes = Encoding.ASCII.GetBytes(label);
+            var mapped = new IdnMapping().GetAscii(label);
+            var bytes = Encoding.ASCII.GetBytes(mapped);
+            if (bytes.Length is < 1 or > 63)
+                throw new ArgumentException($"DNS label '{label}' has invalid length {bytes.Length}.");
             name.Add((byte)bytes.Length);
             name.AddRange(bytes);
         }
+
+        if (name.Count > 253)
+            throw new ArgumentException("DNS name is too long.");
 
         name.Add(0);
         var packet = new byte[12 + name.Count + 4];
@@ -496,7 +535,7 @@ internal static class EdgeRoute
         }
     }
 
-    private static List<string> ParseDnsAnswers(byte[] data, ushort? queryId)
+    internal static List<string> ParseDnsAnswers(byte[] data, ushort? queryId)
     {
         if (data.Length < 12)
             return new List<string>();
@@ -541,7 +580,10 @@ internal static class EdgeRoute
             if (offset + 10 > data.Length)
                 break;
             var rtype = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(offset, 2));
-            var rdlength = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(offset + 6, 4));
+            // Answer RR: TYPE(2) CLASS(2) TTL(4) RDLENGTH(2) — length is the
+            // u16 at offset+8, not a u32 at offset+6 (that folded TTL bytes in
+            // and silently disabled every public UDP resolver).
+            var rdlength = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(offset + 8, 2));
             offset += 10;
             if (offset + rdlength > data.Length)
                 break;
@@ -561,10 +603,26 @@ internal static class EdgeRoute
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
         try
         {
-            await socket.SendToAsync(packet, new IPEndPoint(IPAddress.Parse(server), 53), cancellation.Token);
+            // Connect first: the kernel then discards datagrams from any other
+            // sender, and loop until a reply with our query id arrives instead
+            // of accepting the first packet that shows up.
+            await socket.ConnectAsync(IPAddress.Parse(server), 53, cancellation.Token);
+            await socket.SendAsync(packet, SocketFlags.None, cancellation.Token);
             var buffer = new byte[4096];
-            var received = await socket.ReceiveAsync(buffer, SocketFlags.None, cancellation.Token);
-            return ParseDnsAnswers(buffer.AsSpan(0, received).ToArray(), queryId);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(timeout);
+            while (DateTime.UtcNow < deadline)
+            {
+                var received = await socket.ReceiveAsync(buffer, SocketFlags.None, cancellation.Token);
+                if (received < 2 ||
+                    BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(0, 2)) != queryId)
+                {
+                    continue;
+                }
+
+                return ParseDnsAnswers(buffer.AsSpan(0, received).ToArray(), queryId);
+            }
+
+            return new List<string>();
         }
         catch (OperationCanceledException)
         {
@@ -616,14 +674,15 @@ internal static class EdgeRoute
 
     // ---- reachability ---------------------------------------------------------
 
-    private static async Task<bool> ProbeAsync(string ip, int port, double timeout)
+    private static async Task<bool> ProbeAsync(string ip, int port, double timeout,
+        CancellationToken cancellationToken = default)
     {
         try
         {
             using var client = new TcpClient();
-            var connect = client.ConnectAsync(IPAddress.Parse(ip), port);
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
-            await connect.WaitAsync(cancellation.Token);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeout));
+            await client.ConnectAsync(IPAddress.Parse(ip), port, timeoutCts.Token);
             return true;
         }
         catch (Exception)
@@ -632,35 +691,53 @@ internal static class EdgeRoute
         }
     }
 
-    /// <summary>Return the first candidate that accepts a TCP connection, or null.</summary>
+    /// <summary>
+    /// Return the highest-priority candidate that accepts a TCP connection, or
+    /// null. Probes run in parallel, but selection honours list order: a fast
+    /// low-priority listener must not beat the preferred address.
+    /// </summary>
     public static async Task<(string Ip, string Source)?> ProbeCandidatesAsync(
         IEnumerable<(string Ip, string Source)> candidates, int port, double timeout = 5.0)
     {
         var unique = Dedup(candidates);
         if (unique.Count == 0)
             return null;
+        using var winnerCts = new CancellationTokenSource();
         var tasks = unique
             .Select(async candidate =>
             {
-                var reachable = await ProbeAsync(candidate.Ip, port, timeout);
+                var reachable = await ProbeAsync(candidate.Ip, port, timeout, winnerCts.Token);
                 return reachable ? (ValueTuple<string, string>?)candidate : null;
             })
             .ToList();
-        var pending = new HashSet<Task<(string, string)?>>(tasks);
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(timeout + 1.0);
-        while (pending.Count > 0)
+        try
         {
-            var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero)
-                break;
-            var finished = await Task.WhenAny(pending).WaitAsync(remaining);
-            pending.Remove(finished);
-            var result = await finished;
-            if (result is not null)
-                return result.Value;
-        }
+            foreach (var task in tasks)
+            {
+                var remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                    break;
+                (string, string)? result;
+                try
+                {
+                    result = await task.WaitAsync(remaining);
+                }
+                catch (TimeoutException)
+                {
+                    break; // deadline reached: report "no candidate", let fallbacks run
+                }
 
-        return null;
+                if (result is not null)
+                    return result.Value;
+            }
+
+            return null;
+        }
+        finally
+        {
+            winnerCts.Cancel(); // abandon losing probes instead of letting them linger
+        }
     }
 
     /// <summary>
@@ -704,14 +781,21 @@ internal static class EdgeRoute
             }
         }
 
-        var system = ResolveHost(host).Select(ip => (ip, "system")).ToList();
+        // Only globally routable answers may win for a named edge host: a
+        // poisoned/split-DNS answer pointing at a LAN listener would otherwise
+        // receive the live login credentials. (Literal-IP hosts above are
+        // explicit user input and keep their private-address path.)
+        var system = ResolveHost(host)
+            .Where(IsGlobalIp)
+            .Select(ip => (ip, "system"))
+            .ToList();
         List<(string Ip, string Source)> candidates = new(system);
         var chosen = await ProbeCandidatesAsync(system, port, timeout);
         if (chosen is null && host.Contains('.'))
         {
             var tried = system.Select(item => item.Item1).ToHashSet(StringComparer.Ordinal);
-            var extra = (await PublicCandidatesAsync(host))
-                .Where(item => !tried.Contains(item.Ip))
+            var extra = (await PublicCandidatesAsync(host, timeout))
+                .Where(item => !tried.Contains(item.Ip) && IsGlobalIp(item.Ip))
                 .ToList();
             candidates = Dedup(candidates.Concat(extra));
             chosen = await ProbeCandidatesAsync(extra, port, timeout);
@@ -721,14 +805,15 @@ internal static class EdgeRoute
         {
             var tried = candidates.Select(item => item.Item1).ToHashSet(StringComparer.Ordinal);
             List<(string Ip, string Source)> fallback = new();
+            // Fallbacks obey the same global-address rule as DNS answers.
             var encoded = EncodedEdgeIp(host);
-            if (encoded is not null && !tried.Contains(encoded))
+            if (encoded is not null && IsGlobalIp(encoded) && !tried.Contains(encoded))
                 fallback.Add((encoded, "hostname"));
             if (HistoricEdgeIps.TryGetValue(host, out var historic))
             {
                 foreach (var ip in historic)
                 {
-                    if (!tried.Contains(ip))
+                    if (!tried.Contains(ip) && IsGlobalIp(ip))
                         fallback.Add((ip, "historic"));
                 }
             }
@@ -775,11 +860,13 @@ internal static class EdgeRoute
     public static async Task<string> TcpProbeAsync(string host, int port, double timeout = 5.0) =>
         (await ResolveRouteAsync(host, port, timeout, false)).Ip;
 
-    /// <summary>True when the address is a public (globally routable) IP.</summary>
+    /// <summary>True when the address is a public (globally routable) IP. Unparseable input is never global.</summary>
     public static bool IsGlobalIp(string value)
     {
         if (!IPAddress.TryParse(value, out var address))
-            return true;
+            return false;
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
         if (IPAddress.IsLoopback(address))
             return false;
         if (address.AddressFamily == AddressFamily.InterNetwork)
@@ -797,6 +884,13 @@ internal static class EdgeRoute
                 return false;
             if (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
                 return false;
+            // Documentation ranges (RFC 5737): never real endpoints.
+            if (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
+                return false;
+            if (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                return false;
+            if (octets[0] == 203 && octets[1] == 0 && octets[2] == 113)
+                return false;
             if (octets[0] == 198 && (octets[1] == 18 || octets[1] == 19))
                 return false;
             if (octets[0] >= 224)
@@ -810,6 +904,9 @@ internal static class EdgeRoute
             return false;
         var bytes = address.GetAddressBytes();
         if ((bytes[0] & 0xFE) == 0xFC)
+            return false;
+        // 2001:db8::/32 documentation range (RFC 3849).
+        if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8)
             return false;
         return true;
     }

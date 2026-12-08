@@ -61,6 +61,14 @@ public sealed class AutoFarmSettings
     /// </summary>
     public bool DeveloperMode { get; set; }
 
+    /// <summary>
+    /// Auto Disconnect For Next Farm: when every enabled slot's march is
+    /// gathering, disconnect the account and reconnect shortly before the
+    /// earliest march is due back, instead of staying online idle between
+    /// farm cycles.
+    /// </summary>
+    public bool AutoDisconnectNextFarm { get; set; }
+
     /// <summary>The castle level to plan with; 0 means "use what the server reports".</summary>
     public uint CastleLevel { get; set; }
 

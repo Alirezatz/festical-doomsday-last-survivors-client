@@ -1,0 +1,64 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
+        x:Class="FesticalDoomsday.Client.Views.AllianceTechnologyWindow"
+        Title="{loc:Loc Key=AllianceTechnology}"
+        Width="520" Height="300"
+        MinWidth="440" MinHeight="260"
+        SystemDecorations="None"
+        TransparencyLevelHint="Transparent"
+        Background="Transparent"
+        Foreground="{StaticResource InkBrush}"
+        FontFamily="Inter"
+        WindowStartupLocation="CenterOwner">
+    <!-- One rounded card, like the other account forms: the corners are the
+         shape of the window itself because there is no window border. -->
+    <Border CornerRadius="16" ClipToBounds="True"
+            Background="{StaticResource WindowBackgroundBrush}">
+    <Grid Margin="20" RowDefinitions="Auto,14,*,12,Auto">
+
+        <!-- ===== header ===== -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+            <Border Width="50" Height="50" CornerRadius="15"
+                    Background="{StaticResource AccentLightBrush}"
+                    BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                <TextBlock Text="🧪" FontSize="22" FontWeight="Bold"
+                           Foreground="{StaticResource AccentLightTextBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <StackPanel Grid.Column="1" Margin="14,0,10,0" VerticalAlignment="Center">
+                <TextBlock Text="{loc:Loc Key=AllianceTechnology}" FontSize="20" FontWeight="Bold"
+                           Foreground="{StaticResource InkBrush}" />
+                <TextBlock Text="{loc:Loc Key=AllianceTechnologyTip}" Classes="caption" Margin="0,2,0,0"
+                           FontSize="12" TextWrapping="Wrap" />
+            </StackPanel>
+            <Button Grid.Column="2" Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
+                    FontSize="12" Click="Close_Click"
+                    AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
+                    ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
+        </Grid>
+
+        <!-- ===== the one switch ===== -->
+        <Border Grid.Row="2" Background="{StaticResource CardGradientBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="14" Padding="16,14">
+            <StackPanel Spacing="12">
+                <CheckBox x:Name="AllianceTechCheck" Content="{loc:Loc Key=AllianceTechDonate}"
+                          AutomationProperties.Name="{loc:Loc Key=AllianceTechDonate}"
+                          ToolTip.Tip="{loc:Loc Key=AllianceTechnologyTip}" />
+            </StackPanel>
+        </Border>
+
+        <!-- ===== apply: always in reach, under the card ===== -->
+        <Border Grid.Row="4" Background="{StaticResource CardGradientBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="14" Padding="14,11">
+            <Grid HorizontalAlignment="Right">
+                <Button x:Name="ApplyButton" Content="{loc:Loc Key=Apply}"
+                        MinWidth="150" Click="Apply_Click"
+                        AutomationProperties.Name="{loc:Loc Key=Apply}" />
+            </Grid>
+        </Border>
+    </Grid>
+    </Border>
+</Window>

@@ -18,32 +18,48 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$project = Join-Path $PSScriptRoot "..\src\FesticalDoomsday.Client\FesticalDoomsday.Client.csproj"
-$cliProject = Join-Path $PSScriptRoot "..\tools\FesticalDoomsday.Cli\FesticalDoomsday.Cli.csproj"
-$coreProject = Join-Path $PSScriptRoot "..\src\FesticalDoomsday.Client.Core\FesticalDoomsday.Client.Core.csproj"
-$wpfProject = Join-Path $PSScriptRoot "..\src\FesticalDoomsday.Client.Wpf\FesticalDoomsday.Client.Wpf.csproj"
-$solution = Join-Path $PSScriptRoot "..\FesticalDoomsdayClient.sln"
+$project = Join-Path $PSScriptRoot "../src/FesticalDoomsday.Client/FesticalDoomsday.Client.csproj"
+$cliProject = Join-Path $PSScriptRoot "../tools/FesticalDoomsday.Cli/FesticalDoomsday.Cli.csproj"
+$wpfProject = Join-Path $PSScriptRoot "../src/FesticalDoomsday.Client.Wpf/FesticalDoomsday.Client.Wpf.csproj"
+$solution = Join-Path $PSScriptRoot "../FesticalDoomsdayClient.sln"
 $targets = @(
-    @{ Rid = "win-x64";   Folder = "windows-x64";   Archive = "FesticalDoomsdayClient-windows-x64.zip" },
-    @{ Rid = "linux-x64"; Folder = "linux-x64";     Archive = "FesticalDoomsdayClient-linux-x64.tar.gz" },
-    @{ Rid = "osx-arm64"; Folder = "macos-arm64";   Archive = "FesticalDoomsdayClient-macos-arm64.tar.gz" },
-    @{ Rid = "osx-x64";   Folder = "macos-x64";     Archive = "FesticalDoomsdayClient-macos-x64.tar.gz" }
+    @{ Rid = "win-x64";   Folder = "windows-x64" },
+    @{ Rid = "linux-x64"; Folder = "linux-x64" },
+    @{ Rid = "osx-arm64"; Folder = "macos-arm64" },
+    @{ Rid = "osx-x64";   Folder = "macos-x64" }
 )
 
-$root = Join-Path $PSScriptRoot "..\$OutputRoot"
+$root = if ([System.IO.Path]::IsPathRooted($OutputRoot)) { $OutputRoot } else { Join-Path $PSScriptRoot "../$OutputRoot" }
 New-Item -ItemType Directory -Force -Path $root | Out-Null
+
+# Il2CppDumper ships loose in an "App Data" folder next to the executable
+# (single-file publish would otherwise bundle the Content files inside the
+# exe where the runner cannot execute them from). Copy it into every
+# publish output so the folder sits beside the app binary.
+function Copy-AppData([string] $OutDir) {
+    $src = Join-Path $PSScriptRoot "../src/FesticalDoomsday.Client/App Data"
+    if (-not (Test-Path $src)) {
+        Write-Warning "App Data folder not found at $src; publishing without the bundled Il2CppDumper."
+        return
+    }
+    $dest = Join-Path $OutDir "App Data"
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $src "*") $dest
+    Write-Host "    + App Data\Il2CppDumper bundled next to the executable"
+}
+
+function Assert-PublishedBinary([string] $OutDir, [string] $BinaryName) {
+    $expected = Join-Path $OutDir $BinaryName
+    if (-not (Test-Path $expected)) { throw "publish produced no executable: $expected" }
+}
 
 Write-Host "==> Build solution" -ForegroundColor Cyan
 dotnet build $solution --configuration $Configuration --nologo
 if ($LASTEXITCODE -ne 0) { throw "solution build failed" }
 
-$libraryOut = Join-Path $root "library"
-New-Item -ItemType Directory -Force -Path $libraryOut | Out-Null
-$coreAssembly = Join-Path (Split-Path $coreProject -Parent) "bin\$Configuration\net10.0\FesticalDoomsday.Client.Core.dll"
-Copy-Item -LiteralPath $coreAssembly -Destination $libraryOut -Force
-
 foreach ($target in $targets) {
     $out = Join-Path $root $target.Folder
+    $exeSuffix = if ($target.Rid -like "win-*") { ".exe" } else { "" }
     Write-Host "==> $($target.Rid)" -ForegroundColor Cyan
     dotnet publish $project `
         --configuration $Configuration `
@@ -55,6 +71,8 @@ foreach ($target in $targets) {
         -p:PublishTrimmed=false `
         --output $out
     if ($LASTEXITCODE -ne 0) { throw "publish failed for $($target.Rid)" }
+    Copy-AppData $out
+    Assert-PublishedBinary $out "FesticalDoomsdayClient$exeSuffix"
 
     $cliOut = Join-Path $root "$($target.Folder)-cli"
     dotnet publish $cliProject `
@@ -67,6 +85,8 @@ foreach ($target in $targets) {
         -p:PublishTrimmed=false `
         --output $cliOut
     if ($LASTEXITCODE -ne 0) { throw "CLI publish failed for $($target.Rid)" }
+    Copy-AppData $cliOut
+    Assert-PublishedBinary $cliOut "FesticalDoomsdayClient.Cli$exeSuffix"
 }
 
 $wpfOut = Join-Path $root "windows-x64-wpf"
@@ -81,12 +101,11 @@ dotnet publish $wpfProject `
     -p:PublishTrimmed=false `
     --output $wpfOut
 if ($LASTEXITCODE -ne 0) { throw "WPF publish failed" }
+Copy-AppData $wpfOut
+Assert-PublishedBinary $wpfOut "FesticalDoomsdayClient.Wpf.exe"
 
 Write-Host ""
 Write-Host "Published to $root" -ForegroundColor Green
 Get-ChildItem -Path $root -Recurse -File |
-    Where-Object {
-        ($_.Extension -in ".exe", ".dll", "") -and
-        ($_.Name -like "FesticalDoomsdayClient*" -or $_.Name -eq "FesticalDoomsday.Client.Core.dll")
-    } |
+    Where-Object { $_.Name -like "FesticalDoomsdayClient*" } |
     Select-Object FullName, @{ Name = "MB"; Expression = { [math]::Round($_.Length / 1MB, 1) } }

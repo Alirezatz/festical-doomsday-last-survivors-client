@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace FesticalDoomsday.Client.Backend;
 
 /// <summary>One row of the game's <c>CityTradingpostLv</c> config.</summary>
@@ -35,7 +37,7 @@ public sealed class TradingPostLevel
 /// </summary>
 public static class TradingPostLevels
 {
-    private static readonly TradingPostLevel[] Rows =
+    private static readonly TradingPostLevel[] CompiledRows =
     [
         Row(1, 2_500_000, 5_000_000, 300, 0, 20_000),
         Row(2, 3_750_000, 7_500_000, 290, 0, 50_000),
@@ -64,8 +66,133 @@ public static class TradingPostLevels
         Row(25, 100_000_000, 200_000_000, 80, 1_000, 5_000_000)
     ];
 
-    private static readonly Dictionary<uint, TradingPostLevel> ByLevel =
-        Rows.ToDictionary(row => row.Level);
+    private static readonly TradingPostLevel[] Rows;
+
+    private static readonly Dictionary<uint, TradingPostLevel> ByLevel;
+
+    private static readonly IReadOnlyList<TradingPostLevel> AllRows;
+
+    static TradingPostLevels()
+    {
+        Rows = LoadEffectiveRows();
+        ByLevel = Rows.ToDictionary(row => row.Level);
+        AllRows = Array.AsReadOnly(Rows);
+    }
+
+    /// <summary>The catalog refreshed by Update Client from the installed game client.</summary>
+    public static string RuntimePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "DlsResourceFarm",
+        "trading_post_levels.json");
+
+    /// <summary>
+    /// Runtime copy refreshed by Update Client wins, then the embedded
+    /// snapshot extracted from the game, then the compiled rows above. A
+    /// missing/broken/empty file at any tier falls through to the next.
+    /// </summary>
+    private static TradingPostLevel[] LoadEffectiveRows()
+    {
+        try
+        {
+            if (File.Exists(RuntimePath))
+            {
+                var runtime = ParseRows(File.ReadAllText(RuntimePath));
+                if (runtime is { Length: > 0 })
+                    return runtime;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or JsonException or NotSupportedException)
+        {
+            // Fall through to the embedded snapshot.
+        }
+
+        try
+        {
+            using var stream = typeof(TradingPostLevels).Assembly.GetManifestResourceStream(
+                "FesticalDoomsday.Client.Assets.trading_post_levels.json");
+            if (stream is not null)
+            {
+                using var reader = new StreamReader(stream);
+                var embedded = ParseRows(reader.ReadToEnd());
+                if (embedded is { Length: > 0 })
+                    return embedded;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or JsonException or NotSupportedException)
+        {
+            // Fall through to the compiled rows.
+        }
+
+        return CompiledRows;
+    }
+
+    private static TradingPostLevel[]? ParseRows(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (!document.RootElement.TryGetProperty("levels", out var levels)
+            || levels.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        var rows = new List<TradingPostLevel>();
+        foreach (var entry in levels.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object
+                || !TryGetUInt32(entry, "level", out var level) || level == 0
+                || !TryGetUInt64(entry, "deliveryLoad", out var deliveryLoad)
+                || !TryGetUInt64(entry, "receivingLoad", out var receivingLoad)
+                || !TryGetInt32(entry, "tradingTax", out var tradingTax)
+                || !TryGetInt32(entry, "transportationSpeed", out var transportationSpeed)
+                || !TryGetUInt64(entry, "tradingLoad", out var tradingLoad))
+            {
+                continue;
+            }
+
+            rows.Add(new TradingPostLevel
+            {
+                Level = level,
+                DeliveryLoad = deliveryLoad,
+                ReceivingLoad = receivingLoad,
+                TradingTax = tradingTax,
+                TransportationSpeed = transportationSpeed,
+                TradingLoad = tradingLoad
+            });
+        }
+
+        if (rows.Count == 0)
+            return null;
+
+        // First row wins on a duplicate level, mirroring the other catalogs.
+        return rows.GroupBy(row => row.Level)
+            .Select(group => group.First())
+            .OrderBy(row => row.Level)
+            .ToArray();
+    }
+
+    private static bool TryGetUInt32(JsonElement entry, string name, out uint value)
+    {
+        value = 0;
+        return entry.TryGetProperty(name, out var property)
+            && property.ValueKind == JsonValueKind.Number
+            && property.TryGetUInt32(out value);
+    }
+
+    private static bool TryGetUInt64(JsonElement entry, string name, out ulong value)
+    {
+        value = 0;
+        return entry.TryGetProperty(name, out var property)
+            && property.ValueKind == JsonValueKind.Number
+            && property.TryGetUInt64(out value);
+    }
+
+    private static bool TryGetInt32(JsonElement entry, string name, out int value)
+    {
+        value = 0;
+        return entry.TryGetProperty(name, out var property)
+            && property.ValueKind == JsonValueKind.Number
+            && property.TryGetInt32(out value);
+    }
 
     private static TradingPostLevel Row(uint level, ulong deliveryLoad, ulong receivingLoad,
         int tax, int speed, ulong tradingLoad) => new()
@@ -78,7 +205,8 @@ public static class TradingPostLevels
         TradingLoad = tradingLoad
     };
 
-    public static IReadOnlyList<TradingPostLevel> All => Rows;
+    /// <summary>Every level row. A read-only view: the shared backing array itself is never handed out.</summary>
+    public static IReadOnlyList<TradingPostLevel> All => AllRows;
 
     /// <summary>The row of one level, or null when the server reported a level the game does not have.</summary>
     public static TradingPostLevel? Find(uint level) =>

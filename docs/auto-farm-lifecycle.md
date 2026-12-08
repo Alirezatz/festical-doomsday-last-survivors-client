@@ -58,9 +58,10 @@ no coordinates to target, so the worker parks in `waiting_map`, retries the
 refresh on reconnect, and — after 60 s of silence — reports a hard, actionable
 error status naming the missing piece ("the world region (0x2BBB …)" vs "the
 castle position" vs "the world kingdom") instead of sitting silently forever.
-An Alliance-only session (world unavailable at GameServer login) never gets the
-region; the UI additionally shows an Alliance-only banner and the Save button
-reports that the farm cannot run there.
+Every connection completes the full world handshake at connect time — there is
+no degraded session mode — so when the region has not been announced yet the
+worker simply keeps waiting (and reporting, after 60 s) until the pushes
+arrive, and works as soon as they do.
 
 ## The march entity
 
@@ -118,7 +119,7 @@ what the plan hopes to send.
 ## The plan rules the panel mirrors
 
 1. A hero can lead only one march (server error 5017 otherwise): the plan may not
-   carry the same hero on two active slots, the panel's drag roster grays out
+   carry the same hero on two active slots, the panel's roster grays out
    heroes another slot claims, and `farm_plan` validation rejects duplicates.
    Vehicles are exempt — the same vehicle may carry every march.
 2. A troop stack's count is shared across the active slots: what a slot plans
@@ -208,3 +209,45 @@ level it spawned at; the slot statuses report the real level of the node the mar
 went to. Within that match: known remaining > 0 (nearest) → unknown remaining (null)
 (nearest) → never known-0. An unknown-stock candidate is only used when no
 known-positive match exists, and the choice is logged.
+
+## Live-verified corrections (2026-12-08, GUI session, account 135)
+
+A 16-minute Debug capture from the Avalonia UI (3 slots, ~40 march cycles)
+showed 16 server rejections — **all of them 5017 hero-busy** — plus one
+no-reply timeout that stopped the whole worker. Frame-level tracing of one
+march (`0x285e` move path → `0x2957` stop at the node → `0x2bd6` out-stationed
+→ `0x2957` stop home) pinned the chain:
+
+1. **Premature "returned" at arrival.** The march's arrival stop activated
+   the target, but the node's occupancy in the `0x298D` sync still read free
+   for a few seconds (the sync lags the stationed-in notice). The next
+   reconcile concluded *Returned* ~0.5 s after arrival, mid-gather. Fix:
+   a free sighting concludes *Returned* in Active only after the sync has
+   actually seen the node occupied (`SeenOccupied`) **and** a 20 s arrival
+   grace (`ActiveFreeGrace`) has passed; the home stop / collect report
+   remains the conclusive end otherwise.
+2. **Adoption of the slot's own finishing march.** Right after that
+   premature resolve, the adoption path re-adopted the same node (still
+   reading occupied, owned by us) as a fresh Active machine with no measured
+   travel — its later resolve collapsed the walk-home hold to the 15 s
+   floor while the real walk took ~40 s. Fix: adoption skips the node the
+   slot resolved within the last 3 minutes (`RecentlyResolvedNode`), and
+   `Resolve` takes a caller-supplied travel estimate (castle↔node distance
+   over the learned march speed) for unmeasured machines.
+3. **No march-busy gate.** Nothing stopped a slot from dispatching while its
+   own previous march was still out — the timers were the only guard, and
+   they lost the race above into 5017 (~30% of attempts in the capture; the
+   CLI manual runs never raced this way because a human-paced loop
+   effectively waited for return). Fix: an accepted dispatch registers a
+   per-slot busy entry released only by home evidence (castle stop or the
+   collect report) or a fallback bound (travel + catalog-rate gather +
+   travel + 5 min). Dispatch while busy is skipped locally
+   (`waiting_march_home`), never sent.
+4. **No-reply timeout killed the farm.** A dispatch sent while the previous
+   march was still walking home had its `0x278F` answered ~17 s later (the
+   server apparently completes the creation once the army lands), past the
+   12 s gate — and the timeout set the global unknown flag and stopped the
+   worker for every slot until reconnect. Fix: the gate waits 30 s, and a
+   timeout now unknowns only that slot (`_farmOutcomeUnknownSlots`); the
+   other slots keep farming and a late reply is drained as stale (the
+   adoption path picks the march up if it was accepted).

@@ -1,3 +1,5 @@
+using FesticalDoomsday.Client.Updates;
+
 namespace FesticalDoomsday.Client.Backend;
 
 /// <summary>
@@ -6,6 +8,8 @@ namespace FesticalDoomsday.Client.Backend;
 /// </summary>
 internal static class Opcodes
 {
+    internal const string CompiledClientVersion = "unknown";
+
     public static readonly Dictionary<int, string> Names = new()
     {
         [0x03E9] = "KMsgServerTransfer",
@@ -5597,4 +5601,12 @@ internal static class Opcodes
         [0x3CFF] = "KMsgGs2ClcampIslandCancelViewMistReply",
         [0x3D00] = "KMsgGs2ClcampIslandViewMistNotice",
     };
+
+    static Opcodes()
+    {
+        OpcodeTable.InitializeRuntimeData(Names, CompiledClientVersion);
+        // The protocol layout (connection field numbers) is version-gated
+        // against the opcode client version resolved just above.
+        ProtocolLayout.InitializeRuntimeData();
+    }
 }

@@ -15,105 +15,152 @@ namespace FesticalDoomsday.Client.Backend;
 /// </summary>
 public static class CaptureExtractor
 {
-    /// <summary>Extract the login fields from a capture file.</summary>
+    private sealed record GsCandidate(JsonObject Data, ulong PlayerId, ulong Account, bool ClientToServer, int Order);
+    private sealed record LsRequestCandidate(JsonObject Data, ulong? Account);
+    private sealed record LsReplyCandidate(JsonObject Data, ulong? PlayerId);
+
+    /// <summary>
+    /// Extract the login fields from a capture file. Frames from every login
+    /// attempt are collected first and ONE coherent attempt is selected: the
+    /// GameServer login must have a LoginServer request for the same account,
+    /// and a captured LoginServer reply must name the same player. Mixing
+    /// fields across attempts would produce a file that routes to the wrong
+    /// kingdom or fails the fresh login.
+    /// </summary>
     public static JsonObject? ExtractLogin(string tshark, string pcapPath, Action<string>? log = null)
     {
         var streams = LiveCapture.ReadStreams(tshark, pcapPath);
-        JsonObject? best = null;
-        JsonObject? lsReply = null;
-        JsonObject? lsRequest = null;
+        var gsCandidates = new List<GsCandidate>();
+        var lsRequests = new List<LsRequestCandidate>();
+        var lsReplies = new List<LsReplyCandidate>();
+        var order = 0;
 
         foreach (var stream in streams.OrderBy(item => item.Key).Select(item => item.Value))
         {
             foreach (var side in new[] { "a", "b" })
             {
-                var blob = side == "a" ? stream.DataA : stream.DataB;
-                if (blob.Length == 0)
+                var runs = side == "a" ? stream.RunsA : stream.RunsB;
+                if (runs.Count == 0)
                     continue;
                 var peer = side == "a" ? stream.B : stream.A;
-                foreach (var (opcode, body) in LiveCapture.DecodeStream(blob, log))
+                foreach (var blob in runs)
                 {
-                    if (opcode == Protocol.LsLoginReq)
+                    foreach (var (opcode, body) in LiveCapture.DecodeStream(blob, log))
                     {
-                        List<PbField> fields;
-                        try
+                        if (opcode == Protocol.LsLoginReq)
                         {
-                            fields = Protocol.Parse(body);
-                        }
-                        catch (ProtocolError)
-                        {
-                            continue;
-                        }
+                            List<PbField> fields;
+                            try
+                            {
+                                fields = Protocol.Parse(body);
+                            }
+                            catch (ProtocolError)
+                            {
+                                continue;
+                            }
 
-                        if (!Protocol.LooksLikeLsRequest(fields))
-                            continue;
-                        lsRequest = BuildLsRequest(Protocol.LsLoginFieldsOf(fields));
-                        // The LoginServer the client actually talked to.
-                        lsRequest["login_server"] = $"{peer.Ip}:{peer.Port}";
-                    }
-                    else if (opcode == Protocol.LsLoginReply && lsReply is null)
-                    {
-                        List<PbField> fields;
-                        try
-                        {
-                            fields = Protocol.Parse(body);
+                            if (!Protocol.LooksLikeLsRequest(fields))
+                                continue;
+                            var loginFields = Protocol.LsLoginFieldsOf(fields);
+                            var request = BuildLsRequest(loginFields);
+                            // The LoginServer the client actually talked to.
+                            request["login_server"] = $"{peer.Ip}:{peer.Port}";
+                            lsRequests.Add(new LsRequestCandidate(request, loginFields.Account));
                         }
-                        catch (ProtocolError)
+                        else if (opcode == Protocol.LsLoginReply)
                         {
-                            continue;
-                        }
+                            List<PbField> fields;
+                            try
+                            {
+                                fields = Protocol.Parse(body);
+                            }
+                            catch (ProtocolError)
+                            {
+                                continue;
+                            }
 
-                        if (!Protocol.LooksLikeLsReply(fields))
-                            continue;
-                        lsReply = BuildLsReply(Protocol.ParseLsLoginReply(body));
-                    }
-                    else if (opcode == Protocol.GsLogin)
-                    {
-                        List<PbField> fields;
-                        try
-                        {
-                            fields = Protocol.Parse(body);
+                            if (!Protocol.LooksLikeLsReply(fields))
+                                continue;
+                            var reply = Protocol.ParseLsLoginReply(body);
+                            lsReplies.Add(new LsReplyCandidate(BuildLsReply(reply), reply.PlayerId));
                         }
-                        catch (ProtocolError)
+                        else if (opcode == Protocol.GsLogin)
                         {
-                            continue;
-                        }
+                            List<PbField> fields;
+                            try
+                            {
+                                fields = Protocol.Parse(body);
+                            }
+                            catch (ProtocolError)
+                            {
+                                continue;
+                            }
 
-                        if (!Protocol.LooksLikeGsLogin(fields))
-                            continue;
-                        var session = Protocol.DecodeText(Protocol.GetBytes(fields, 3));
-                        if (session is null || best is not null)
-                            continue;
-                        var account = Protocol.Get(fields, 2);
-                        if (account is null || account.Varint == 0)
-                            account = Protocol.Get(fields, 1);
-                        best = new JsonObject
-                        {
-                            ["game_server"] = $"{peer.Ip}:{peer.Port}",
-                            ["f3"] = session,
-                            ["account"] = account is { IsVarint: true } ? JsonValue.Create(account.Varint) : null,
-                            ["player_id"] = Protocol.Get(fields, 1) is { IsVarint: true } player
-                                ? JsonValue.Create(player.Varint)
-                                : null,
-                            ["device_id"] = ToJsonValue(Protocol.Get(fields, 9)),
-                            ["version"] = VersionText(Protocol.Get(fields, 10))
-                        };
+                            if (!Protocol.LooksLikeGsLogin(fields))
+                                continue;
+                            // Strict UTF-8: a session with replacement
+                            // characters in it is a corrupted/false frame.
+                            // Field numbers follow MsgCL2GSLoginRequest in the
+                            // runtime layout (compiled defaults shown).
+                            const string gsLogin = "MsgCL2GSLoginRequest";
+                            var session = Protocol.DecodeTextStrict(
+                                Protocol.GetBytes(fields, Protocol.LayoutField(gsLogin, "LoginSession", 3)));
+                            var playerId = Protocol.Get(fields, Protocol.LayoutField(gsLogin, "PlayerId", 1)) is { IsVarint: true } player ? player.Varint : 0;
+                            var accountField = Protocol.Get(fields, Protocol.LayoutField(gsLogin, "Account", 2));
+                            var account = accountField is { IsVarint: true } && accountField.Varint != 0
+                                ? accountField.Varint
+                                : playerId;
+                            if (session is null || playerId == 0 || account == 0)
+                                continue;
+                            gsCandidates.Add(new GsCandidate(new JsonObject
+                            {
+                                ["game_server"] = $"{peer.Ip}:{peer.Port}",
+                                ["f3"] = session,
+                                ["account"] = JsonValue.Create(account),
+                                ["player_id"] = JsonValue.Create(playerId),
+                                ["device_id"] = ToJsonValue(Protocol.Get(fields, Protocol.LayoutField(gsLogin, "Udid", 9))),
+                                ["version"] = VersionText(Protocol.Get(fields, Protocol.LayoutField(gsLogin, "ClientVersion", 10)))
+                            }, playerId, account, ClientToServer: side == "a", order++));
+                        }
                     }
                 }
             }
         }
 
-        if (best is null)
-            return null;
-        if (lsReply is not null)
-            best["ls_reply"] = lsReply;
-        if (lsRequest is not null)
+        // One coherent attempt: matching LS request is mandatory; a matching
+        // LS reply, client→server direction, then capture order break ties.
+        GsCandidate? best = null;
+        LsRequestCandidate? bestRequest = null;
+        LsReplyCandidate? bestReply = null;
+        var bestScore = -1;
+        foreach (var candidate in gsCandidates)
         {
-            best["ls_request"] = lsRequest;
-            best["web_session"] = lsRequest["web_session"]?.DeepClone();
+            var request = lsRequests.FirstOrDefault(item => item.Account == candidate.Account);
+            if (request is null)
+                continue;
+            var reply = lsReplies.FirstOrDefault(item => item.PlayerId == candidate.PlayerId);
+            var score = (reply is not null ? 2 : 0) + (candidate.ClientToServer ? 1 : 0);
+            if (score > bestScore)
+            {
+                best = candidate;
+                bestRequest = request;
+                bestReply = reply;
+                bestScore = score;
+            }
         }
 
-        return best;
+        if (best is null)
+            return null;
+        var result = best.Data;
+        if (bestReply is not null)
+            result["ls_reply"] = bestReply.Data;
+        if (bestRequest is not null)
+        {
+            result["ls_request"] = bestRequest.Data;
+            result["web_session"] = bestRequest.Data["web_session"]?.DeepClone();
+        }
+
+        return result;
     }
 
     private static string VersionText(PbField? field)
@@ -143,7 +190,7 @@ public static class CaptureExtractor
         var allowed = new HashSet<string>
         {
             "account", "web_session", "udid", "game_id",
-            "language", "area_id", "camp_id", "mac", "ai_robot"
+            "language", "area_id", "camp_id", "mac", "ai_robot", "be_managed_id"
         };
         var source = new Dictionary<string, JsonNode?>
         {
@@ -188,13 +235,28 @@ public static class CaptureExtractor
         var directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
+        SweepStaleTemporaryFiles(directory);
         var temporaryPath = Path.Combine(directory ?? string.Empty,
             $".capture_f3_{Guid.NewGuid():N}.tmp");
         try
         {
             var options = new JsonSerializerOptions { WriteIndented = true };
-            File.WriteAllText(temporaryPath, data.ToJsonString(options) + "\n",
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var streamOptions = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None
+            };
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var stream = new FileStream(temporaryPath, streamOptions))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+            {
+                writer.Write(data.ToJsonString(options) + "\n");
+                writer.Flush();
+                stream.Flush(flushToDisk: true);
+            }
+
             File.Move(temporaryPath, path, overwrite: true);
         }
         catch
@@ -205,6 +267,25 @@ public static class CaptureExtractor
         }
 
         return path;
+    }
+
+    /// <summary>Remove credential-bearing temp files orphaned by a killed extraction.</summary>
+    private static void SweepStaleTemporaryFiles(string? directory)
+    {
+        if (string.IsNullOrEmpty(directory))
+            return;
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddMinutes(-10);
+            foreach (var stale in Directory.EnumerateFiles(directory, ".capture_f3_*.tmp"))
+            {
+                if (File.GetLastWriteTimeUtc(stale) < cutoff)
+                    File.Delete(stale);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+        }
     }
 
     /// <summary>
