@@ -25,6 +25,7 @@ public sealed class AllianceTechLevelDefinition
 public sealed class AllianceTechDefinition
 {
     public uint Id { get; init; }
+    public string Name { get; init; } = string.Empty;
     public uint MaxLv { get; init; }
 
     /// <summary>The panel tab (1 development, 2 territory, 3 warfare).</summary>
@@ -34,6 +35,8 @@ public sealed class AllianceTechDefinition
     public uint ScienceType { get; init; }
 
     public bool IsSkill => ScienceType == 2;
+    /// <summary>The post-skill Sustained Battle node can receive donations repeatedly.</summary>
+    public bool IsRepeatable => Id == AllianceTechCatalog.SustainedBattleTechnologyId;
 
     internal Dictionary<uint, AllianceTechLevelDefinition> LevelsByNumber { get; init; } = new();
 
@@ -55,6 +58,9 @@ public sealed class AllianceTechDefinition
 /// </summary>
 public static class AllianceTechCatalog
 {
+    // The game data's only zero-progress node is the repeatable Sustained Battle track.
+    public const uint SustainedBattleTechnologyId = 25001;
+
     private static readonly Dictionary<uint, AllianceTechDefinition> Techs;
 
     /// <summary>Stored normal donation chances at most (game parameter GuildTech index 4).</summary>
@@ -79,6 +85,14 @@ public static class AllianceTechCatalog
         Techs.Values.OrderBy(tech => tech.Id).ToList();
 
     public static AllianceTechDefinition? Find(uint techId) => Techs.GetValueOrDefault(techId);
+
+    public static string NameOf(uint techId)
+    {
+        var name = Find(techId)?.Name;
+        if (!string.IsNullOrWhiteSpace(name))
+            return name;
+        return techId == SustainedBattleTechnologyId ? "Sustained Battle" : $"#{techId}";
+    }
 
     /// <summary>
     /// How many normal donation chances the account can spend right now: the
@@ -112,12 +126,42 @@ public static class AllianceTechCatalog
             ? LoadFrom(() => File.OpenRead(RuntimePath))
             : null;
         if (runtime is { Techs.Count: > 0 })
+        {
+            var embedded = LoadEmbedded();
+            if (embedded is not null)
+            {
+                foreach (var (id, fallback) in embedded.Techs)
+                {
+                    if (!runtime.Techs.TryGetValue(id, out var current))
+                    {
+                        runtime.Techs[id] = fallback;
+                    }
+                    else if (string.IsNullOrWhiteSpace(current.Name))
+                    {
+                        var named = new AllianceTechDefinition
+                        {
+                            Id = current.Id,
+                            Name = fallback.Name,
+                            MaxLv = current.MaxLv,
+                            Index = current.Index,
+                            ScienceType = current.ScienceType
+                        };
+                        foreach (var (level, definition) in current.LevelsByNumber)
+                            named.LevelsByNumber[level] = definition;
+                        runtime.Techs[id] = named;
+                    }
+                }
+            }
             return runtime;
-        return LoadFrom(() => typeof(AllianceTechCatalog).Assembly.GetManifestResourceStream(
-            "FesticalDoomsday.Client.Assets.alliance_tech_catalog.json"))
+        }
+        return LoadEmbedded()
             ?? runtime
             ?? new LoadedCatalog(new Dictionary<uint, AllianceTechDefinition>(), 0, 0);
     }
+
+    private static LoadedCatalog? LoadEmbedded() =>
+        LoadFrom(() => typeof(AllianceTechCatalog).Assembly.GetManifestResourceStream(
+            "FesticalDoomsday.Client.Assets.alliance_tech_catalog.json"));
 
     private static LoadedCatalog? LoadFrom(Func<Stream?> open)
     {
@@ -157,6 +201,7 @@ public static class AllianceTechCatalog
                 var definition = new AllianceTechDefinition
                 {
                     Id = id,
+                    Name = ReadString(techElement, "name"),
                     MaxLv = ReadUInt(techElement, "maxLv"),
                     Index = ReadUInt(techElement, "index"),
                     ScienceType = ReadUInt(techElement, "scienceType")
@@ -197,6 +242,11 @@ public static class AllianceTechCatalog
 
     private static ulong ReadULong(JsonElement element, string property) =>
         element.TryGetProperty(property, out var value) && value.TryGetUInt64(out var parsed) ? parsed : 0;
+
+    private static string ReadString(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
 
     private static long ReadLong(JsonElement element, string property) =>
         element.TryGetProperty(property, out var value) && value.TryGetInt64(out var parsed) ? parsed : 0;

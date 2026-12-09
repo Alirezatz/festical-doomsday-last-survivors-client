@@ -715,6 +715,8 @@ public class ProtocolTests
         Assert.Equal(3u, elits.Level(1)!.ResourceId);
         Assert.Equal(500UL, elits.Level(1)!.ResourceAmount);
         Assert.True(AllianceTechCatalog.Find(24006)!.IsSkill);
+        Assert.Equal("Sustained Battle",
+            AllianceTechCatalog.NameOf(AllianceTechCatalog.SustainedBattleTechnologyId));
     }
 
     [Fact]

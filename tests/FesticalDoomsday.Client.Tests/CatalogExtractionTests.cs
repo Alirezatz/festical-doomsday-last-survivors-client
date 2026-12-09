@@ -115,6 +115,9 @@ public class CatalogExtractionTests
             {
                 Assert.True(alliance.RootElement.GetProperty("techs").GetArrayLength() > 0);
                 Assert.True(alliance.RootElement.GetProperty("maxChances").GetInt64() > 0);
+                Assert.Contains(alliance.RootElement.GetProperty("techs").EnumerateArray(),
+                    tech => tech.GetProperty("id").GetInt64() == AllianceTechCatalog.SustainedBattleTechnologyId &&
+                            tech.GetProperty("name").GetString() == "Sustained Battle");
             }
 
             using (var farm = Read("farm_catalog.json"))

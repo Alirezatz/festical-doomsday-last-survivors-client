@@ -18,6 +18,10 @@ public sealed record HeroUpgradeRecord(DateTime AtUtc, ulong HeroId, uint FromLe
 /// <summary>One Alliance Fort claim and the resources the server actually paid.</summary>
 public sealed record AllianceFortClaimRecord(DateTime AtUtc, IReadOnlyList<ResourceGrant> Resources);
 
+/// <summary>One technology's donation total from the latest Alliance Technology pass.</summary>
+public sealed record AllianceTechDonationRecord(
+    DateTime AtUtc, uint TechId, string TechName, uint Level, bool IsSkill, int Count);
+
 /// <summary>Point-in-time copy of everything <see cref="SessionStats"/> tracked.</summary>
 public sealed record SessionStatsSnapshot(
     DateTime? ConnectedAtUtc,
@@ -40,7 +44,8 @@ public sealed record SessionStatsSnapshot(
     IReadOnlyList<HeroUpgradeRecord> HeroUpgrades,
     int AllianceFortClaimCount,
     IReadOnlyList<ResourceGrant> AllianceFortTotals,
-    IReadOnlyList<AllianceFortClaimRecord> RecentAllianceFortClaims);
+    IReadOnlyList<AllianceFortClaimRecord> RecentAllianceFortClaims,
+    IReadOnlyList<AllianceTechDonationRecord> AllianceTechDonations);
 
 /// <summary>
 /// Per-session statistics of one account, from the moment its first base
@@ -79,6 +84,7 @@ public sealed class SessionStats
     private readonly Dictionary<(uint ResType, uint SubType), ulong> _allianceFortTotals = new();
     private readonly List<AllianceFortClaimRecord> _recentAllianceFortClaims = [];
     private int _allianceFortClaimCount;
+    private readonly List<AllianceTechDonationRecord> _allianceTechDonations = [];
 
     /// <summary>Forget everything (disconnect / fresh session).</summary>
     public void Reset()
@@ -103,6 +109,44 @@ public sealed class SessionStats
             _allianceFortTotals.Clear();
             _recentAllianceFortClaims.Clear();
             _allianceFortClaimCount = 0;
+            _allianceTechDonations.Clear();
+        }
+    }
+
+    /// <summary>Start a new pass; its successful donations replace the prior pass in the statistics.</summary>
+    public void BeginAllianceTechPass()
+    {
+        lock (_lock)
+            _allianceTechDonations.Clear();
+    }
+
+    /// <summary>Aggregate successful donation chances by technology for the latest pass.</summary>
+    public void NoteAllianceTechDonation(
+        uint techId, string techName, uint level, bool isSkill, uint count, DateTime nowUtc)
+    {
+        if (count == 0)
+            return;
+
+        lock (_lock)
+        {
+            var index = _allianceTechDonations.FindIndex(donation =>
+                donation.TechId == techId && donation.IsSkill == isSkill);
+            if (index < 0)
+            {
+                _allianceTechDonations.Add(new AllianceTechDonationRecord(
+                    nowUtc, techId, techName, level, isSkill, (int)Math.Min(count, int.MaxValue)));
+                return;
+            }
+
+            var existing = _allianceTechDonations[index];
+            var added = (int)Math.Min(count, int.MaxValue);
+            _allianceTechDonations[index] = existing with
+            {
+                Level = level,
+                Count = existing.Count > int.MaxValue - added
+                    ? int.MaxValue
+                    : existing.Count + added
+            };
         }
     }
 
@@ -282,7 +326,8 @@ public sealed class SessionStats
                         Value = pair.Value
                     })
                     .ToArray(),
-                _recentAllianceFortClaims.ToArray());
+                _recentAllianceFortClaims.ToArray(),
+                _allianceTechDonations.ToArray());
         }
     }
 }

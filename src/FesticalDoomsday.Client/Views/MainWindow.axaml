@@ -504,6 +504,13 @@
                                                 Classes.connecting="{Binding IsConnecting}"
                                                 Content="{Binding ActionText}"
                                                 Click="AccountConnection_Click" />
+                                        <Button Tag="{Binding}" HorizontalAlignment="Stretch"
+                                                Classes="secondary" Margin="0,6,0,0"
+                                                Content="{loc:Loc Key=AllianceTechDonateOne}"
+                                                IsEnabled="{Binding IsConnected}"
+                                                AutomationProperties.Name="{loc:Loc Key=AllianceTechDonateOne}"
+                                                ToolTip.Tip="{loc:Loc Key=AllianceTechDonateOneTip}"
+                                                Click="AllianceTechDonateOne_Click" />
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>

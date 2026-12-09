@@ -3,8 +3,8 @@
         xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
         x:Class="FesticalDoomsday.Client.Views.AllianceTechnologyWindow"
         Title="{loc:Loc Key=AllianceTechnology}"
-        Width="520" Height="300"
-        MinWidth="440" MinHeight="260"
+        Width="760" Height="680"
+        MinWidth="520" MinHeight="440" MaxHeight="900"
         SystemDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
@@ -15,7 +15,7 @@
          shape of the window itself because there is no window border. -->
     <Border CornerRadius="16" ClipToBounds="True"
             Background="{StaticResource WindowBackgroundBrush}">
-    <Grid Margin="20" RowDefinitions="Auto,14,*,12,Auto">
+    <Grid Margin="20" RowDefinitions="Auto,12,Auto,12,*,12,Auto">
 
         <!-- ===== header ===== -->
         <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
@@ -38,19 +38,30 @@
                     ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
         </Grid>
 
-        <!-- ===== the one switch ===== -->
         <Border Grid.Row="2" Background="{StaticResource CardGradientBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="14" Padding="16,12">
+            <CheckBox x:Name="AllianceTechCheck" Content="{loc:Loc Key=AllianceTechDonate}"
+                      AutomationProperties.Name="{loc:Loc Key=AllianceTechDonate}"
+                      ToolTip.Tip="{loc:Loc Key=AllianceTechnologyTip}" />
+        </Border>
+
+        <!-- ===== live account and technology state ===== -->
+        <Border Grid.Row="4" Background="{StaticResource CardGradientBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                 CornerRadius="14" Padding="16,14">
-            <StackPanel Spacing="12">
-                <CheckBox x:Name="AllianceTechCheck" Content="{loc:Loc Key=AllianceTechDonate}"
-                          AutomationProperties.Name="{loc:Loc Key=AllianceTechDonate}"
-                          ToolTip.Tip="{loc:Loc Key=AllianceTechnologyTip}" />
-            </StackPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="{loc:Loc Key=AllianceTechLiveStatus}" FontSize="13" FontWeight="Bold"
+                               Foreground="{StaticResource InkBrush}" />
+                    <TextBlock x:Name="StatusText" Classes="caption" FontSize="12"
+                               TextWrapping="Wrap" FontFamily="Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono" />
+                </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <!-- ===== apply: always in reach, under the card ===== -->
-        <Border Grid.Row="4" Background="{StaticResource CardGradientBrush}"
+        <Border Grid.Row="6" Background="{StaticResource CardGradientBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                 CornerRadius="14" Padding="14,11">
             <Grid HorizontalAlignment="Right">

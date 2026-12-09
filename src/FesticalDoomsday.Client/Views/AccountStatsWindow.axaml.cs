@@ -190,6 +190,9 @@ public partial class AccountStatsWindow : Window
             AllianceFortClaimsText.Text = lines.ToString().TrimEnd();
         }
 
+        // ---- Latest Alliance Technology donation pass ----------------------
+        AllianceTechDonationsText.Text = AllianceTechDonationLines(stats);
+
         // ---- Upgrades --------------------------------------------------------
         UpgradesText.Text = UpgradeLines(stats, "upgrades", upgrade =>
         {
@@ -216,6 +219,30 @@ public partial class AccountStatsWindow : Window
                 name = $"#{GetUlong(upgrade, "hero_id")}";
             return $"{name}: {GetUlong(upgrade, "from_level")} → {GetUlong(upgrade, "level")}";
         });
+    }
+
+    private string AllianceTechDonationLines(JsonElement stats)
+    {
+        var donations = GetArray(stats, "alliance_tech_donations");
+        if (donations.Count == 0)
+            return Text("StatsNoData");
+
+        var lines = new StringBuilder();
+        foreach (var donation in donations)
+        {
+            var name = GetString(donation, "tech_name");
+            if (string.IsNullOrWhiteSpace(name))
+                name = $"#{GetUlong(donation, "tech_id")}";
+            var skill = GetBool(donation, "is_skill");
+            var detail = Localizer.Instance.Format("StatsAllianceTechDonationLine",
+                Num(GetUlong(donation, "count")),
+                name,
+                GetUlong(donation, "level"),
+                skill ? $" · {Text("StatsSkill")}" : string.Empty);
+            lines.AppendLine($"{FormatTime(GetString(donation, "t"))}  {detail}");
+        }
+
+        return lines.ToString().TrimEnd();
     }
 
     /// <summary>Newest-first "HH:mm:ss  subject: from → to" lines for one upgrade array.</summary>
@@ -366,6 +393,9 @@ public partial class AccountStatsWindow : Window
 
     private static ulong GetUlong(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetUInt64(out var number) ? number : 0;
+
+    private static bool GetBool(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static long GetLong(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetInt64(out var number) ? number : 0;

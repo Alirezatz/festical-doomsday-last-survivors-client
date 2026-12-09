@@ -135,6 +135,18 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Latest Alliance Technology donation pass -->
+                    <Border Background="{StaticResource CardGradientBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            CornerRadius="14" Padding="16,14">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="{loc:Loc Key=StatsAllianceTechDonations}" FontWeight="Bold" FontSize="13"
+                                       Foreground="{StaticResource InkBrush}" />
+                            <TextBlock x:Name="AllianceTechDonationsText" FontSize="12" TextWrapping="Wrap"
+                                       FontFamily="Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- Power changes and upgrades -->
                     <Grid ColumnDefinitions="*,8,*">
                         <Border Background="{StaticResource CardGradientBrush}"

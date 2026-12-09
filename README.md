@@ -2,7 +2,7 @@
 
 A multi-account manager for **Doomsday: Last Survivors** (also known as *Festical Doomsday: Last Survivors*).
 
-**Version 4.0.0** — the version is shown next to the title in the main window.
+**Version 4.0.1** — the version is shown next to the title in the main window.
 
 One window holds every account you own: connect them all at once, run alliance actions across them, watch a single shared log, and keep each session on its own server route. The game protocol, the raw TCP client, the edge-server routing and the capture decoder are all written from scratch in C# — there is no third-party game library involved.
 

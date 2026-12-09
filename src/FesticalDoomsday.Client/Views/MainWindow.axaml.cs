@@ -227,6 +227,27 @@ public partial class MainWindow : Window
         _ = ConnectAccountAsync(account, GetCustomServerHostForConnection());
     }
 
+    private void AllianceTechDonateOne_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account } || !account.IsConnected)
+            return;
+        if (_allianceTechEnabled)
+        {
+            AddLog($"{account.Name}: {Localizer.Instance["AllianceTechOneBlockedByAuto"]}", "warn");
+            return;
+        }
+
+        if (TrySendToBackend(account, new
+            {
+                action = "alliance_tech_donate",
+                account = account.CapturePath,
+                count = 1
+            }))
+        {
+            AddLog(Localizer.Instance.Format("AllianceTechOneRequested", account.Name));
+        }
+    }
+
     private async void RemoveAccount_Click(object? sender, RoutedEventArgs e)
     {
         if (_guildActionRunning || _bulkConnectRunning || _disconnectAllRunning)
@@ -1507,11 +1528,30 @@ public partial class MainWindow : Window
         };
         _allianceTechWindow = window;
         window.Show(this);
+        foreach (var account in _accounts.Where(account => account.IsConnected))
+        {
+            TrySendToBackend(account, new
+            {
+                action = "alliance_tech_status",
+                account = account.CapturePath
+            });
+        }
     }
 
     private void OnAllianceTechnologyApply(bool enabled)
     {
         _allianceTechEnabled = enabled;
+        try
+        {
+            EnsureBridge();
+        }
+        catch (Exception ex)
+        {
+            AddLog(Localize($"Could not start the shared backend: {ex.Message}",
+                $"اجرای بک‌اند مشترک ناموفق بود: {ex.Message}"), "error");
+            return;
+        }
+
         TrySendToBackend(null, new
         {
             action = "alliance_tech_set",
@@ -2547,13 +2587,45 @@ public partial class MainWindow : Window
                     var donated = (int)GetNumber(message, "donated");
                     var errors = (int)GetNumber(message, "errors");
                     var techId = GetNumber(message, "tech_id");
+                    var note = GetString(message, "note");
+                    var donationTargetCount = 0;
+                    if (message.TryGetProperty("donations", out var donations) &&
+                        donations.ValueKind == JsonValueKind.Array)
+                    {
+                        donationTargetCount = donations.GetArrayLength();
+                        foreach (var donation in donations.EnumerateArray())
+                        {
+                            var name = GetString(donation, "tech_name") ??
+                                       $"#{GetNumber(donation, "tech_id")}";
+                            AddLog(prefix + Localizer.Instance.Format("AllianceTechDonationLine",
+                                name,
+                                GetNumber(donation, "count"),
+                                GetNumber(donation, "level"),
+                                donation.TryGetProperty("is_skill", out var isSkill) &&
+                                isSkill.ValueKind == JsonValueKind.True
+                                    ? $" · {Localizer.Instance["StatsSkill"]}"
+                                    : string.Empty), "success");
+                        }
+                    }
                     if (donated > 0 || errors > 0)
                     {
-                        AddLog(prefix + Localizer.Instance.Format("AllianceTechResult",
-                            account.Name, donated, techId), errors > 0 ? "warn" : "info");
+                        AddLog(prefix + (donationTargetCount > 0
+                                ? Localizer.Instance.Format("AllianceTechPassResult",
+                                    account.Name, donated, donationTargetCount)
+                                : Localizer.Instance.Format("AllianceTechResult",
+                                    account.Name, donated, techId)),
+                            errors > 0 ? "warn" : "info");
+                    }
+                    else if (!string.IsNullOrWhiteSpace(note))
+                    {
+                        AddLog(prefix + Localizer.Instance.Format(
+                            "AllianceTechNoDonationResult", account.Name, note), "warn");
                     }
                     return;
                 }
+                case "alliance_tech_status":
+                    _allianceTechWindow?.ApplyStatus(account.CapturePath, account.Name, message);
+                    return;
                 case "growup_state":
                 {
                     var growUpEnabled =

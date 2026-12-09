@@ -140,6 +140,11 @@
                     </Border>
                     <Button Tag="{Binding}" Content="{Binding ActionText}" Click="AccountConnection_Click"
                             Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" />
+                    <Button Tag="{Binding}" Content="{loc:Loc Key=AllianceTechDonateOne}"
+                            ToolTip="{loc:Loc Key=AllianceTechDonateOneTip}"
+                            AutomationProperties.Name="{loc:Loc Key=AllianceTechDonateOne}"
+                            IsEnabled="{Binding IsConnected}" Margin="0,6,0,0"
+                            Click="AllianceTechDonateOne_Click" />
                 </StackPanel>
             </Border>
             <DataTemplate.Triggers>

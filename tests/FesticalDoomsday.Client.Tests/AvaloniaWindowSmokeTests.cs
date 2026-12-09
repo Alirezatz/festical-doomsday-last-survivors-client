@@ -72,6 +72,9 @@ public class AvaloniaWindowSmokeTests
                           { "res_type": 1, "sub_type": 3, "amount": 25000 },
                           { "res_type": 1, "sub_type": 4, "amount": 1000 }
                         ] }
+                      ],
+                      "alliance_tech_donations": [
+                        { "t": "2026-12-07T18:49:00Z", "tech_id": 25001, "tech_name": "Sustained Battle", "level": 1, "is_skill": false, "count": 4 }
                       ]
                     }
                     """);
@@ -90,6 +93,9 @@ public class AvaloniaWindowSmokeTests
                 Assert.Contains(texts, text => text.Contains("From Alliance Fort"));
                 Assert.Contains(texts, text => text.Contains("25,000"));
                 Assert.Contains(texts, text => text.Contains("Alliance Fort claims"));
+                Assert.Contains(texts, text => text.Contains("Last Alliance Technology donations"));
+                Assert.Contains(texts, text => text.Contains("Sustained Battle"));
+                Assert.Contains(texts, text => text.Contains("4 donation(s)"));
             }
             finally
             {
@@ -381,9 +387,41 @@ public class AvaloniaWindowSmokeTests
             {
                 var techCheck = window.FindControl<CheckBox>("AllianceTechCheck");
                 var apply = window.FindControl<Button>("ApplyButton");
+                var status = window.FindControl<TextBlock>("StatusText");
                 Assert.NotNull(techCheck);
                 Assert.NotNull(apply);
+                Assert.NotNull(status);
                 Assert.True(techCheck!.IsChecked);
+
+                using var statusDocument = JsonDocument.Parse("""
+                    {"known":true,"guild_id":101,"guild_name":"[ABC]One",
+                     "marked_id":24001,"marked_name":"Resource Reaping",
+                     "chances_left":3,"techs":[{"id":24001,"name":"Resource Reaping",
+                     "level":0,"max_level":5,"progress":125000,"required":400000,
+                     "remaining":275000,"affordable_chances_to_fill":1,
+                     "can_donate":true,"blocked_reason":"ready"},
+                     {"id":24002,"name":"Effective Deployment","level":null,"max_level":10,
+                     "progress":null,"required":null,"remaining":null,
+                     "affordable_chances_to_fill":null,"can_donate":false,
+                     "blocked_reason":"missing_level_state"}]}
+                    """);
+                window.ApplyStatus("account.json", "Test account", statusDocument.RootElement);
+                window.ApplyStatus("account-2.json", "Second account", statusDocument.RootElement);
+                using var secondAlliance = JsonDocument.Parse("""
+                    {"known":true,"guild_id":202,"guild_name":"[XYZ]Two",
+                     "marked_id":24002,"marked_name":"Effective Deployment",
+                     "chances_left":4,"techs":[{"id":24002,"name":"Effective Deployment",
+                     "level":0,"max_level":10,"progress":1000,"required":400000,
+                     "remaining":399000,"affordable_chances_to_fill":1,
+                     "can_donate":true,"blocked_reason":"ready"}]}
+                    """);
+                window.ApplyStatus("account-3.json", "Third account", secondAlliance.RootElement);
+                Assert.Contains("Resource Reaping", status!.Text);
+                Assert.Contains("125,000/400,000", status.Text);
+                Assert.Contains("progress unavailable", status.Text);
+                Assert.Contains("level data unavailable", status.Text);
+                Assert.Contains("[ABC]One · 2 accounts", status.Text);
+                Assert.Contains("[XYZ]Two · 1 accounts", status.Text);
 
                 bool? applied = null;
                 window.ApplyRequested += enabled => applied = enabled;

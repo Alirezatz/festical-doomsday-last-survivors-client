@@ -46,6 +46,7 @@ public partial class MainWindow : Window
     private object? _giftButtonBackground;
     private object? _giftButtonForeground;
     private bool _allianceTechEnabled;
+    private AllianceTechnologyWindow? _allianceTechWindow;
     private object? _techButtonBackground;
     private object? _techButtonForeground;
     private bool _customServerEnabled;
@@ -451,6 +452,27 @@ public partial class MainWindow : Window
         }
         else
             await ConnectAccountAsync(account);
+    }
+
+    private void AllianceTechDonateOne_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account } || !account.IsConnected)
+            return;
+        if (_allianceTechEnabled)
+        {
+            AddLog($"{account.Name}: {Localizer.Instance["AllianceTechOneBlockedByAuto"]}", "warn");
+            return;
+        }
+
+        if (Send(account, new
+            {
+                action = "alliance_tech_donate",
+                account = account.CapturePath,
+                count = 1
+            }))
+        {
+            AddLog(Localizer.Instance.Format("AllianceTechOneRequested", account.Name));
+        }
     }
 
     private void RemoveAccount_Click(object sender, RoutedEventArgs e)
@@ -975,7 +997,13 @@ public partial class MainWindow : Window
     {
         if (IsBusy)
             return;
+        if (_allianceTechWindow is { } open)
+        {
+            open.Activate();
+            return;
+        }
         var window = new AllianceTechnologyWindow(_allianceTechEnabled) { Owner = this };
+        _allianceTechWindow = window;
         window.ApplyRequested += enabled =>
         {
             _allianceTechEnabled = enabled;
@@ -988,7 +1016,27 @@ public partial class MainWindow : Window
                 AddLog($"{Text("Backend command failed", "ارسال فرمان به بک‌اند ناموفق بود")}: {exception.Message}", "error");
             }
         };
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_allianceTechWindow, window))
+                _allianceTechWindow = null;
+        };
         window.Show();
+        foreach (var account in _accounts.Where(account => account.IsConnected))
+        {
+            try
+            {
+                EnsureBridge().Send(new
+                {
+                    action = "alliance_tech_status",
+                    account = account.CapturePath
+                });
+            }
+            catch (Exception exception)
+            {
+                AddLog($"{account.Name}: {Text("Backend command failed", "ارسال فرمان به بک‌اند ناموفق بود")}: {exception.Message}", "error");
+            }
+        }
     }
 
     private void UpdateAllianceTechButton()
@@ -1654,13 +1702,45 @@ public partial class MainWindow : Window
                     var donated = (int)ReadNumber(message, "donated");
                     var errors = (int)ReadNumber(message, "errors");
                     var techId = ReadNumber(message, "tech_id");
+                    var note = ReadString(message, "note");
+                    var donationTargetCount = 0;
+                    if (message.TryGetProperty("donations", out var donations) &&
+                        donations.ValueKind == JsonValueKind.Array)
+                    {
+                        donationTargetCount = donations.GetArrayLength();
+                        foreach (var donation in donations.EnumerateArray())
+                        {
+                            var name = ReadString(donation, "tech_name") ??
+                                       $"#{ReadNumber(donation, "tech_id")}";
+                            AddLog(prefix + Localizer.Instance.Format("AllianceTechDonationLine",
+                                name,
+                                ReadNumber(donation, "count"),
+                                ReadNumber(donation, "level"),
+                                donation.TryGetProperty("is_skill", out var isSkill) &&
+                                isSkill.ValueKind == JsonValueKind.True
+                                    ? $" · {Localizer.Instance["StatsSkill"]}"
+                                    : string.Empty), "success");
+                        }
+                    }
                     if (donated > 0 || errors > 0)
                     {
-                        AddLog(prefix + Localizer.Instance.Format("AllianceTechResult",
-                            account.Name, donated, techId), errors > 0 ? "warn" : "info");
+                        AddLog(prefix + (donationTargetCount > 0
+                                ? Localizer.Instance.Format("AllianceTechPassResult",
+                                    account.Name, donated, donationTargetCount)
+                                : Localizer.Instance.Format("AllianceTechResult",
+                                    account.Name, donated, techId)),
+                            errors > 0 ? "warn" : "info");
+                    }
+                    else if (!string.IsNullOrWhiteSpace(note))
+                    {
+                        AddLog(prefix + Localizer.Instance.Format(
+                            "AllianceTechNoDonationResult", account.Name, note), "warn");
                     }
                     break;
                 }
+                case "alliance_tech_status":
+                    _allianceTechWindow?.ApplyStatus(account.CapturePath, account.Name, message);
+                    break;
                 case "growup_state":
                 {
                     var growUpEnabled =

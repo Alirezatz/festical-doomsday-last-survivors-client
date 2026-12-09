@@ -692,14 +692,19 @@ public static class CatalogExtractors
     {
         const long guildTechParamType = 39;
 
-        var nodes = new Dictionary<long, (long MaxLv, long Index)>();
+        var strings = PooledStringTable.Read(
+            BundleTableReader.OneBundle(bundleDirectory, "gameconfig_string_en_*.ab"));
+        var nodes = new Dictionary<long, (long MaxLv, long Index, string Name)>();
         foreach (var row in BundleTableReader.TableRows(
                      BundleTableReader.OneBundle(bundleDirectory, "gameconfig_union_science_node_*.ab")))
         {
             var techId = Int(row, "Id");
             if (nodes.ContainsKey(techId))
                 throw new InvalidOperationException($"Duplicate union science node id {techId}.");
-            nodes[techId] = (Int(row, "MaxLv"), Int(row, "Index"));
+            nodes[techId] = (
+                Int(row, "MaxLv"),
+                Int(row, "Index"),
+                PooledStringTable.Resolve(strings, FirstKey(row, "NameKey")));
         }
 
         if (nodes.Count == 0)
@@ -767,7 +772,7 @@ public static class CatalogExtractors
                 : [];
             if (levels.Count == 0)
                 throw new InvalidOperationException($"Technology {techId} has a node row but no level rows.");
-            var (maxLv, index) = nodes[techId];
+            var (maxLv, index, name) = nodes[techId];
             var levelNumbers = levels.Select(level => level["lv"]!.GetValue<long>()).ToList();
             if (!levelNumbers.SequenceEqual(Enumerable.Range(1, checked((int)maxLv)).Select(i => (long)i)))
             {
@@ -778,6 +783,7 @@ public static class CatalogExtractors
             techs.Add(new JsonObject
             {
                 ["id"] = techId,
+                ["name"] = name,
                 ["maxLv"] = maxLv,
                 ["index"] = index,
                 ["scienceType"] = scienceTypeByTech[techId],

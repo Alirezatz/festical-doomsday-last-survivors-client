@@ -126,12 +126,35 @@ public class SessionStatsTests
     }
 
     [Fact]
+    public void AllianceTechnologyDonations_AggregateLatestPassByTechnology()
+    {
+        var stats = new SessionStats();
+        var t0 = new DateTime(2026, 12, 7, 18, 0, 0, DateTimeKind.Utc);
+
+        stats.BeginAllianceTechPass();
+        stats.NoteAllianceTechDonation(25001, "Sustained Battle", 1, false, 3, t0);
+        stats.NoteAllianceTechDonation(25001, "Sustained Battle", 1, false, 2, t0.AddSeconds(5));
+        stats.NoteAllianceTechDonation(25001, "Sustained Battle", 2, false, 2, t0.AddSeconds(10));
+
+        var donation = Assert.Single(stats.Snapshot(t0.AddMinutes(1)).AllianceTechDonations);
+        Assert.Equal("Sustained Battle", donation.TechName);
+        Assert.Equal(7, donation.Count);
+        Assert.Equal(2u, donation.Level);
+        Assert.Equal(t0, donation.AtUtc);
+
+        stats.BeginAllianceTechPass();
+        Assert.Empty(stats.Snapshot(t0.AddMinutes(2)).AllianceTechDonations);
+    }
+
+    [Fact]
     public void Reset_ClearsTheWholeSession()
     {
         var stats = new SessionStats();
         var t0 = new DateTime(2026, 12, 7, 18, 0, 0, DateTimeKind.Utc);
         stats.NotePlayerBase(Base(1000, 5000, 100), t0);
         stats.NoteGatherMarch([Grant(Protocol.FoodSubType, 300)], 1, 2, -1, t0);
+        stats.BeginAllianceTechPass();
+        stats.NoteAllianceTechDonation(25001, "Sustained Battle", 1, false, 1, t0);
 
         stats.Reset();
 
@@ -141,6 +164,7 @@ public class SessionStatsTests
         Assert.Equal(0UL, snapshot.GatheredFood);
         Assert.Empty(snapshot.PowerSamples);
         Assert.Empty(snapshot.RecentGathers);
+        Assert.Empty(snapshot.AllianceTechDonations);
     }
 }
 

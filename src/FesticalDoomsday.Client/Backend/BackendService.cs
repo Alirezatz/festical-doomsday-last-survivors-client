@@ -51,6 +51,7 @@ internal sealed class BackendCommand
         {
             document = JsonDocument.Parse(line);
         }
+
         catch (JsonException)
         {
             return null;
@@ -1346,7 +1347,7 @@ internal sealed class BackendService : IDisposable
         private uint _guildTechResearchTechId;
         private uint _guildTechUsingSkillId;
         private long _guildTechSkillEndTime;
-        private bool _guildTechKnown;
+        private bool _guildTechSnapshotReceived;
         private GuildTechDonateInfoData? _guildTechDonateInfo;
         private TaskCompletionSource<AllianceTechOutcome>? _allianceTechTcs;
         private readonly object _techStepLock = new();
@@ -1533,7 +1534,7 @@ internal sealed class BackendService : IDisposable
                     HandleGiftCollect(command.GiftCollectGeneration);
                     break;
                 case "alliance_tech_donate":
-                    HandleAllianceTechDonate(command.AllianceTechGeneration);
+                    HandleAllianceTechDonate(command.AllianceTechGeneration, command.Count);
                     break;
                 case "alliance_auto_help":
                     SetAllianceAutoHelp(command.Enabled);
@@ -1606,6 +1607,9 @@ internal sealed class BackendService : IDisposable
                     break;
                 case "account_stats":
                     EmitAccountStats();
+                    break;
+                case "alliance_tech_status":
+                    EmitAllianceTechStatus(refreshMarked: true);
                     break;
                 case "farm_recall":
                     RecallFarmMarch(command.SubType.HasValue ? (int)command.SubType.Value : -1);
@@ -2481,6 +2485,8 @@ internal sealed class BackendService : IDisposable
                 });
             }
 
+            var allianceTechDonations = BuildAllianceTechDonationsJson(stats.AllianceTechDonations);
+
             _emit("account_stats", Id, new JsonObject
             {
                 ["known"] = stats.HasBaseline,
@@ -2508,8 +2514,29 @@ internal sealed class BackendService : IDisposable
                 ["hero_upgrades"] = heroUpgrades,
                 ["alliance_fort_claim_count"] = stats.AllianceFortClaimCount,
                 ["alliance_fort_resources"] = allianceFortTotals,
-                ["alliance_fort_claims"] = allianceFortClaims
+                ["alliance_fort_claims"] = allianceFortClaims,
+                ["alliance_tech_donations"] = allianceTechDonations
             });
+        }
+
+        private static JsonArray BuildAllianceTechDonationsJson(
+            IReadOnlyList<AllianceTechDonationRecord> donations)
+        {
+            var result = new JsonArray();
+            foreach (var donation in donations)
+            {
+                result.Add(new JsonObject
+                {
+                    ["t"] = donation.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                    ["tech_id"] = donation.TechId,
+                    ["tech_name"] = donation.TechName,
+                    ["level"] = donation.Level,
+                    ["is_skill"] = donation.IsSkill,
+                    ["count"] = donation.Count
+                });
+            }
+
+            return result;
         }
 
         private void EmitPlayerBase(PlayerBaseInfo? info)
@@ -6501,6 +6528,7 @@ internal sealed class BackendService : IDisposable
             outcome.AllianceFortClaims++;
             outcome.AllianceFortResources.AddRange(rewards);
             EmitAccountStats();
+            EmitAllianceTechStatus();
         }
 
         private void CollectAllianceGifts(GameClient game, GiftCollectOutcome outcome)
@@ -6665,10 +6693,11 @@ internal sealed class BackendService : IDisposable
             return completion.Task.Wait(TimeSpan.FromSeconds(300)) ? completion.Task.Result : null;
         }
 
-        private void HandleAllianceTechDonate(int generation)
+        private void HandleAllianceTechDonate(int generation, uint? maxDonations = null)
         {
             _ = generation; // informational only; the sequence re-reads live state
             var outcome = new AllianceTechOutcome();
+            _stats.BeginAllianceTechPass();
             var game = _game;
             if (game is null)
             {
@@ -6679,7 +6708,7 @@ internal sealed class BackendService : IDisposable
 
             try
             {
-                DonateAllianceTechnology(game, outcome);
+                DonateAllianceTechnology(game, outcome, maxDonations);
             }
             catch (Exception exception) when (exception is IOException or SocketException
                                               or ObjectDisposedException or InvalidOperationException)
@@ -6709,16 +6738,23 @@ internal sealed class BackendService : IDisposable
                 ["errors"] = outcome.Errors,
                 ["chances_left"] = outcome.ChancesLeft,
                 ["tech_id"] = outcome.LastTechId,
-                ["is_skill"] = outcome.LastIsSkill
+                ["is_skill"] = outcome.LastIsSkill,
+                ["donations"] = BuildAllianceTechDonationsJson(
+                    _stats.Snapshot(DateTime.UtcNow).AllianceTechDonations)
             });
 
             if (outcome.Donated > 0 || outcome.Errors > 0)
             {
+                var donations = _stats.Snapshot(DateTime.UtcNow).AllianceTechDonations;
+                var donationSummary = string.Join(", ", donations.Select(donation =>
+                    $"{donation.TechName} × {donation.Count}"));
                 Log($"Alliance Technology: donated {outcome.Donated} time(s)" +
-                    (outcome.LastTechId != 0 ? $" to technology #{outcome.LastTechId}" : "") +
+                    (donationSummary.Length > 0 ? $" ({donationSummary})" : "") +
                     (outcome.ChancesLeft > 0 ? $"; {outcome.ChancesLeft} chance(s) left" : "") +
                     (outcome.Errors > 0 ? $" ({outcome.Errors} failed)" : "") + ".");
             }
+
+            EmitAccountStats();
         }
 
         /// <summary>Send one request and wait for its reply (15 s). Null = timeout or broken connection.</summary>
@@ -6781,7 +6817,7 @@ internal sealed class BackendService : IDisposable
             {
                 lock (_guildTechLock)
                 {
-                    if (_guildTechKnown && _guildTechDonateInfo is not null)
+                    if (_guildTechSnapshotReceived && _guildTechDonateInfo is not null)
                         return true;
                 }
 
@@ -6791,14 +6827,14 @@ internal sealed class BackendService : IDisposable
             }
 
             lock (_guildTechLock)
-                return _guildTechKnown && _guildTechDonateInfo is not null;
+                return _guildTechSnapshotReceived && _guildTechDonateInfo is not null;
         }
 
         private GuildTechSnapshot? SnapshotGuildTech()
         {
             lock (_guildTechLock)
             {
-                if (!_guildTechKnown || _guildTechDonateInfo is null)
+                if (!_guildTechSnapshotReceived || _guildTechDonateInfo is null)
                     return null;
                 return new GuildTechSnapshot(
                     new Dictionary<uint, GuildTechInfoData>(_guildTechInfos),
@@ -6810,6 +6846,141 @@ internal sealed class BackendService : IDisposable
                     _guildTechSkillEndTime,
                     _guildTechDonateInfo);
             }
+        }
+
+        private void EmitAllianceTechStatus(bool refreshMarked = false)
+        {
+            var snapshot = SnapshotGuildTech();
+            var guild = GetGuildState();
+            if (refreshMarked && snapshot is not null && snapshot.RecommendedId != 0 &&
+                !snapshot.Techs.ContainsKey(snapshot.RecommendedId))
+            {
+                AwaitAllianceTechStep(() =>
+                    Protocol.BuildGuildTechInfoRequest(snapshot.RecommendedId));
+                snapshot = SnapshotGuildTech();
+            }
+
+            if (snapshot is null)
+            {
+                _emit("alliance_tech_status", Id, new JsonObject
+                {
+                    ["known"] = false,
+                    ["guild_known"] = guild.Known,
+                    ["guild_id"] = guild.GuildId is null ? null : JsonValue.Create(guild.GuildId.Value),
+                    ["guild_name"] = guild.DisplayName,
+                    ["techs"] = new JsonArray()
+                });
+                return;
+            }
+
+            var nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var chances = AllianceTechCatalog.AvailableChances(snapshot.DonateInfo, nowUnix);
+            var rows = new JsonArray();
+            foreach (var definition in AllianceTechCatalog.All
+                         .OrderBy(tech => tech.Index)
+                         .ThenBy(tech => tech.Id))
+            {
+                var info = snapshot.Techs.GetValueOrDefault(definition.Id);
+                var skillInfo = snapshot.Skills.GetValueOrDefault(definition.Id);
+                var isSkill = definition.IsSkill;
+                var nextLevel = definition.IsRepeatable ? 1u : info is null ? 0u : info.Level + 1;
+                var next = nextLevel == 0 ? null : definition.Level(nextLevel);
+                var currentProgress = isSkill ? skillInfo?.Energy : info?.Points;
+                var requiredProgress = next?.DonationProgress ?? 0;
+                var remainingProgress = currentProgress is { } progress
+                    ? Math.Max(0, requiredProgress - progress)
+                    : 0;
+                var donationLevel = DonatableGuildTechLevel(snapshot, definition.Id, isSkill, nowUnix);
+                var resourceOwned = next is null ? null : BasicResourceAmount(next.ResourceId);
+                int? chancesToFill = next is null || next.ResourceAmount == 0 || currentProgress is null
+                    ? null
+                    : (int)Math.Min(int.MaxValue,
+                        Math.Ceiling(remainingProgress / (double)next.ResourceAmount));
+                var affordableChances = chancesToFill;
+                if (affordableChances is not null && resourceOwned is { } owned)
+                {
+                    affordableChances = Math.Min(affordableChances.Value,
+                        (int)Math.Min(int.MaxValue, owned / next!.ResourceAmount));
+                }
+
+                var blockReason = GuildTechDonationBlockReason(
+                    snapshot, definition, info, skillInfo, nowUnix);
+                rows.Add(new JsonObject
+                {
+                    ["id"] = definition.Id,
+                    ["name"] = AllianceTechCatalog.NameOf(definition.Id),
+                    ["tab"] = definition.Index,
+                    ["is_skill"] = isSkill,
+                    ["is_marked"] = definition.Id == snapshot.RecommendedId,
+                    ["is_recommended_skill"] = definition.Id == snapshot.RecommendedId &&
+                                               snapshot.RecommendedIsSkill,
+                    ["level"] = info is null ? null : JsonValue.Create(info.Level),
+                    ["max_level"] = definition.MaxLv,
+                    ["next_level"] = nextLevel == 0 ? null : JsonValue.Create(nextLevel),
+                    ["progress"] = currentProgress is null ? null : JsonValue.Create(currentProgress.Value),
+                    ["required"] = next is null ? null : JsonValue.Create(requiredProgress),
+                    ["remaining"] = currentProgress is null || next is null
+                        ? null
+                        : JsonValue.Create(remainingProgress),
+                    ["resource_id"] = next?.ResourceId,
+                    ["resource_per_chance"] = next?.ResourceAmount,
+                    ["chances_to_fill"] = chancesToFill,
+                    ["affordable_chances_to_fill"] = affordableChances,
+                    ["can_donate"] = donationLevel > 0,
+                    ["blocked_reason"] = blockReason
+                });
+            }
+
+            var markedName = AllianceTechCatalog.NameOf(snapshot.RecommendedId);
+            _emit("alliance_tech_status", Id, new JsonObject
+            {
+                ["known"] = true,
+                ["marked_id"] = snapshot.RecommendedId,
+                ["marked_name"] = snapshot.RecommendedId == 0 ? string.Empty : markedName,
+                ["marked_is_skill"] = snapshot.RecommendedIsSkill,
+                ["chances_left"] = chances,
+                ["guild_known"] = guild.Known,
+                ["guild_id"] = guild.GuildId is null ? null : JsonValue.Create(guild.GuildId.Value),
+                ["guild_name"] = guild.DisplayName,
+                ["techs"] = rows
+            });
+        }
+
+        private static string GuildTechDonationBlockReason(
+            GuildTechSnapshot snapshot,
+            AllianceTechDefinition definition,
+            GuildTechInfoData? info,
+            GuildTechSkillData? skillInfo,
+            long nowUnix)
+        {
+            if (info is null)
+                return "missing_level_state";
+            if (definition.IsSkill && skillInfo is null)
+                return "missing_skill_state";
+            if (!definition.IsRepeatable && info.Level >= definition.MaxLv)
+                return "max_level";
+
+            var level = definition.IsRepeatable ? definition.Level(1) : definition.NextLevel(info.Level);
+            if (level is null)
+                return "max_level";
+            if (!definition.IsSkill && definition.Id == snapshot.ResearchTechId)
+                return "researching";
+            if (definition.IsSkill && definition.Id == snapshot.UsingSkillId &&
+                snapshot.SkillEndTime > nowUnix)
+            {
+                return "skill_active";
+            }
+
+            var progress = definition.IsSkill ? skillInfo!.Energy : info.Points;
+            if (level.DonationProgress > 0 && progress >= level.DonationProgress)
+                return "full";
+            if (level.Requires.Any(requirement =>
+                    (snapshot.Techs.GetValueOrDefault(requirement.TechId)?.Level ?? 0) < requirement.Level))
+            {
+                return "prerequisites";
+            }
+
+            return "ready";
         }
 
         private static bool ResolveGuildTechIsSkill(
@@ -6825,8 +6996,8 @@ internal sealed class BackendService : IDisposable
         }
 
         /// <summary>
-        /// The level a donation to this technology must name (current + 1),
-        /// or 0 when the technology cannot receive donations right now —
+        /// The next level to name (current + 1, or level 1 for a repeatable
+        /// node), or 0 when the technology cannot receive donations right now —
         /// mirroring the game client's own rules: not maxed, not already
         /// full of points, not being researched, prerequisites finished.
         /// Without a catalog entry only the wire state is known, so the
@@ -6836,16 +7007,24 @@ internal sealed class BackendService : IDisposable
             GuildTechSnapshot snapshot, uint techId, bool isSkill, long nowUnix)
         {
             var info = snapshot.Techs.GetValueOrDefault(techId);
-            var currentLevel = info?.Level ?? 0;
-            var points = info?.Points ?? 0;
+            if (info is null)
+                return 0;
+            if (isSkill)
+            {
+                if (!snapshot.Skills.ContainsKey(techId))
+                    return 0;
+            }
+
+            var currentLevel = info.Level;
+            var points = info.Points;
 
             if (AllianceTechCatalog.Find(techId) is { } definition)
             {
-                if (techId == 25001)
-                    return 0; // placeholder technology (no donation progress); never a donor target
-                if (currentLevel >= definition.MaxLv)
+                if (!definition.IsRepeatable && currentLevel >= definition.MaxLv)
                     return 0;
-                var next = definition.NextLevel(currentLevel);
+                var next = definition.IsRepeatable
+                    ? definition.Level(1)
+                    : definition.NextLevel(currentLevel);
                 if (next is null)
                     return 0;
                 if (!isSkill && techId == snapshot.ResearchTechId)
@@ -6879,8 +7058,9 @@ internal sealed class BackendService : IDisposable
         /// The next technology to donate to, mirroring the game client's own
         /// quick-donate choice: the alliance-recommended ("marked")
         /// technology first, then the first regular technology that can
-        /// still receive donations (panel tabs in order), then a skill
-        /// technology. Technologies in unavailable already failed this pass.
+        /// still receive donations (panel tabs in order), then a skill,
+        /// then the repeatable Sustained Battle node.
+        /// Technologies in unavailable already failed this pass.
         /// </summary>
         private static uint PickGuildTechTarget(
             GuildTechSnapshot snapshot,
@@ -6917,12 +7097,16 @@ internal sealed class BackendService : IDisposable
 
             var candidates = snapshot.Techs.Keys
                 .Concat(snapshot.Skills.Keys)
+                .Concat(AllianceTechCatalog.All.Select(tech => tech.Id))
                 .Distinct()
                 .OrderBy(id => AllianceTechCatalog.Find(id)?.Index ?? 9)
                 .ThenBy(id => id)
                 .ToList();
+            var finiteCandidates = candidates
+                .Where(id => AllianceTechCatalog.Find(id)?.IsRepeatable != true)
+                .ToList();
 
-            foreach (var techId in candidates)
+            foreach (var techId in finiteCandidates)
             {
                 if (!ResolveGuildTechIsSkill(snapshot, techId, skillOverrides) && Try(techId))
                 {
@@ -6932,9 +7116,19 @@ internal sealed class BackendService : IDisposable
                 }
             }
 
-            foreach (var techId in candidates)
+            foreach (var techId in finiteCandidates)
             {
                 if (ResolveGuildTechIsSkill(snapshot, techId, skillOverrides) && Try(techId))
+                {
+                    isSkill = foundSkill;
+                    nextLevel = foundLevel;
+                    return techId;
+                }
+            }
+
+            foreach (var techId in candidates.Where(id => AllianceTechCatalog.Find(id)?.IsRepeatable == true))
+            {
+                if (Try(techId))
                 {
                     isSkill = foundSkill;
                     nextLevel = foundLevel;
@@ -6962,8 +7156,15 @@ internal sealed class BackendService : IDisposable
             }
         }
 
-        private void DonateAllianceTechnology(GameClient game, AllianceTechOutcome outcome)
+        private void DonateAllianceTechnology(GameClient game, AllianceTechOutcome outcome, uint? maxDonations = null)
         {
+            var remainingDonations = maxDonations;
+            if (remainingDonations == 0)
+            {
+                outcome.Note = "donation limit is zero";
+                return;
+            }
+
             if (!WaitForGuildTechState())
             {
                 // No technology data arrived with the login burst (the
@@ -6980,7 +7181,8 @@ internal sealed class BackendService : IDisposable
             var skillFlipped = new HashSet<uint>();
             var attempts = 0;
 
-            while (!_shutdown && _game is not null && attempts < 80)
+            while (!_shutdown && _game is not null && attempts < 80 &&
+                   (!remainingDonations.HasValue || remainingDonations.Value > 0))
             {
                 var snapshot = SnapshotGuildTech();
                 if (snapshot is null)
@@ -6995,11 +7197,39 @@ internal sealed class BackendService : IDisposable
                 if (chances <= 0)
                     return;
 
+                if (snapshot.RecommendedId != 0 &&
+                    !snapshot.Techs.ContainsKey(snapshot.RecommendedId))
+                {
+                    var markedId = snapshot.RecommendedId;
+                    if (!levelRefreshed.Add(markedId))
+                    {
+                        outcome.Note = $"marked technology {AllianceTechCatalog.NameOf(markedId)} has no level data";
+                        return;
+                    }
+
+                    Log($"Alliance Technology: requesting current level for marked {AllianceTechCatalog.NameOf(markedId)} (#{markedId}) before selecting a donation target.", "debug");
+                    var markedInfoReply = AwaitAllianceTechStep(
+                        () => Protocol.BuildGuildTechInfoRequest(markedId));
+                    if (markedInfoReply?.Info?.Info is null)
+                    {
+                        outcome.Note = $"could not read marked technology {AllianceTechCatalog.NameOf(markedId)}";
+                        outcome.Errors++;
+                        return;
+                    }
+
+                    continue;
+                }
+
                 var target = PickGuildTechTarget(snapshot, nowUnix, unavailable, skillOverrides,
                     out var isSkill, out var nextLevel);
                 if (target == 0)
                 {
-                    Log("Alliance Technology: no technology can receive donations right now.", "debug");
+                    var marked = snapshot.RecommendedId == 0
+                        ? "none"
+                        : $"#{snapshot.RecommendedId}{(snapshot.RecommendedIsSkill ? " (skill)" : "")}";
+                    outcome.Note =
+                        $"no eligible target (marked {marked}; {snapshot.Techs.Count} technology records, {snapshot.Skills.Count} skill records)";
+                    Log($"Alliance Technology: {outcome.Note}.", "debug");
                     return;
                 }
 
@@ -7008,6 +7238,8 @@ internal sealed class BackendService : IDisposable
                 // by what the account can pay (one donation also spends
                 // city resources).
                 var count = (uint)chances;
+                if (remainingDonations.HasValue)
+                    count = Math.Min(count, remainingDonations.Value);
                 if (AllianceTechCatalog.Find(target) is { } definition &&
                     definition.Level(nextLevel) is { } levelRow &&
                     levelRow.ResourceAmount > 0)
@@ -7048,11 +7280,16 @@ internal sealed class BackendService : IDisposable
 
                 if (result.ErrorCode == 0)
                 {
-                    var used = result.RealUseNorDonateCnt > 0 ? result.RealUseNorDonateCnt : count;
+                    var used = result.RealUseNorDonateCnt;
                     outcome.Donated += (int)used;
+                    if (remainingDonations.HasValue)
+                        remainingDonations = used >= remainingDonations.Value ? 0 : remainingDonations.Value - used;
                     outcome.LastTechId = target;
                     outcome.LastIsSkill = isSkill;
-                    Log($"Alliance Technology: donated {used} chance(s) to #{target} (level {nextLevel}{(isSkill ? ", skill" : "")}).", "debug");
+                    var techName = AllianceTechCatalog.NameOf(target);
+                    _stats.NoteAllianceTechDonation(
+                        target, techName, nextLevel, isSkill, used, DateTime.UtcNow);
+                    Log($"Alliance Technology: donated {used} chance(s) to {techName} (#{target}, level {nextLevel}{(isSkill ? ", skill" : "")}).", "debug");
                     if (used == 0)
                         unavailable.Add(target); // accepted but spent nothing: force a fresh target next round
                 }
@@ -7118,7 +7355,7 @@ internal sealed class BackendService : IDisposable
                         _guildTechResearchTechId = snapshot.ResearchTechId;
                         _guildTechUsingSkillId = snapshot.UsingSkillTechId;
                         _guildTechSkillEndTime = snapshot.SkillEndTime;
-                        _guildTechKnown = true;
+                        _guildTechSnapshotReceived = true;
                     }
                 }
             }
@@ -7188,13 +7425,11 @@ internal sealed class BackendService : IDisposable
                     if (update.TechId != 0 && update.TechInfo is { } techInfo)
                     {
                         _guildTechInfos[update.TechId] = techInfo;
-                        _guildTechKnown = true;
                     }
 
                     if (update.TechId != 0 && update.SkillInfo is { } skillInfo)
                     {
                         _guildTechSkills[update.TechId] = skillInfo;
-                        _guildTechKnown = true;
                     }
 
                     if (update.ResearchTechId != 0)
@@ -10751,7 +10986,7 @@ internal sealed class BackendService : IDisposable
                 _guildTechResearchTechId = 0;
                 _guildTechUsingSkillId = 0;
                 _guildTechSkillEndTime = 0;
-                _guildTechKnown = false;
+                _guildTechSnapshotReceived = false;
                 _guildTechDonateInfo = null;
                 _allianceTechTcs?.TrySetResult(new AllianceTechOutcome { Error = "disconnected" });
                 _allianceTechTcs = null;

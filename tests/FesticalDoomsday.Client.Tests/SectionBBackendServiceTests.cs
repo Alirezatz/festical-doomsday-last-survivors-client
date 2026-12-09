@@ -17,12 +17,14 @@ public class SectionBBackendServiceTests
     private static readonly Type AccountType =
         typeof(BackendService).GetNestedType("Account", BindingFlags.NonPublic)!;
 
-    private static object NewAccount()
+    private static object NewAccount(
+        Action<string, string?, JsonObject?>? emit = null,
+        string accountId = "sectionb-test-account.json")
     {
-        Action<string, string?, JsonObject?> emit = static (_, _, _) => { };
+        emit ??= static (_, _, _) => { };
         var ctor = AccountType.GetConstructors()
             .Single(c => c.GetParameters().Length == 3);
-        return ctor.Invoke(["sectionb-test-account.json", emit, null]);
+        return ctor.Invoke([accountId, emit, null]);
     }
 
     private static object? GetField(object target, string name) =>
@@ -77,6 +79,41 @@ public class SectionBBackendServiceTests
 
     private static HashSet<int> Recalled(object account) =>
         (HashSet<int>)GetField(account, "_farmRecalledSlots")!;
+
+    private static (uint TechId, bool IsSkill, uint NextLevel) PickGuildTechTarget(
+        Dictionary<uint, GuildTechInfoData> techs,
+        uint recommendedId,
+        Dictionary<uint, GuildTechSkillData>? skills = null)
+    {
+        var snapshotType = AccountType.GetNestedType("GuildTechSnapshot", BindingFlags.NonPublic)!;
+        var constructor = snapshotType.GetConstructors(
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+            .Single(candidate => candidate.GetParameters().Length == 8);
+        var snapshot = constructor.Invoke([
+            techs,
+            skills ?? new Dictionary<uint, GuildTechSkillData>(),
+            recommendedId,
+            false,
+            0u,
+            0u,
+            0L,
+            new GuildTechDonateInfoData(0, 1, 1_000_000)
+        ]);
+        var method = AccountType.GetMethod(
+            "PickGuildTechTarget", BindingFlags.NonPublic | BindingFlags.Static)!;
+        object?[] arguments =
+        [
+            snapshot,
+            1_800_000_000L,
+            new HashSet<uint>(),
+            new Dictionary<uint, bool>(),
+            false,
+            0u
+        ];
+
+        var selected = (uint)method.Invoke(null, arguments)!;
+        return (selected, (bool)arguments[4]!, (uint)arguments[5]!);
+    }
 
     private static JsonElement PlanElement(string json)
     {
@@ -188,6 +225,217 @@ public class SectionBBackendServiceTests
         finally
         {
             Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void AllianceTechnology_SustainedBattleRemainsAvailableAtMaxLevel()
+    {
+        var techs = new Dictionary<uint, GuildTechInfoData>
+        {
+            [AllianceTechCatalog.SustainedBattleTechnologyId] = new(1, 0),
+            [24002] = new(10, 0),
+            [24004] = new(10, 0),
+            [24006] = new(10, 0)
+        };
+
+        var selected = PickGuildTechTarget(
+            techs, AllianceTechCatalog.SustainedBattleTechnologyId);
+
+        Assert.Equal(
+            (AllianceTechCatalog.SustainedBattleTechnologyId, false, 1u),
+            selected);
+    }
+
+    [Fact]
+    public void AllianceTechnology_FiniteTechnologiesPrecedeRepeatableFallback()
+    {
+        var techs = new Dictionary<uint, GuildTechInfoData>
+        {
+            [21001] = new(0, 0),
+            [AllianceTechCatalog.SustainedBattleTechnologyId] = new(1, 0),
+            [24002] = new(10, 0),
+            [24004] = new(10, 0),
+            [24006] = new(10, 0)
+        };
+
+        var selected = PickGuildTechTarget(techs, recommendedId: 0);
+
+        Assert.Equal((21001u, false, 1u), selected);
+    }
+
+    [Fact]
+    public void AllianceTechnology_MissingSkillStateFallsBackToOpenRegularTechnology()
+    {
+        var techs = new Dictionary<uint, GuildTechInfoData>
+        {
+            [24006] = new(0, 0),
+            [21001] = new(0, 0)
+        };
+
+        var selected = PickGuildTechTarget(techs, recommendedId: 24006);
+
+        Assert.Equal((21001u, false, 1u), selected);
+    }
+
+    [Fact]
+    public void AllianceTechnology_DoesNotTreatMissingTechnologyStateAsUnlocked()
+    {
+        var selected = PickGuildTechTarget(new Dictionary<uint, GuildTechInfoData>(), recommendedId: 21001);
+
+        Assert.Equal((0u, false, 0u), selected);
+    }
+
+    [Fact]
+    public void AllianceTechnology_RequiresRepeatableNodePrerequisitesBeforeFallback()
+    {
+        var techs = new Dictionary<uint, GuildTechInfoData>
+        {
+            [AllianceTechCatalog.SustainedBattleTechnologyId] = new(1, 0),
+            [24002] = new(10, 0),
+            [24004] = new(10, 0),
+            [24006] = new(9, 0)
+        };
+        var skills = new Dictionary<uint, GuildTechSkillData>
+        {
+            [24006] = new(4_000_000, 0)
+        };
+
+        var selected = PickGuildTechTarget(techs, recommendedId: 0, skills);
+
+        Assert.Equal((0u, false, 0u), selected);
+    }
+
+    [Fact]
+    public void AllianceTechnology_IncrementalUpdatesDoNotReplaceFullSnapshotReadiness()
+    {
+        var account = NewAccount();
+        try
+        {
+            SetField(account, "_guildTechDonateInfo", new GuildTechDonateInfoData(0, 1, 1_000_000));
+            ((Dictionary<uint, GuildTechInfoData>)GetField(account, "_guildTechInfos")!)[21001] = new(0, 0);
+
+            Assert.Null(Invoke(account, "SnapshotGuildTech"));
+
+            SetField(account, "_guildTechSnapshotReceived", true);
+            Assert.NotNull(Invoke(account, "SnapshotGuildTech"));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void AllianceTechnology_UsesMarkedSkillWhenItsStateIsPresent()
+    {
+        var selected = PickGuildTechTarget(
+            new Dictionary<uint, GuildTechInfoData>
+            {
+                [24006] = new(0, 0),
+                [23018] = new(1, 0),
+                [23019] = new(1, 0)
+            },
+            recommendedId: 24006,
+            new Dictionary<uint, GuildTechSkillData> { [24006] = new(0, 0) });
+
+        Assert.Equal((24006u, true, 1u), selected);
+    }
+
+    [Fact]
+    public void AllianceTechnology_StatusIncludesCatalogAndMarkedSkillProgress()
+    {
+        static long Number(JsonNode? value)
+        {
+            using var document = JsonDocument.Parse(value!.ToJsonString());
+            return document.RootElement.GetInt64();
+        }
+
+        JsonObject? emitted = null;
+        var account = NewAccount((type, _, payload) =>
+        {
+            if (type == "alliance_tech_status")
+                emitted = payload;
+        });
+        try
+        {
+            SetField(account, "_guildTechDonateInfo", new GuildTechDonateInfoData(0, 1, 1_000_000));
+            SetField(account, "_guildTechSnapshotReceived", true);
+            SetField(account, "_guildTechRecommendedId", 24001u);
+            SetField(account, "_guildTechRecommendedIsSkill", true);
+            ((Dictionary<uint, GuildTechInfoData>)GetField(account, "_guildTechInfos")!)[24001] = new(0, 0);
+            ((Dictionary<uint, GuildTechSkillData>)GetField(account, "_guildTechSkills")!)[24001] =
+                new(125_000, 0);
+
+            Invoke(account, "EmitAllianceTechStatus", false);
+
+            Assert.NotNull(emitted);
+            Assert.True(emitted!["known"]!.GetValue<bool>());
+            Assert.Equal(24001L, Number(emitted["marked_id"]));
+            var rows = emitted["techs"]!.AsArray();
+            Assert.Equal(AllianceTechCatalog.All.Count, rows.Count);
+            var marked = Assert.Single(rows, row => Number(row?["id"]) == 24001L);
+            Assert.Equal("Resource Reaping", marked!["name"]!.GetValue<string>());
+            Assert.True(marked["is_marked"]!.GetValue<bool>());
+            Assert.Equal(125_000L, Number(marked["progress"]));
+            Assert.Equal(400_000L, Number(marked["required"]));
+            Assert.Equal(275_000L, Number(marked["remaining"]));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void AllianceTechnology_StatusKeepsDifferentGuildsAndMarksSeparate()
+    {
+        static long Number(JsonNode? value)
+        {
+            using var document = JsonDocument.Parse(value!.ToJsonString());
+            return document.RootElement.GetInt64();
+        }
+
+        var emitted = new Dictionary<string, JsonObject>();
+        object NewAllianceAccount(string accountId, ulong guildId, string guildName, uint markedId)
+        {
+            var account = NewAccount((type, id, payload) =>
+            {
+                if (type == "alliance_tech_status" && id is not null)
+                    emitted[id] = payload!;
+            }, accountId);
+            SetField(account, "_guild", new GuildState
+            {
+                Known = true,
+                GuildId = guildId,
+                Name = guildName
+            });
+            SetField(account, "_guildTechDonateInfo", new GuildTechDonateInfoData(0, 1, 1_000_000));
+            SetField(account, "_guildTechSnapshotReceived", true);
+            SetField(account, "_guildTechRecommendedId", markedId);
+            SetField(account, "_guildTechRecommendedIsSkill", true);
+            ((Dictionary<uint, GuildTechInfoData>)GetField(account, "_guildTechInfos")!)[markedId] = new(0, 0);
+            ((Dictionary<uint, GuildTechSkillData>)GetField(account, "_guildTechSkills")!)[markedId] = new(0, 0);
+            return account;
+        }
+
+        var first = NewAllianceAccount("alliance-a.json", 101, "Alliance A", 24001);
+        var second = NewAllianceAccount("alliance-b.json", 202, "Alliance B", 24002);
+        try
+        {
+            Invoke(first, "EmitAllianceTechStatus", false);
+            Invoke(second, "EmitAllianceTechStatus", false);
+
+            Assert.Equal(2, emitted.Count);
+            Assert.Equal(101L, Number(emitted["alliance-a.json"]["guild_id"]));
+            Assert.Equal(202L, Number(emitted["alliance-b.json"]["guild_id"]));
+            Assert.Equal(24001L, Number(emitted["alliance-a.json"]["marked_id"]));
+            Assert.Equal(24002L, Number(emitted["alliance-b.json"]["marked_id"]));
+        }
+        finally
+        {
+            Shutdown(first);
+            Shutdown(second);
         }
     }
 

@@ -34,6 +34,7 @@ public sealed class AccountStatsWindow : Window
     private readonly TextBlock _resourcesTitle = new();
     private readonly TextBlock _gathersTitle = new();
     private readonly TextBlock _fortClaimsTitle = new();
+    private readonly TextBlock _allianceTechDonationsTitle = new();
     private TextBlock _powerChangesTitle = new();
     private TextBlock _upgradesTitle = new();
     private TextBlock _researchUpgradesTitle = new();
@@ -50,6 +51,7 @@ public sealed class AccountStatsWindow : Window
     private readonly TextBlock _gathers = new();
     private readonly TextBlock _fortClaimsSummary = new();
     private readonly TextBlock _fortClaims = new();
+    private readonly TextBlock _allianceTechDonations = new();
     private readonly TextBlock _powerChanges = new();
     private readonly TextBlock _upgrades = new();
     private readonly TextBlock _researchUpgrades = new();
@@ -115,6 +117,7 @@ public sealed class AccountStatsWindow : Window
         _bodyPanel.Children.Add(BuildResourcesSection());
         _bodyPanel.Children.Add(BuildGathersCard());
         _bodyPanel.Children.Add(BuildFortClaimsCard());
+        _bodyPanel.Children.Add(BuildAllianceTechDonationsCard());
         _bodyPanel.Children.Add(BuildHistoryRow());
         _bodyPanel.Children.Add(BuildResearchHeroRow());
         _emptyText.TextWrapping = TextWrapping.Wrap;
@@ -227,6 +230,25 @@ public sealed class AccountStatsWindow : Window
         _fortClaims.TextWrapping = TextWrapping.Wrap;
         _fortClaims.Margin = new Thickness(0, 8, 0, 0);
         stack.Children.Add(_fortClaims);
+
+        var card = Card();
+        card.Child = stack;
+        card.Margin = new Thickness(0, 0, 0, 12);
+        return card;
+    }
+
+    private Border BuildAllianceTechDonationsCard()
+    {
+        var stack = new StackPanel();
+        _allianceTechDonationsTitle.FontWeight = FontWeights.Bold;
+        _allianceTechDonationsTitle.FontSize = 13;
+        stack.Children.Add(_allianceTechDonationsTitle);
+
+        _allianceTechDonations.FontSize = 12;
+        _allianceTechDonations.FontFamily = MonoFont();
+        _allianceTechDonations.TextWrapping = TextWrapping.Wrap;
+        _allianceTechDonations.Margin = new Thickness(0, 8, 0, 0);
+        stack.Children.Add(_allianceTechDonations);
 
         var card = Card();
         card.Child = stack;
@@ -431,6 +453,7 @@ public sealed class AccountStatsWindow : Window
         _resourcesTitle.Text = Text("StatsResources");
         _gathersTitle.Text = Text("StatsGathered");
         _fortClaimsTitle.Text = Text("StatsAllianceFortClaims");
+        _allianceTechDonationsTitle.Text = Text("StatsAllianceTechDonations");
         _powerChangesTitle.Text = Text("StatsPowerChanges");
         _upgradesTitle.Text = Text("StatsUpgrades");
         _researchUpgradesTitle.Text = Text("StatsResearchUpgrades");
@@ -548,6 +571,31 @@ public sealed class AccountStatsWindow : Window
             }
 
             _fortClaims.Text = lines.ToString().TrimEnd();
+        }
+
+        var allianceTechDonations = GetArray(stats, "alliance_tech_donations");
+        if (allianceTechDonations.Count == 0)
+        {
+            _allianceTechDonations.Text = Text("StatsNoData");
+        }
+        else
+        {
+            var lines = new StringBuilder();
+            foreach (var donation in allianceTechDonations)
+            {
+                var name = GetString(donation, "tech_name");
+                if (string.IsNullOrWhiteSpace(name))
+                    name = $"#{GetUlong(donation, "tech_id")}";
+                var skill = GetBool(donation, "is_skill");
+                var detail = Localizer.Instance.Format("StatsAllianceTechDonationLine",
+                    Num(GetUlong(donation, "count")),
+                    name,
+                    GetUlong(donation, "level"),
+                    skill ? $" · {Text("StatsSkill")}" : string.Empty);
+                lines.AppendLine($"{FormatTime(GetString(donation, "t"))}  {detail}");
+            }
+
+            _allianceTechDonations.Text = lines.ToString().TrimEnd();
         }
 
         // ---- Upgrades --------------------------------------------------------
@@ -727,6 +775,9 @@ public sealed class AccountStatsWindow : Window
 
     private static ulong GetUlong(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetUInt64(out var number) ? number : 0;
+
+    private static bool GetBool(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static long GetLong(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetInt64(out var number) ? number : 0;

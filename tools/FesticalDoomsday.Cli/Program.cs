@@ -173,7 +173,8 @@ static void PrintHelp()
         donated to the alliance-marked technology on every connected account,
         one at a time; if none is marked, a technology that is not full yet
         is used). alliance_tech_donate runs one donation pass for a single
-        account right now.
+        account right now; optional "count" caps the number of donation chances
+        spent in that pass (omit it to use all available chances).
         refinery_start takes an optional mode like
         "plant=1;harvest=1;levelup=1" and then keeps the account's Refinery
         vats busy (harvest finished, collect alloys, refill empty, level up),
