@@ -30,7 +30,8 @@ public partial class MainWindow : Window
     private readonly AvaloniaList<ConsoleEntry> _console = [];
     private readonly ObservableCollection<AccountSession> _accounts = [];
     private readonly ObservableCollection<AccountSession> _visibleAccounts = [];
-    private readonly ObservableCollection<AllianceFilterItem> _allianceFilters = [];
+    private readonly ObservableCollection<SidebarFilterRow> _accountGroups = [];
+    private readonly HashSet<string> _expandedGroups = [];
     private readonly Queue<ConsoleEntry> _pendingLogs = new();
     private readonly AccountStore _store;
     private readonly AutoFarmPlanStore _planStore;
@@ -80,6 +81,8 @@ public partial class MainWindow : Window
     private string _statusMessage = string.Empty;
     private string _statusLevel = "info";
     private string _allianceFilter = "__all__";
+    private string _groupFilter = "__all__";
+    private string _selectedSidebarKey = "__all__";
 
     private enum DotState
     {
@@ -117,7 +120,7 @@ public partial class MainWindow : Window
         DataContext = this;
         Icon = LoadWindowIcon();
         AccountCards.ItemsSource = _visibleAccounts;
-        AllianceList.ItemsSource = _allianceFilters;
+        AccountTree.ItemsSource = _accountGroups;
         ConsoleList.ItemsSource = _console;
         _logFlushTimer.Interval = TimeSpan.FromMilliseconds(120);
         _logFlushTimer.Tick += (_, _) => FlushConsoleQueue();
@@ -1102,68 +1105,143 @@ public partial class MainWindow : Window
     private void UpdateAccountCards()
     {
         RefreshAllianceFilters();
+        UpdateVisibleAccounts();
 
+        EmptyAccountsHint.IsVisible = _accounts.Count == 0;
+    }
+
+    private void UpdateVisibleAccounts()
+    {
         _visibleAccounts.Clear();
         foreach (var account in _accounts)
         {
-            var matches = _allianceFilter switch
+            var groupMatches = _groupFilter switch
+            {
+                "__all__" => true,
+                "__nogroup__" => string.IsNullOrWhiteSpace(account.AccountGroup),
+                _ => string.Equals(account.AccountGroup, _groupFilter, StringComparison.OrdinalIgnoreCase)
+            };
+
+            var allianceMatches = _allianceFilter switch
             {
                 "__all__" => true,
                 "__none__" => account.GuildKnown && !account.InGuild,
                 _ => account.InGuild &&
                      string.Equals(account.GuildName, _allianceFilter, StringComparison.OrdinalIgnoreCase)
             };
-            if (matches)
+
+            if (groupMatches && allianceMatches)
                 _visibleAccounts.Add(account);
         }
 
-        EmptyAccountsHint.IsVisible = _accounts.Count == 0;
     }
 
     private void RefreshAllianceFilters()
     {
-        var allianceCounts = _accounts
-            .Where(account => account.InGuild && !string.IsNullOrWhiteSpace(account.GuildName))
-            .GroupBy(account => account.GuildName.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-
-        var selectedKey = (_allianceFilter == "__all__" || _allianceFilter == "__none__")
-            ? _allianceFilter
-            : allianceCounts.Keys.FirstOrDefault(name =>
-                string.Equals(name, _allianceFilter, StringComparison.OrdinalIgnoreCase)) ?? "__all__";
-
-        _allianceFilter = selectedKey;
-
-        if (AllianceList is not null)
+        if (AccountTree is not null)
         {
-            AllianceList.SelectionChanged -= AllianceFilter_SelectionChanged;
-            AllianceList.ItemsSource = null;
+            AccountTree.SelectionChanged -= AccountTree_SelectionChanged;
+            AccountTree.ItemsSource = null;
         }
 
-        _allianceFilters.Clear();
-        _allianceFilters.Add(new AllianceFilterItem("__all__", "All accounts", _accounts.Count));
-        _allianceFilters.Add(new AllianceFilterItem("__none__", "No alliance",
-            _accounts.Count(account => account.GuildKnown && !account.InGuild)));
-        foreach (var alliance in allianceCounts.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
-            _allianceFilters.Add(new AllianceFilterItem(alliance.Key, alliance.Key, alliance.Value));
+        _accountGroups.Clear();
+        _accountGroups.Add(new SidebarFilterRow("__all__", "All accounts", _accounts.Count,
+            "__all__", 0, true));
 
-        if (AllianceList is not null)
+        var groupNames = _accounts
+            .Select(account => string.IsNullOrWhiteSpace(account.AccountGroup)
+                ? "No Group"
+                : account.AccountGroup.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name == "No Group" ? 0 : 1)
+            .ThenBy(name => name, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var groupName in groupNames)
         {
-            AllianceList.ItemsSource = _allianceFilters;
-            var selectedIndex = _allianceFilters
-                .Select((item, index) => (item, index))
-                .FirstOrDefault(pair => pair.item.Key == _allianceFilter)
-                .index;
-            AllianceList.SelectedIndex = selectedIndex;
-            AllianceList.SelectionChanged += AllianceFilter_SelectionChanged;
+            var groupKey = groupName == "No Group"
+                ? "__nogroup__"
+                : groupName;
+            var groupAccounts = _accounts
+                .Where(account => (groupKey == "__nogroup__"
+                    ? string.IsNullOrWhiteSpace(account.AccountGroup)
+                    : string.Equals(account.AccountGroup, groupKey, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+
+            var allianceItems = new ObservableCollection<AllianceFilterItem>
+            {
+                new AllianceFilterItem("__none__", "No alliance",
+                    groupAccounts.Count(account => account.GuildKnown && !account.InGuild), groupKey)
+            };
+
+            foreach (var alliance in groupAccounts
+                         .Where(account => account.InGuild && !string.IsNullOrWhiteSpace(account.GuildName))
+                         .GroupBy(account => account.GuildName.Trim(), StringComparer.OrdinalIgnoreCase)
+                         .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                allianceItems.Add(new AllianceFilterItem(alliance.Key, alliance.Key,
+                    alliance.Count(), groupKey));
+            }
+
+            var isExpanded = _expandedGroups.Contains(groupKey);
+            _accountGroups.Add(new SidebarFilterRow(groupKey, groupName,
+                groupAccounts.Length, groupKey, 0, true, false, isExpanded));
+
+            if (isExpanded)
+            {
+                foreach (var alliance in allianceItems)
+                    _accountGroups.Add(new SidebarFilterRow(alliance.Key, alliance.Name,
+                        alliance.Count, alliance.GroupKey, 1, false, true));
+            }
+        }
+
+        if (AccountTree is not null)
+        {
+            AccountTree.ItemsSource = _accountGroups;
+            var selectedRow = _accountGroups.FirstOrDefault(row =>
+                row.Key == _selectedSidebarKey &&
+                (row.IsGroup || row.IsAlliance));
+            AccountTree.SelectedItem = selectedRow;
+            AccountTree.SelectionChanged += AccountTree_SelectionChanged;
         }
     }
 
-    private void AllianceFilter_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    private void AccountTree_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (AllianceList.SelectedItem is AllianceFilterItem filter)
-            _allianceFilter = filter.Key;
-        UpdateAccountCards();
+        if (AccountTree.SelectedItem is not SidebarFilterRow row)
+            return;
+
+        if (row.IsGroup)
+        {
+            if (row.Key == "__all__")
+            {
+                _selectedSidebarKey = "__all__";
+                _groupFilter = "__all__";
+                _allianceFilter = "__all__";
+            }
+            else
+            {
+                if (_expandedGroups.Contains(row.Key))
+                    _expandedGroups.Remove(row.Key);
+                else
+                    _expandedGroups.Add(row.Key);
+
+                _selectedSidebarKey = row.Key;
+                RefreshAllianceFilters();
+                _groupFilter = row.Key;
+                _allianceFilter = "__all__";
+            }
+        }
+        else if (row.IsAlliance)
+        {
+            _selectedSidebarKey = row.Key;
+            _groupFilter = row.GroupKey;
+            _allianceFilter = row.Key;
+        }
+
+        foreach (var account in _accounts)
+            account.IsSelected = false;
+
+        UpdateVisibleAccounts();
         UpdateControls();
         UpdateConnectionStatus();
         UpdateStatusLine();
@@ -2176,6 +2254,56 @@ public partial class MainWindow : Window
 
     private static TimeSpan RandomHumanDelay() =>
         TimeSpan.FromSeconds(1.0 + Random.Shared.NextDouble() * 4.0);
+
+    private void AssignAccountGroup_Click(object? sender, RoutedEventArgs e)
+    {
+        var selected = _accounts.Where(account => account.IsSelected).ToArray();
+        if (selected.Length == 0)
+        {
+            AddLog(Localize("Select one or more accounts before assigning a group.",
+                "برای اختصاص گروه، یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        var groupName = AccountGroupTextBox.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(groupName))
+        {
+            AddLog(Localize("Enter a group name.", "نام گروه را وارد کن."), "warn");
+            AccountGroupTextBox.Focus();
+            return;
+        }
+
+        foreach (var account in selected)
+        {
+            account.AccountGroup = groupName;
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        AddLog(Localize($"Assigned {selected.Length} account(s) to group “{groupName}”.",
+            $"{selected.Length} اکانت به گروه «{groupName}» اختصاص یافت."), "success");
+    }
+
+    private void RemoveAccountGroup_Click(object? sender, RoutedEventArgs e)
+    {
+        var selected = _accounts.Where(account => account.IsSelected).ToArray();
+        if (selected.Length == 0)
+        {
+            AddLog(Localize("Select one or more accounts before removing a group.",
+                "برای حذف از گروه، یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        foreach (var account in selected)
+        {
+            account.AccountGroup = string.Empty;
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        AddLog(Localize($"Removed {selected.Length} account(s) from their groups.",
+            $"{selected.Length} اکانت از گروه خود حذف شدند."), "success");
+    }
 
     private async void LeaveAlliance_Click(object? sender, RoutedEventArgs e)
     {

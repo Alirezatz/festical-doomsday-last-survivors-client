@@ -54,6 +54,10 @@
         <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHover}" />
         <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressed}" />
         <SolidColorBrush x:Key="PrimaryForegroundBrush" Color="{StaticResource AccentText}" />
+        <Color x:Key="SystemAccentColor">#2BE38B</Color>
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush" Color="#2BE38B" />
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#2BE38B" />
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush" Color="#2BE38B" />
         <SolidColorBrush x:Key="AccentLightBrush" Color="{StaticResource AccentLight}" />
         <SolidColorBrush x:Key="AccentLightTextBrush" Color="{StaticResource AccentLightText}" />
         <SolidColorBrush x:Key="LineBrush" Color="{StaticResource Line}" />
@@ -109,10 +113,7 @@
             <GradientStop Color="#14211C" Offset="0" />
             <GradientStop Color="#0C1512" Offset="1" />
         </LinearGradientBrush>
-        <LinearGradientBrush x:Key="PrimaryBackgroundBrush" StartPoint="0%,0%" EndPoint="0%,100%">
-            <GradientStop Color="#3AEDA0" Offset="0" />
-            <GradientStop Color="#20C878" Offset="1" />
-        </LinearGradientBrush>
+        <SolidColorBrush x:Key="PrimaryBackgroundBrush" Color="#2BE38B" />
         <LinearGradientBrush x:Key="PrimaryHoverBackgroundBrush" StartPoint="0%,0%" EndPoint="0%,100%">
             <GradientStop Color="#47ED9E" Offset="0" />
             <GradientStop Color="#20C878" Offset="1" />
@@ -944,7 +945,7 @@
             <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
         </Style>
         <Style Selector="ListBox:not(.console) ListBoxItem:selected:pointerover">
-            <Setter Property="Background" Value="{StaticResource PrimaryHoverBackgroundBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
         </Style>
         <Style Selector="ListBox:not(.console) ListBoxItem:focus">
             <Setter Property="BorderBrush" Value="Transparent" />

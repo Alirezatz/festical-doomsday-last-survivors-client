@@ -35,6 +35,7 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _guildKnown;
     private bool _inGuild;
     private string _guildName = string.Empty;
+    private string _accountGroup = string.Empty;
     private bool _isSelected;
     private bool _playerKnown;
     private string _playerName = string.Empty;
@@ -77,6 +78,9 @@ public sealed class AccountSession : INotifyPropertyChanged
             if (document.RootElement.TryGetProperty("guild_name", out var guildName) &&
                 guildName.ValueKind == System.Text.Json.JsonValueKind.String)
                 _guildName = guildName.GetString() ?? string.Empty;
+            if (document.RootElement.TryGetProperty("account_group", out var accountGroup) &&
+                accountGroup.ValueKind == System.Text.Json.JsonValueKind.String)
+                _accountGroup = accountGroup.GetString()?.Trim() ?? string.Empty;
         }
         catch
         {
@@ -395,6 +399,33 @@ public sealed class AccountSession : INotifyPropertyChanged
         {
             if (Set(ref _guildName, value))
                 Raise(nameof(GuildStatusText));
+        }
+    }
+
+    public string AccountGroup
+    {
+        get => _accountGroup;
+        set => Set(ref _accountGroup, value?.Trim() ?? string.Empty);
+    }
+
+    public string AccountGroupDisplay => string.IsNullOrWhiteSpace(AccountGroup)
+        ? "No Group"
+        : AccountGroup;
+
+    public void PersistAccountGroup()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["account_group"] = AccountGroup;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+            // The in-memory group remains available even if the file cannot be updated.
         }
     }
 

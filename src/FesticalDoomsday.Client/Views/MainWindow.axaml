@@ -157,6 +157,16 @@
                                     Click="LeaveAlliance_Click"
                                     ToolTip.Tip="{loc:Loc Key=LeaveAllianceTip}" />
                         </Grid>
+                        <TextBlock Classes="label" Text="{loc:Loc Key=AccountGroupLabel}" Margin="0,10,0,6" />
+                        <TextBox x:Name="AccountGroupTextBox" VerticalContentAlignment="Center"
+                                 PlaceholderText="Group name" />
+                        <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
+                            <Button x:Name="AssignAccountGroup" Grid.Column="0" HorizontalAlignment="Stretch"
+                                    Content="{loc:Loc Key=AccountGroupAssign}" Click="AssignAccountGroup_Click" />
+                            <Button x:Name="RemoveAccountGroup" Grid.Column="2" HorizontalAlignment="Stretch"
+                                    Classes="secondary" Content="{loc:Loc Key=AccountGroupRemove}"
+                                    Click="RemoveAccountGroup_Click" />
+                        </Grid>
                     </StackPanel>
 
                     <!-- server -->
@@ -279,26 +289,25 @@
                         Click="DirectLogin_Click" ToolTip.Tip="{loc:Loc Key=DirectLoginTip}" />
             </Grid>
 
-            <Grid Grid.Row="1" ColumnDefinitions="190,*">
+            <Grid Grid.Row="1" ColumnDefinitions="210,*">
                 <Border Grid.Column="0" Background="{StaticResource SurfaceBrush}"
                         BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                         CornerRadius="10" Padding="6" Margin="0,0,12,0">
                     <DockPanel>
                         <TextBlock DockPanel.Dock="Top" Classes="label" Text="Alliances"
                                    Margin="6,3,6,6" />
-                        <ListBox x:Name="AllianceList" Background="Transparent"
-                                 SelectionChanged="AllianceFilter_SelectionChanged">
+                        <ListBox x:Name="AccountTree" Background="Transparent"
+                                 SelectionChanged="AccountTree_SelectionChanged">
                             <ListBox.ItemTemplate>
-                                <DataTemplate x:DataType="models:AllianceFilterItem">
-                                    <Grid ColumnDefinitions="*,Auto" MinHeight="34">
-                                        <TextBlock Text="{Binding Name}" FontSize="11.5"
-                                                   Foreground="{Binding $parent[ListBoxItem].Foreground}"
+                                <DataTemplate x:DataType="models:SidebarFilterRow">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" MinHeight="34">
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="11.5"
                                                    TextTrimming="CharacterEllipsis"
-                                                   VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="{Binding Count}" FontSize="10.5"
-                                                   FontWeight="Bold"
-                                                   Foreground="{Binding $parent[ListBoxItem].Foreground}"
-                                                   Margin="8,0,2,0"
+                                                   VerticalAlignment="Center"
+                                                   Margin="{Binding Depth, Converter={x:Static loc:SidebarDepthMarginConverter.Instance}}"
+                                                   FontWeight="{Binding IsGroup, Converter={x:Static loc:SidebarFontWeightConverter.Instance}}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Count}" FontSize="10.5"
+                                                   FontWeight="Bold" Margin="8,0,2,0"
                                                    VerticalAlignment="Center" />
                                     </Grid>
                                 </DataTemplate>

@@ -52,6 +52,9 @@ public sealed class Localizer : INotifyPropertyChanged
         ["DisconnectAllBusy"] = ("Disconnecting…", "در حال قطع اتصال…"),
 
         ["AllianceGroup"] = ("Alliance", "اتحاد"),
+        ["AccountGroupLabel"] = ("Account group", "گروه اکانت"),
+        ["AccountGroupAssign"] = ("Assign group", "اختصاص گروه"),
+        ["AccountGroupRemove"] = ("Remove group", "حذف از گروه"),
         ["AllianceIdLabel"] = ("Alliance TAG or [TAG]Name", "TAG اتحاد یا ‎[TAG]Name‎"),
         ["AllianceIdTip"] = ("Search an Alliance TAG, for example _CC; add the name as [_CC]Creepy_Crawley to be exact",
             "جست‌وجوی TAG اتحاد، مثلاً _CC؛ برای انتخاب دقیق، نام را به شکل [_CC]Creepy_Crawley بنویس"),
