@@ -58,17 +58,32 @@
                            TextTrimming="CharacterEllipsis" MaxLines="1" />
             </StackPanel>
 
-            <Border Grid.Column="2" Background="{StaticResource SurfaceBrush}"
-                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                    CornerRadius="10" Padding="3" VerticalAlignment="Center"
-                    ToolTip.Tip="{loc:Loc Key=LanguageTip}">
-                <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Button x:Name="EnglishButton" Classes="language" Content="{loc:Loc Key=LanguageEnglish}"
-                            Click="English_Click" />
-                    <Button x:Name="PersianButton" Classes="language" Content="{loc:Loc Key=LanguagePersian}"
-                            Click="Persian_Click" />
-                </StackPanel>
-            </Border>
+            <Menu Grid.Column="2" Margin="0,0,10,0">
+                <MenuItem Header="☰" FontSize="18" Padding="10,6"
+                          ToolTip.Tip="Actions">
+                    <MenuItem Header="New User" Click="NewUserMenu_Click" />
+                    <MenuItem Header="Connection">
+                        <MenuItem Header="Connect Selected" Click="Connect_Click" />
+                        <MenuItem Header="Disconnect Selected" Click="DisconnectAll_Click" />
+                    </MenuItem>
+                    <MenuItem Header="Group">
+                        <MenuItem Header="Assign Selected" Click="AssignSelectedMenu_Click" />
+                        <MenuItem Header="Remove Selected" Click="RemoveSelectedGroupMenu_Click" />
+                    </MenuItem>
+                    <MenuItem Header="Alliance">
+                        <MenuItem x:Name="JoinSelectedMenuItem" Header="Join Selected" Click="JoinSelectedMenu_Click" />
+                        <MenuItem x:Name="LeaveSelectedMenuItem" Header="Leave Selected" Click="LeaveSelectedMenu_Click" />
+                    </MenuItem>
+                    <MenuItem Header="Custom Login Server">
+                        <MenuItem Header="Enable Selected" Click="EnableCustomServerMenu_Click" />
+                        <MenuItem Header="Disable Selected" Click="DisableCustomServerMenu_Click" />
+                    </MenuItem>
+                    <MenuItem Header="Auto Start Bounty Game">
+                        <MenuItem Header="Enable Selected" Click="EnableAutoBountyMenu_Click" />
+                        <MenuItem Header="Disable Selected" Click="DisableAutoBountyMenu_Click" />
+                    </MenuItem>
+                </MenuItem>
+            </Menu>
 
             <Border Grid.Column="3" Background="{StaticResource CardGradientBrush}"
                     BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
@@ -91,10 +106,23 @@
                                FlowDirection="LeftToRight" />
                 </StackPanel>
             </Border>
+
+            <Border Grid.Column="5" Background="{StaticResource SurfaceBrush}"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                    CornerRadius="10" Padding="3" VerticalAlignment="Center"
+                    ToolTip.Tip="{loc:Loc Key=LanguageTip}">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                    <Button x:Name="EnglishButton" Classes="language" Content="{loc:Loc Key=LanguageEnglish}"
+                            Click="English_Click" />
+                    <Button x:Name="PersianButton" Classes="language" Content="{loc:Loc Key=LanguagePersian}"
+                            Click="Persian_Click" />
+                </StackPanel>
+            </Border>
+
         </Grid>
 
         <!-- ===== control panel ===== -->
-        <Border Grid.Row="1" Background="{StaticResource CardGradientBrush}"
+        <Border Grid.Row="1" IsVisible="False" Background="{StaticResource CardGradientBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                 CornerRadius="14" Padding="18,16">
             <Grid>

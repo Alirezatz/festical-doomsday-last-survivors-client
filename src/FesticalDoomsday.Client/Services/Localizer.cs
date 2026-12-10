@@ -347,6 +347,9 @@ public sealed class Localizer : INotifyPropertyChanged
             "کانال یوتیوب DoomsdayFT را در مرورگر باز کن"),
 
         ["AccountsTitle"] = ("Accounts", "اکانت‌ها"),
+        ["NewAccountTitle"] = ("New Account", "اکانت جدید"),
+        ["NewAccountDescription"] = ("Create or import an account using a capture, an existing JSON file, or direct IGG login.",
+            "یک اکانت با ضبط شبکه، فایل JSON موجود یا ورود مستقیم IGG بساز یا وارد کن."),
         ["EmptyAccountsTitle"] = ("No accounts yet", "هنوز اکانتی اضافه نشده"),
         ["EmptyAccountsDescription"] = ("Add an account JSON file, or build one from a .pcap/.pcapng network capture.",
             "یک فایل JSON اکانت اضافه کن، یا آن را از فایل ضبط شبکهٔ pcap/pcapng بساز."),

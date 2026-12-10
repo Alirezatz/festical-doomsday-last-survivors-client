@@ -1,0 +1,52 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
+        x:Class="FesticalDoomsday.Client.Views.InputDialog"
+        Width="460" SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        FontFamily="Inter"
+        WindowStartupLocation="CenterOwner"
+        Background="Transparent"
+        Foreground="{StaticResource InkBrush}">
+    <Border CornerRadius="16" ClipToBounds="True"
+            Background="{StaticResource WindowBackgroundBrush}">
+        <Grid Margin="20" RowDefinitions="Auto,16,Auto,14,Auto">
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                <Border Width="46" Height="46" CornerRadius="14"
+                        Background="{StaticResource AccentLightBrush}"
+                        BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                    <TextBlock Text="✎" FontSize="20" FontWeight="Bold"
+                               Foreground="{StaticResource AccentLightTextBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <TextBlock x:Name="DialogTitleText" Grid.Column="1" FontSize="19" FontWeight="Bold"
+                           Foreground="{StaticResource InkBrush}" Margin="13,0,10,0"
+                           VerticalAlignment="Center" TextWrapping="Wrap" />
+                <Button Grid.Column="2" Classes="ghost" Content="✕" Width="30" Height="30" Padding="0"
+                        FontSize="12" Click="Close_Click"
+                        AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
+                        ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
+            </Grid>
+
+            <Border Grid.Row="2" Background="{StaticResource CardGradientBrush}"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                    CornerRadius="14" Padding="16,14">
+                <StackPanel Spacing="8">
+                    <TextBlock x:Name="DialogLabelText" Classes="label" />
+                    <TextBox x:Name="ValueTextBox" />
+                    <TextBlock x:Name="ValidationText" IsVisible="False" TextWrapping="Wrap"
+                               FontSize="11" Foreground="{StaticResource DangerTextBrush}" />
+                </StackPanel>
+            </Border>
+
+            <Grid Grid.Row="4" ColumnDefinitions="*,Auto,8,Auto">
+                <Button x:Name="CancelButton" Grid.Column="1" Content="{loc:Loc Key=DialogCancel}"
+                        Classes="secondary" MinWidth="96" />
+                <Button x:Name="ConfirmButton" Grid.Column="3" Content="{loc:Loc Key=DialogConfirm}" MinWidth="96" />
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

@@ -1125,8 +1125,12 @@ public partial class MainWindow : Window
 
     private IReadOnlyList<AccountSession> GetSelectedOrAllAccounts()
     {
-        return _accounts.Where(account => account.IsSelected).ToArray();
+        var selected = _accounts.Where(account => account.IsSelected).ToArray();
+        return selected.Length > 0 ? selected : _accounts.ToArray();
     }
+
+    private IReadOnlyList<AccountSession> GetSelectedAccounts() =>
+        _accounts.Where(account => account.IsSelected).ToArray();
 
     private void UpdateAccountCards()
     {
@@ -1383,7 +1387,6 @@ public partial class MainWindow : Window
                 return;
         }
 
-        BuildCaptureButton.IsEnabled = false;
         try
         {
             AddLog(Localize("Decoding network capture; token values will not be printed.",
@@ -1400,7 +1403,6 @@ public partial class MainWindow : Window
         }
         finally
         {
-            BuildCaptureButton.IsEnabled = true;
         }
     }
 
@@ -1670,6 +1672,10 @@ public partial class MainWindow : Window
         JoinAlliance.IsEnabled = connectedAccounts.Length > 0
                                         && !busy
                                         && !string.IsNullOrWhiteSpace(AllianceNameTextBox.Text);
+        var hasConnectedSelectedAccount = GetSelectedAccounts()
+            .Any(account => account.IsConnected);
+        JoinSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
+        LeaveSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
         AllianceNameTextBox.IsEnabled = !busy;
 
         var hasConnectingAccounts = _bulkConnectRunning || _disconnectAllRunning
@@ -2055,7 +2061,7 @@ public partial class MainWindow : Window
 
     private void DisableCustomServer_Click(object? sender, RoutedEventArgs e)
     {
-        var targets = GetSelectedOrAllAccounts();
+        var targets = GetSelectedAccounts();
         foreach (var account in targets)
         {
             account.UseCustomServer = false;
@@ -2064,6 +2070,175 @@ public partial class MainWindow : Window
 
         SetStatus(Localize($"Custom server disabled for {targets.Count} selected account(s).",
             $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده غیرفعال شد."));
+        UpdateControls();
+    }
+
+    private async void NewUserMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var dialog = new NewAccountDialog();
+        var result = await dialog.ShowDialog<string>(this);
+        switch (result)
+        {
+            case "build_capture":
+                BuildCapture_Click(null, new RoutedEventArgs());
+                break;
+            case "import":
+                ImportAccount_Click(null, new RoutedEventArgs());
+                break;
+            case "direct_login":
+                OpenDirectLogin(null);
+                break;
+        }
+    }
+
+    private async void AssignSelectedMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        if (targets.Count == 0)
+        {
+            SetStatus(Localize("Select one or more accounts first.", "ابتدا یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        var dialog = InputDialog.Create("Assign Account Group", "Group name", "Group name");
+        var groupName = await dialog.ShowDialog<string>(this);
+        if (string.IsNullOrWhiteSpace(groupName))
+            return;
+
+        foreach (var account in targets)
+        {
+            account.AccountGroup = groupName.Trim();
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        SetStatus(Localize($"Assigned {targets.Count} account(s) to group \"{groupName.Trim()}\".",
+            $"{targets.Count} اکانت به گروه «{groupName.Trim()}» اختصاص یافت."), "success");
+    }
+
+    private void RemoveSelectedGroupMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        if (targets.Count == 0)
+        {
+            SetStatus(Localize("Select one or more accounts first.", "ابتدا یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        foreach (var account in targets)
+        {
+            account.AccountGroup = string.Empty;
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        SetStatus(Localize($"Removed {targets.Count} account(s) from their groups.",
+            $"{targets.Count} اکانت از گروه خود حذف شدند."), "success");
+    }
+
+    private async void JoinSelectedMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_guildActionRunning || _bulkConnectRunning || _disconnectAllRunning ||
+            _accounts.Any(account => account.IsConnecting))
+            return;
+
+        var targets = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        if (targets.Length == 0)
+        {
+            SetStatus(Localize("Select one or more connected accounts first.", "ابتدا یک یا چند اکانت متصل را انتخاب کن."), "warn");
+            return;
+        }
+
+        var dialog = InputDialog.Create("Join Alliance", "Alliance TAG or name", "_CC or [_CC]Name");
+        var guildName = await dialog.ShowDialog<string>(this);
+        if (string.IsNullOrWhiteSpace(guildName))
+            return;
+
+        await RunGuildActionAsync(targets, "join_by_name", guildName.Trim());
+    }
+
+    private void LeaveSelectedMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not null)
+            LeaveAlliance_Click(sender, e);
+    }
+
+    private async void EnableCustomServerMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        if (targets.Count == 0)
+        {
+            SetStatus(Localize("Select one or more accounts first.", "ابتدا یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        var dialog = InputDialog.Create("Custom Login Server", "Host and port", "example.com:443");
+        dialog.SetValidation(
+            value => TryNormalizeServerHost(value, out _),
+            _ => Localize("Enter a valid IP or hostname with port, for example 192.168.1.10:443.",
+                "یک IP یا hostname معتبر همراه با پورت وارد کن، مثلاً 192.168.1.10:443."));
+        var value = await dialog.ShowDialog<string>(this);
+        if (!TryNormalizeServerHost(value ?? string.Empty, out var host))
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                SetStatus(Localize("Enter a valid IP or hostname with port.", "یک IP یا hostname معتبر همراه با پورت وارد کن."), "warn");
+            return;
+        }
+
+        foreach (var account in targets)
+        {
+            account.CustomServerHost = host;
+            account.UseCustomServer = true;
+            account.PersistCustomServer();
+        }
+
+        SetStatus(Localize($"Custom server enabled for {targets.Count} selected account(s): {host}",
+            $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده فعال شد: {host}"), "success");
+    }
+
+    private void DisableCustomServerMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        DisableCustomServer_Click(sender, e);
+    }
+
+    private void EnableAutoBountyMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        SetSelectedAutoBounty(true);
+    }
+
+    private void DisableAutoBountyMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        SetSelectedAutoBounty(false);
+    }
+
+    private void SetSelectedAutoBounty(bool enabled)
+    {
+        _autoBountyEnabled = enabled;
+        var targets = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        foreach (var account in targets)
+        {
+            TrySendToBackend(account, new
+            {
+                action = "bounty_auto",
+                account = account.CapturePath,
+                enabled = enabled
+            });
+        }
+
+        var count = targets.Length;
+        string message;
+        if (enabled)
+        {
+            message = Localize($"Auto Start Bounty Game enabled for {count} selected account(s).",
+                $"شروع خودکار Bounty Game برای {count} اکانت انتخاب‌شده فعال شد.");
+            SetStatus(message, "success");
+        }
+        else
+        {
+            message = Localize($"Auto Start Bounty Game disabled for {count} selected account(s).",
+                $"شروع خودکار Bounty Game برای {count} اکانت انتخاب‌شده غیرفعال شد.");
+            SetStatus(message, "info");
+        }
         UpdateControls();
     }
 
@@ -2082,7 +2257,7 @@ public partial class MainWindow : Window
 
         if (_accounts.Any(account => account.IsConnecting))
             return;
-        var pending = GetSelectedOrAllAccounts().Where(account => !account.IsConnected).ToArray();
+        var pending = GetSelectedAccounts().Where(account => !account.IsConnected).ToArray();
         if (pending.Length == 0)
         {
             AddLog(Localize("All accounts are already connected.",
@@ -2117,7 +2292,7 @@ public partial class MainWindow : Window
     {
         if (_bulkConnectRunning || _guildActionRunning || _disconnectAllRunning)
             return;
-        var connectedAccounts = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
         {
             AddLog(Localize("No connected accounts to disconnect.",
@@ -2302,8 +2477,8 @@ public partial class MainWindow : Window
 
     private void AssignAccountGroup_Click(object? sender, RoutedEventArgs e)
     {
-        var selected = _accounts.Where(account => account.IsSelected).ToArray();
-        if (selected.Length == 0)
+        var selected = GetSelectedAccounts();
+        if (selected.Count == 0)
         {
             AddLog(Localize("Select one or more accounts before assigning a group.",
                 "برای اختصاص گروه، یک یا چند اکانت را انتخاب کن."), "warn");
@@ -2325,14 +2500,14 @@ public partial class MainWindow : Window
         }
 
         RefreshUi();
-        AddLog(Localize($"Assigned {selected.Length} account(s) to group “{groupName}”.",
-            $"{selected.Length} اکانت به گروه «{groupName}» اختصاص یافت."), "success");
+        AddLog(Localize($"Assigned {selected.Count} account(s) to group “{groupName}”.",
+            $"{selected.Count} اکانت به گروه «{groupName}» اختصاص یافت."), "success");
     }
 
     private void RemoveAccountGroup_Click(object? sender, RoutedEventArgs e)
     {
-        var selected = _accounts.Where(account => account.IsSelected).ToArray();
-        if (selected.Length == 0)
+        var selected = GetSelectedAccounts();
+        if (selected.Count == 0)
         {
             AddLog(Localize("Select one or more accounts before removing a group.",
                 "برای حذف از گروه، یک یا چند اکانت را انتخاب کن."), "warn");
@@ -2346,8 +2521,8 @@ public partial class MainWindow : Window
         }
 
         RefreshUi();
-        AddLog(Localize($"Removed {selected.Length} account(s) from their groups.",
-            $"{selected.Length} اکانت از گروه خود حذف شدند."), "success");
+        AddLog(Localize($"Removed {selected.Count} account(s) from their groups.",
+            $"{selected.Count} اکانت از گروه خود حذف شدند."), "success");
     }
 
     private async void LeaveAlliance_Click(object? sender, RoutedEventArgs e)
@@ -2358,7 +2533,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var connectedAccounts = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
             return;
 
@@ -2382,7 +2557,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var connectedAccounts = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
             return;
         var guildName = AllianceNameTextBox.Text?.Trim() ?? string.Empty;
