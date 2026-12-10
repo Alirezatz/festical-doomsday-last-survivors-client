@@ -988,35 +988,128 @@ internal sealed class BackendService : IDisposable
     {
         if (string.IsNullOrWhiteSpace(value))
             throw new ArgumentException("Custom server host must be a non-empty hostname or IP address.");
-        var host = value.Trim();
-        if (host.StartsWith('[') && host.EndsWith(']'))
-            host = host[1..^1];
-        if (IPAddress.TryParse(host, out var address))
-            return address.ToString();
+
+        var input = value.Trim();
+        string host;
+        int? port = null;
+
+        if (input.StartsWith('['))
+        {
+            var closingBracket = input.IndexOf(']');
+            if (closingBracket <= 1)
+                throw new ArgumentException("Custom server contains an invalid bracketed IP address.");
+
+            host = input[1..closingBracket];
+            var remainder = input[(closingBracket + 1)..];
+            if (!string.IsNullOrEmpty(remainder))
+            {
+                if (!remainder.StartsWith(':') || !TryParsePort(remainder[1..], out var parsedPort))
+                    throw new ArgumentException("Custom server contains an invalid port.");
+                port = parsedPort;
+            }
+        }
+        else
+        {
+            var colonCount = input.Count(character => character == ':');
+            if (colonCount == 1)
+            {
+                var colon = input.LastIndexOf(':');
+                host = input[..colon];
+                if (!TryParsePort(input[(colon + 1)..], out var parsedPort))
+                    throw new ArgumentException("Custom server contains an invalid port.");
+                port = parsedPort;
+            }
+            else
+            {
+                host = input;
+            }
+        }
+
+        if (port is null)
+            throw new ArgumentException("Custom server must include a port in host:port format.");
+
+        const string octet = @"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+        var ipv4Pattern = $@"^{octet}(?:\.{octet}){{3}}$";
+
+        if (host.Contains('.') && !Regex.IsMatch(host, ipv4Pattern))
+        {
+            if (host.All(character => character is >= '0' and <= '9' or '.'))
+                throw new ArgumentException("A numeric dotted string is not a valid IPv4 address.");
+        }
+        else if (host.Contains('.'))
+        {
+            if (IPAddress.TryParse(host, out var ipv4Address) &&
+                ipv4Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                return port is null ? host : $"{host}:{port}";
+        }
+
+        if (host.Contains(':') &&
+            IPAddress.TryParse(host, out var address) &&
+            address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            host = address.ToString();
+            return port is null ? host : $"[{host}]:{port}";
+        }
+
         const string label = @"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?";
-        if (host.Length > 253 ||
-            !Regex.IsMatch(
-                host,
-                $"^{label}(?:\\.{label})*\\.?$",
-                RegexOptions.CultureInvariant,
-                TimeSpan.FromMilliseconds(250)))
-            throw new ArgumentException("Custom server must be a hostname or IP address without a port.");
-        return host;
+        var hostname = host.EndsWith('.') ? host[..^1] : host;
+        var labels = hostname.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        var finalLabel = labels.Length == 0 ? string.Empty : labels[^1];
+        var hasValidHostname = hostname.Length <= 253
+                               && Regex.IsMatch(hostname, $"^{label}(?:\\.{label})*$")
+                               && (hostname.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                                   || (labels.Length >= 2
+                                       && finalLabel.Length >= 2
+                                       && Regex.IsMatch(finalLabel, @"^[A-Za-z]{2,63}$|^xn--[A-Za-z0-9-]+$")));
+        if (!hasValidHostname)
+            throw new ArgumentException("Custom server must be a valid IP address or fully qualified hostname.");
+
+        if (port is null)
+            throw new ArgumentException("Custom server must include a port in host:port format.");
+
+        return $"{hostname}:{port}";
+    }
+
+    private static bool TryParsePort(string value, out int port)
+    {
+        port = 0;
+        return int.TryParse(value, out port) && port is > 0 and <= 65535;
     }
 
     internal static (string Host, int Port) CustomServerEndpoint(JsonElement capture, string value)
     {
-        var host = NormalizeCustomServerHost(value);
-        if (!capture.TryGetProperty("game_server", out var captured) || captured.ValueKind != JsonValueKind.String ||
-            string.IsNullOrEmpty(captured.GetString()))
+        var customAddress = NormalizeCustomServerHost(value);
+        if (TrySplitCustomServerEndpoint(customAddress, out var host, out var port))
+            return (host, port);
+
+        throw new ArgumentException("Custom server mode requires host:port or [IPv6]:port.");
+    }
+
+    private static bool TrySplitCustomServerEndpoint(string value, out string host, out int port)
+    {
+        host = value;
+        port = 0;
+
+        if (value.StartsWith('['))
         {
-            throw new ArgumentException("Custom server mode requires a GameServer port in the account JSON.");
+            var closingBracket = value.IndexOf(']');
+            if (closingBracket <= 1)
+                return false;
+            host = value[1..closingBracket];
+            var remainder = value[(closingBracket + 1)..];
+            return remainder.StartsWith(':') && TryParsePort(remainder[1..], out port);
         }
 
-        var (_, port) = SplitHostPort(captured.GetString()!);
-        if (port is <= 0 or > 65535)
-            throw new ArgumentException("Account JSON contains an invalid GameServer port.");
-        return (host, port);
+        if (IPAddress.TryParse(value, out _))
+            return false;
+
+        var colonCount = value.Count(character => character == ':');
+        if (colonCount != 1)
+            return false;
+
+        var colon = value.LastIndexOf(':');
+        host = value[..colon];
+        return TryParsePort(value[(colon + 1)..], out port);
     }
 
     /// <summary>
@@ -1656,6 +1749,8 @@ internal sealed class BackendService : IDisposable
                         break; // removed account: queued commands must not execute
                     try
                     {
+                        // Fast fail for login session rejection during development
+                        // throw new LoginSessionRejectedException("CIAO");
                         Execute(command);
                     }
                     catch (Exception exception)
@@ -12822,7 +12917,7 @@ internal sealed class BackendService : IDisposable
             if (customServerHost is not null)
             {
                 (host, port) = CustomServerEndpoint(capture, customServerHost);
-                Log($"Using custom GameServer host and the account JSON port {port}.");
+                Log($"Using custom GameServer endpoint {host}:{port}.");
             }
             else
             {

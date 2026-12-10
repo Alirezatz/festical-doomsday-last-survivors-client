@@ -178,11 +178,16 @@
                         </StackPanel>
                         <TextBlock Classes="label" Text="{loc:Loc Key=CustomServerLabel}" Margin="0,0,0,6" />
                         <TextBox x:Name="CustomServerHostTextBox" VerticalContentAlignment="Center"
-                                 PlaceholderText="example.com"
+                                 PlaceholderText="example.com:443"
                                  ToolTip.Tip="{loc:Loc Key=CustomServerTip}"
                                  TextChanged="CustomServerHost_TextChanged" />
-                        <Button x:Name="CustomServerButton" HorizontalAlignment="Stretch" Margin="0,10,0,0"
-                                Click="CustomServer_Click" ToolTip.Tip="{loc:Loc Key=UseCustomServerTip}" />
+                        <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
+                            <Button x:Name="CustomServerButton" Grid.Column="0" HorizontalAlignment="Stretch"
+                                    Click="CustomServer_Click" ToolTip.Tip="{loc:Loc Key=UseCustomServerTip}" />
+                            <Button x:Name="DisableCustomServerButton" Grid.Column="2" HorizontalAlignment="Stretch"
+                                    Classes="secondary" Content="{loc:Loc Key=DisableCustomServer}"
+                                    Click="DisableCustomServer_Click" />
+                        </Grid>
                     </StackPanel>
                 </Grid>
 
@@ -548,33 +553,63 @@
                                                   </Grid>
                                               </Border>
                                         </Grid>
-<StackPanel Orientation="Horizontal" Spacing="6">
-                                             <Border Classes="bountyChip"
-                                                     Classes.on="{Binding BountyOn}"
-                                                     Classes.unavailable="{Binding BountyUnavailable}"
-                                                     ToolTip.Tip="{Binding BountyChipTip}">
-                                                 <StackPanel Orientation="Horizontal" Spacing="5">
-                                                     <TextBlock Text="{Binding BountyChipText}" />
-                                                 </StackPanel>
-                                             </Border>
-                                             <Border Classes="refineryChip"
-                                                     Classes.has="{Binding HasRefinery}"
-                                                     Classes.missing="{Binding RefineryMissing}"
-                                                     Classes.running="{Binding RefineryEnabled}"
-                                                     ToolTip.Tip="{Binding RefineryTip}">
-                                                 <TextBlock Text="{loc:Loc Key=RefineryButton}" />
-                                             </Border>
-                                             <Border Classes="farmChip"
-                                                     Classes.ready="{Binding FarmReady}"
-                                                     Classes.missing="{Binding FarmNotReady}"
-                                                     Classes.running="{Binding FarmRunning}"
-                                                     Tag="{Binding}" Cursor="Hand"
-                                                     PointerPressed="AutoFarmChip_Pressed"
-                                                     ToolTip.Tip="{Binding FarmChipTip}"
-                                                     AutomationProperties.Name="{loc:Loc Key=AutoFarmTitle}">
-                                                 <TextBlock Text="{Binding FarmChipText}" />
-                                             </Border>
-                                         </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Border Classes="bountyChip"
+                                                    Classes.on="{Binding BountyOn}"
+                                                    Classes.unavailable="{Binding BountyUnavailable}"
+                                                    ToolTip.Tip="{Binding BountyChipTip}">
+                                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                                    <TextBlock Text="{Binding BountyChipText}" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Classes="refineryChip"
+                                                    Classes.has="{Binding HasRefinery}"
+                                                    Classes.missing="{Binding RefineryMissing}"
+                                                    Classes.running="{Binding RefineryEnabled}"
+                                                    ToolTip.Tip="{Binding RefineryTip}">
+                                                <TextBlock Text="{loc:Loc Key=RefineryButton}" />
+                                            </Border>
+                                            <Border Classes="farmChip"
+                                                    Classes.ready="{Binding FarmReady}"
+                                                    Classes.missing="{Binding FarmNotReady}"
+                                                    Classes.running="{Binding FarmRunning}"
+                                                    Tag="{Binding}" Cursor="Hand"
+                                                    PointerPressed="AutoFarmChip_Pressed"
+                                                    ToolTip.Tip="{Binding FarmChipTip}"
+                                                    AutomationProperties.Name="{loc:Loc Key=AutoFarmTitle}">
+                                                <TextBlock Text="{Binding FarmChipText}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <StackPanel Margin="0,2,0,0" Spacing="2">
+                                            <Grid ColumnDefinitions="Auto,*,Auto">
+                                                <TextBlock Grid.Column="0"
+                                                           VerticalAlignment="Center" FontSize="10.5"
+                                                           Text="{loc:Loc Key=BountyLabel}"
+                                                           ToolTip.Tip="{Binding BountyChipTip}"
+                                                           Foreground="{StaticResource MutedStrongBrush}" />
+                                                <ToggleSwitch Grid.Column="2"
+                                                              IsChecked="{Binding BountyOn, Mode=TwoWay}"
+                                                              IsEnabled="{Binding IsConnected}"
+                                                              IsCheckedChanged="AccountBountyToggle_Changed"
+                                                              Tag="{Binding}"
+                                                              OnContent="" OffContent=""
+                                                              ToolTip.Tip="{Binding BountyChipTip}" />
+                                            </Grid>
+                                            <Grid ColumnDefinitions="*,Auto">
+                                                <TextBlock Grid.Column="0"
+                                                           VerticalAlignment="Center" FontSize="10.5"
+                                                           Text="{Binding CustomServerDisplayText}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{StaticResource MutedStrongBrush}"
+                                                           ToolTip.Tip="{Binding CustomServerStatusText}" />
+                                                <ToggleSwitch Grid.Column="1"
+                                                              IsChecked="{Binding UseCustomServer, Mode=TwoWay}"
+                                                              IsCheckedChanged="AccountCustomServerToggle_Changed"
+                                                              Tag="{Binding}"
+                                                              OnContent="" OffContent=""
+                                                              ToolTip.Tip="{Binding CustomServerStatusText}" />
+                                            </Grid>
+                                        </StackPanel>
                                         <Button Tag="{Binding}" HorizontalAlignment="Stretch"
                                                 Classes="connectButton"
                                                 Classes.connected="{Binding IsConnected}"

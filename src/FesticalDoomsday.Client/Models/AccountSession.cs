@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Services;
 
 namespace FesticalDoomsday.Client.Models;
@@ -36,7 +37,9 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _inGuild;
     private string _guildName = string.Empty;
     private string _accountGroup = string.Empty;
-    private bool _isSelected;
+    private string _customServerHost = string.Empty;
+    private bool _useCustomServer;
+    private bool _isSelected = true;
     private bool _playerKnown;
     private string _playerName = string.Empty;
     private ulong _level;
@@ -81,6 +84,11 @@ public sealed class AccountSession : INotifyPropertyChanged
             if (document.RootElement.TryGetProperty("account_group", out var accountGroup) &&
                 accountGroup.ValueKind == System.Text.Json.JsonValueKind.String)
                 _accountGroup = accountGroup.GetString()?.Trim() ?? string.Empty;
+            if (document.RootElement.TryGetProperty("custom_server_host", out var customServerHost) &&
+                customServerHost.ValueKind == System.Text.Json.JsonValueKind.String)
+                _customServerHost = customServerHost.GetString()?.Trim() ?? string.Empty;
+            _useCustomServer = document.RootElement.TryGetProperty("use_custom_server", out var useCustomServer) &&
+                               useCustomServer.ValueKind == System.Text.Json.JsonValueKind.True;
         }
         catch
         {
@@ -131,6 +139,75 @@ public sealed class AccountSession : INotifyPropertyChanged
     {
         get => _isConnecting;
         set => Set(ref _isConnecting, value);
+    }
+
+    public string CustomServerHost
+    {
+        get => _customServerHost;
+        set
+        {
+            if (Set(ref _customServerHost, value?.Trim() ?? string.Empty))
+            {
+                Raise(nameof(CustomServerDisplayText));
+                Raise(nameof(CustomServerStatusText));
+                PersistCustomServer();
+            }
+        }
+    }
+
+    public bool UseCustomServer
+    {
+        get => _useCustomServer;
+        set
+        {
+            if (value)
+            {
+                try
+                {
+                    CustomServerHost = BackendService.NormalizeCustomServerHost(CustomServerHost);
+                }
+                catch (ArgumentException)
+                {
+                    value = false;
+                }
+            }
+
+            if (Set(ref _useCustomServer, value))
+            {
+                Raise(nameof(CustomServerStatusText));
+                PersistCustomServer();
+            }
+            else if (!value)
+            {
+                PersistCustomServer();
+            }
+        }
+    }
+
+    public string CustomServerStatusText => UseCustomServer && !string.IsNullOrWhiteSpace(CustomServerHost)
+        ? Localizer.Instance["CustomServerOn"]
+        : Localizer.Instance["CustomServerOff"];
+
+    public string CustomServerDisplayText => string.IsNullOrWhiteSpace(CustomServerHost)
+        ? Localizer.Instance["CustomServerLabelShort"]
+        : $"{Localizer.Instance["CustomServerLabelShort"]} · {CustomServerHost}";
+
+    public void PersistCustomServer()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["custom_server_host"] = CustomServerHost;
+            root["use_custom_server"] = UseCustomServer;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+            // The in-memory setting remains available even if the file cannot be updated.
+        }
     }
 
     public bool IsSelected

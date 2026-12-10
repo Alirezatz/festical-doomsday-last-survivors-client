@@ -65,7 +65,6 @@ public partial class MainWindow : Window
     private bool _bulkConnectRunning;
     private bool _guildActionRunning;
     private bool _disconnectAllRunning;
-    private bool _customServerEnabled;
     private bool _autoBountyEnabled;
     private bool _autoRefineryEnabled;
     private bool _autoFarmEnabled;
@@ -76,7 +75,6 @@ public partial class MainWindow : Window
     private bool _allianceTechEnabled;
     private string _helpMode = "human";
     private bool _consoleVisible = true;
-    private string? _customServerHost;
     private DotState _dotState = (DotState)(-1);
     private string _statusMessage = string.Empty;
     private string _statusLevel = "info";
@@ -995,6 +993,38 @@ public partial class MainWindow : Window
         RefreshUi();
     }
 
+    private void AccountCustomServerToggle_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch { Tag: AccountSession account })
+            return;
+
+        account.PersistCustomServer();
+        Dispatcher.UIThread.Post(() =>
+        {
+            UpdateControls();
+            UpdateStatusLine();
+        }, DispatcherPriority.Background);
+    }
+
+    private void AccountBountyToggle_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch { Tag: AccountSession account, IsChecked: var enabled })
+            return;
+        if (!account.IsConnected)
+        {
+            account.BountyMode = "off";
+            Dispatcher.UIThread.Post(UpdateControls, DispatcherPriority.Background);
+            return;
+        }
+
+        TrySendToBackend(account, new
+        {
+            action = "bounty_auto",
+            account = account.CapturePath,
+            enabled = enabled
+        });
+    }
+
     private async Task<bool> ConnectAccountAsync(AccountSession account, string? customServerHost = null)
     {
         if (account.IsConnected)
@@ -1095,11 +1125,7 @@ public partial class MainWindow : Window
 
     private IReadOnlyList<AccountSession> GetSelectedOrAllAccounts()
     {
-        var selected = _accounts.Where(account => account.IsSelected).ToArray();
-        if (selected.Length > 0)
-            return selected;
-
-        return _visibleAccounts.ToArray();
+        return _accounts.Where(account => account.IsSelected).ToArray();
     }
 
     private void UpdateAccountCards()
@@ -1112,7 +1138,7 @@ public partial class MainWindow : Window
 
     private void UpdateVisibleAccounts()
     {
-        _visibleAccounts.Clear();
+        var nextAccounts = new List<AccountSession>();
         foreach (var account in _accounts)
         {
             var groupMatches = _groupFilter switch
@@ -1131,22 +1157,24 @@ public partial class MainWindow : Window
             };
 
             if (groupMatches && allianceMatches)
-                _visibleAccounts.Add(account);
+                nextAccounts.Add(account);
         }
 
+        _visibleAccounts.Clear();
+        foreach (var account in nextAccounts)
+            _visibleAccounts.Add(account);
     }
 
     private void RefreshAllianceFilters()
     {
         if (AccountTree is not null)
-        {
             AccountTree.SelectionChanged -= AccountTree_SelectionChanged;
-            AccountTree.ItemsSource = null;
-        }
 
-        _accountGroups.Clear();
-        _accountGroups.Add(new SidebarFilterRow("__all__", "All accounts", _accounts.Count,
-            "__all__", 0, true));
+        var nextRows = new List<SidebarFilterRow>
+        {
+            new SidebarFilterRow("__all__", "All accounts", _accounts.Count,
+                "__all__", 0, true)
+        };
 
         var groupNames = _accounts
             .Select(account => string.IsNullOrWhiteSpace(account.AccountGroup)
@@ -1183,20 +1211,24 @@ public partial class MainWindow : Window
             }
 
             var isExpanded = _expandedGroups.Contains(groupKey);
-            _accountGroups.Add(new SidebarFilterRow(groupKey, groupName,
+            nextRows.Add(new SidebarFilterRow(groupKey, groupName,
                 groupAccounts.Length, groupKey, 0, true, false, isExpanded));
 
             if (isExpanded)
             {
                 foreach (var alliance in allianceItems)
-                    _accountGroups.Add(new SidebarFilterRow(alliance.Key, alliance.Name,
+                    nextRows.Add(new SidebarFilterRow(alliance.Key, alliance.Name,
                         alliance.Count, alliance.GroupKey, 1, false, true));
             }
         }
 
         if (AccountTree is not null)
         {
-            AccountTree.ItemsSource = _accountGroups;
+            AccountTree.SelectionChanged -= AccountTree_SelectionChanged;
+            _accountGroups.Clear();
+            foreach (var row in nextRows)
+                _accountGroups.Add(row);
+
             var selectedRow = _accountGroups.FirstOrDefault(row =>
                 row.Key == _selectedSidebarKey &&
                 (row.IsGroup || row.IsAlliance));
@@ -1242,6 +1274,9 @@ public partial class MainWindow : Window
             account.IsSelected = false;
 
         UpdateVisibleAccounts();
+        foreach (var account in _visibleAccounts)
+            account.IsSelected = true;
+
         UpdateControls();
         UpdateConnectionStatus();
         UpdateStatusLine();
@@ -1273,8 +1308,6 @@ public partial class MainWindow : Window
         var arrow = persian ? "←" : "→";
         TelegramArrow.Text = arrow;
         YouTubeArrow.Text = arrow;
-        // The status line was localized when it was set; recompute it in the
-        // new language instead of showing the old language's text.
         _statusMessage = string.Empty;
         RefreshUi();
     }
@@ -1465,7 +1498,10 @@ public partial class MainWindow : Window
                 $"یک GameServer Device ID تصادفی و یکتا به {Path.GetFileName(path)} اختصاص داده شد."));
         }
 
-        var account = new AccountSession(path);
+        var account = new AccountSession(path)
+        {
+            IsSelected = true
+        };
         if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
         {
             account.AutoFarm.Enabled = false;
@@ -1638,20 +1674,15 @@ public partial class MainWindow : Window
 
         var hasConnectingAccounts = _bulkConnectRunning || _disconnectAllRunning
                                     || _accounts.Any(account => account.IsConnecting);
-        CustomServerHostTextBox.IsEnabled = !_customServerEnabled && !hasConnectingAccounts;
+        var targets = GetSelectedOrAllAccounts();
+        CustomServerHostTextBox.IsEnabled = !hasConnectingAccounts;
+        var hasValidCustomServer = TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out _);
         CustomServerButton.IsEnabled = !hasConnectingAccounts
-                                       && (_customServerEnabled || !string.IsNullOrWhiteSpace(CustomServerHostTextBox.Text));
-        CustomServerButton.Content = Localizer.Instance[
-            _customServerEnabled ? "UsingCustomServer" : "UseCustomServer"];
-        CustomServerButton.Background = _customServerEnabled
-            ? FindBrush("AccentLightBrush")
-            : FindBrush("SurfaceBrush");
-        CustomServerButton.Foreground = _customServerEnabled
-            ? FindBrush("AccentLightTextBrush")
-            : FindBrush("InkBrush");
-        CustomServerButton.BorderBrush = _customServerEnabled
-            ? FindBrush("AccentBrush")
-            : FindBrush("LineStrongBrush");
+                                       && targets.Count > 0
+                                       && hasValidCustomServer;
+        DisableCustomServerButton.IsEnabled = !hasConnectingAccounts && targets.Count > 0;
+        CustomServerButton.Content = Localizer.Instance["UseCustomServer"];
+        DisableCustomServerButton.Content = Localizer.Instance["DisableCustomServer"];
 
         AutoBountyButton.IsEnabled = _accounts.Count > 0;
         AutoBountyButton.Classes.Set("active", _autoBountyEnabled);
@@ -1718,14 +1749,11 @@ public partial class MainWindow : Window
         }
 
         var connected = _accounts.Count(account => account.IsConnected);
-        StatusLine.Text = _customServerEnabled
-            ? Localize($"New connections use {_customServerHost}; every account keeps its own port.",
-                $"اتصال‌های جدید از {_customServerHost} استفاده می‌کنند و پورت هر اکانت حفظ می‌شود.")
-            : connected == 0
-                ? Localize("Ready. Connect the accounts when you want to start.",
-                    "آماده. برای شروع اکانت‌ها را وصل کن.")
-                : Localize($"{connected} of {_accounts.Count} accounts are online.",
-                    $"{connected} اکانت از {_accounts.Count} اکانت متصل است.");
+        StatusLine.Text = connected == 0
+            ? Localize("Ready. Connect the accounts when you want to start.",
+                "آماده. برای شروع اکانت‌ها را وصل کن.")
+            : Localize($"{connected} of {_accounts.Count} accounts are online.",
+                $"{connected} اکانت از {_accounts.Count} اکانت متصل است.");
     }
 
     /// <summary>Shows a message in the status line of the control panel.</summary>
@@ -1741,27 +1769,42 @@ public partial class MainWindow : Window
             ? brush
             : Brushes.Transparent;
 
-    private string? GetCustomServerHostForConnection() =>
-        _customServerEnabled ? _customServerHost : null;
-
     private static bool TryNormalizeServerHost(string value, out string host)
     {
-        host = value.Trim();
-        if (host.Length >= 2 && host[0] == '[' && host[^1] == ']')
-            host = host[1..^1];
-        if (IPAddress.TryParse(host, out var address))
+        host = string.Empty;
+        try
         {
-            host = address.ToString();
+            host = BackendService.NormalizeCustomServerHost(value);
             return true;
         }
-
-        return !host.Contains(':') && Uri.CheckHostName(host) == UriHostNameType.Dns;
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     private void CustomServerHost_TextChanged(object? sender, TextChangedEventArgs e)
     {
-        if (!_customServerEnabled)
-            UpdateControls();
+        var text = CustomServerHostTextBox.Text?.Trim() ?? string.Empty;
+        if (text.Length == 0)
+        {
+            CustomServerHostTextBox.BorderBrush = FindBrush("LineStrongBrush");
+            ToolTip.SetTip(CustomServerHostTextBox, Localizer.Instance["CustomServerTip"]);
+        }
+        else if (TryNormalizeServerHost(text, out _))
+        {
+            CustomServerHostTextBox.BorderBrush = FindBrush("AccentBrush");
+            ToolTip.SetTip(CustomServerHostTextBox, Localizer.Instance["CustomServerTip"]);
+        }
+        else
+        {
+            CustomServerHostTextBox.BorderBrush = FindBrush("DangerLineBrush");
+            ToolTip.SetTip(CustomServerHostTextBox,
+                Localize("Invalid: use a hostname, IP, or IP:port.",
+                    "Non valido: usa un hostname, IP o IP:porta."));
+        }
+
+        UpdateControls();
     }
 
     /// <summary>
@@ -1989,38 +2032,38 @@ public partial class MainWindow : Window
 
     private void CustomServer_Click(object? sender, RoutedEventArgs e)
     {
-        if (_customServerEnabled)
+        if (!TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out var host))
         {
-            _customServerEnabled = false;
-            _customServerHost = null;
-            SetStatus(Localize(
-                "Custom server is off. New connections will use each account's normal server route.",
-                "سرور سفارشی خاموش شد؛ اتصال‌های جدید از مسیر عادی هر اکانت استفاده می‌کنند."));
-            AddLog(Localize("Custom server override disabled for new connections.",
-                "تغییر سرور برای اتصال‌های جدید غیرفعال شد."));
-        }
-        else
-        {
-            if (!TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out var host))
-            {
-                SetStatus(Localize(
-                    "Enter a valid hostname or IP address first. Do not include a port.",
-                    "ابتدا نام میزبان یا IP معتبر را وارد کن؛ پورت را وارد نکن."), "warn");
-                AddLog(StatusLine.Text ?? string.Empty, "warn");
-                CustomServerHostTextBox.Focus();
-                return;
-            }
-
-            _customServerHost = host;
-            _customServerEnabled = true;
-            var connectedCount = _accounts.Count(account => account.IsConnected);
-            SetStatus(Localize(
-                $"Using {host} for new connections; each account keeps its JSON port. Disconnect {connectedCount} already-connected account(s) and reconnect them to switch.",
-                $"برای اتصال‌های جدید از {host} استفاده می‌شود و پورت JSON هر اکانت حفظ می‌شود. برای تغییر {connectedCount} اکانت متصل، آن‌ها را قطع و دوباره وصل کن."), "warn");
-            AddLog(Localize("Custom server enabled for new connections; each account's JSON port will be kept.",
-                "سرور سفارشی برای اتصال‌های جدید فعال شد؛ پورت JSON هر اکانت حفظ می‌شود."));
+            SetStatus(Localize("Enter a valid hostname or IP with a port (for example 192.168.1.10:443).",
+                "یک میزبان یا IP معتبر همراه با پورت وارد کن (مثلاً 192.168.1.10:443)."), "warn");
+            CustomServerHostTextBox.Focus();
+            return;
         }
 
+        var targets = GetSelectedOrAllAccounts();
+        foreach (var account in targets)
+        {
+            account.CustomServerHost = host;
+            account.UseCustomServer = true;
+            account.PersistCustomServer();
+        }
+
+        SetStatus(Localize($"Custom server enabled for {targets.Count} selected account(s): {host}",
+            $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده فعال شد: {host}"), "success");
+        UpdateControls();
+    }
+
+    private void DisableCustomServer_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedOrAllAccounts();
+        foreach (var account in targets)
+        {
+            account.UseCustomServer = false;
+            account.PersistCustomServer();
+        }
+
+        SetStatus(Localize($"Custom server disabled for {targets.Count} selected account(s).",
+            $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده غیرفعال شد."));
         UpdateControls();
     }
 
@@ -2047,14 +2090,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        _bulkConnectRunning = true;
         AccountCards.IsEnabled = false;
         RefreshUi();
-        var customServerHost = GetCustomServerHostForConnection();
         try
         {
             foreach (var account in pending)
             {
+                var customServerHost = account.UseCustomServer && !string.IsNullOrWhiteSpace(account.CustomServerHost)
+                    ? account.CustomServerHost
+                    : null;
+
                 SetStatus(Localize($"Connecting {account.Name} ({_accounts.Count(a => a.IsConnected)}/{pending.Length})…",
                     $"در حال اتصال {account.Name} ({_accounts.Count(a => a.IsConnected)}/{pending.Length})…"));
                 await ConnectAccountAsync(account, customServerHost);
@@ -3766,9 +3811,13 @@ public partial class MainWindow : Window
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        // A window only builds its visual tree when it is opened, so the texts
-        // of the window are applied again now that every binding is alive.
-        ApplyLanguage(_isPersian);
+        // Collection containers exist only after Opened; populate visible cards
+        // and sidebar outside the constructor/startup property-change chain.
+        Dispatcher.UIThread.Post(() =>
+        {
+            ApplyLanguage(_isPersian);
+            UpdateAccountCards();
+        }, DispatcherPriority.Loaded);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
