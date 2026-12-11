@@ -264,6 +264,38 @@ public class GrowUpTests
     }
 
     [Fact]
+    public void CityGrowthPlanner_ReportsCompleteOnlyWhenKnownBuildingsAreMaxedAndIdle()
+    {
+        var catalog = new CityGrowthCatalog(
+            1,
+            [
+                new CityBuildingLevelRule(1000, 1, 0, [], [], 2, "city_name1000"),
+                new CityBuildingLevelRule(1000, 2, 0, [], [], 2, "city_name1000")
+            ],
+            new Dictionary<uint, string>());
+        CityInfoSnapshot Snapshot(
+            IReadOnlyList<CityBuildingInfo> buildings,
+            IReadOnlyList<CityBuildWorkInfo>? works = null) => new()
+        {
+            Buildings = buildings,
+            Works = works ?? [],
+            CityKnown = true,
+            QueueKnown = true,
+            ErrorCode = 0
+        };
+
+        Assert.True(CityGrowthPlanner.IsComplete(
+            Snapshot([new CityBuildingInfo(1, 1000, 2, 0, 0)]), catalog));
+        Assert.False(CityGrowthPlanner.IsComplete(
+            Snapshot([new CityBuildingInfo(1, 1000, 1, 0, 0)]), catalog));
+        Assert.False(CityGrowthPlanner.IsComplete(
+            Snapshot([new CityBuildingInfo(1, 1000, 2, 0, 0)],
+                [new CityBuildWorkInfo(1, 1, 1, 2)]), catalog));
+        Assert.False(CityGrowthPlanner.IsComplete(
+            Snapshot([new CityBuildingInfo(1, 9999, 99, 0, 0)]), catalog));
+    }
+
+    [Fact]
     public void ShippedCatalogs_LoadEmbeddedCopies()
     {
         var buildings = CityBuildingCatalog.LoadDefault();

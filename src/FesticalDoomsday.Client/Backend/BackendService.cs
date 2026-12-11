@@ -3962,6 +3962,26 @@ internal sealed class BackendService : IDisposable
             }
         }
 
+        private void PauseGrowUpTarget(Action pauseTarget, string message, string status)
+        {
+            bool anotherTargetEnabled;
+            lock (_growUpLock)
+            {
+                pauseTarget();
+                anotherTargetEnabled =
+                    _growUpCityEnabled || _growUpResearchEnabled || _growUpHeroesEnabled;
+            }
+
+            if (!anotherTargetEnabled)
+            {
+                StopGrowUp(message, report: true, status);
+                return;
+            }
+
+            EmitGrowUpState(true, status, message);
+            Log(message, status == "error" ? "warn" : "info");
+        }
+
         private void EnsureGrowUpWorker()
         {
             _growUpWorkerStop = false;
@@ -4086,8 +4106,10 @@ internal sealed class BackendService : IDisposable
                 }
                 if (snapshot.ErrorCode != 0)
                 {
-                    StopGrowUp($"The game rejected the city-state request (error {snapshot.ErrorCode}).",
-                        report: true, status: "error");
+                    PauseGrowUpTarget(
+                        () => _growUpCityEnabled = false,
+                        $"The game rejected the city-state request (error {snapshot.ErrorCode}).",
+                        "error");
                     return;
                 }
                 if (!snapshot.CityKnown || snapshot.Buildings.Count == 0)
@@ -4116,8 +4138,10 @@ internal sealed class BackendService : IDisposable
                 }
                 catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
                 {
-                    StopGrowUp($"Could not load local building rules: {exception.Message}",
-                        report: true, status: "error");
+                    PauseGrowUpTarget(
+                        () => _growUpCityEnabled = false,
+                        $"Could not load local building rules: {exception.Message}",
+                        "error");
                     return;
                 }
 
@@ -4141,8 +4165,33 @@ internal sealed class BackendService : IDisposable
                 var recommendation = CityGrowthPlanner.RecommendNext(planningSnapshot, balances, catalog);
                 if (recommendation is null)
                 {
-                    ScheduleGrowUp(60);
-                    EmitGrowUpState(true, "unknown", "No building rule matches the current city yet.");
+                    if (works.Length > 0)
+                    {
+                        var nextEnd = works
+                            .Where(work => work.EndTime > 0)
+                            .Select(work => work.EndTime)
+                            .DefaultIfEmpty(nowUnix)
+                            .Min();
+                        var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0;
+                        EmitGrowUpState(true, "waiting_build",
+                            $"Waiting for the current construction to finish ({FormatGrowDuration(remaining)}).",
+                            etaSeconds: remaining);
+                        ScheduleGrowUp(remaining + 3);
+                    }
+                    else if (CityGrowthPlanner.IsComplete(planningSnapshot, catalog))
+                    {
+                        PauseGrowUpTarget(
+                            () => _growUpCityEnabled = false,
+                            "All available city building upgrades are complete.",
+                            "done");
+                    }
+                    else
+                    {
+                        PauseGrowUpTarget(
+                            () => _growUpCityEnabled = false,
+                            "No applicable city upgrade rules were found; re-extract the city catalog from the current game client.",
+                            "blocked");
+                    }
                     return;
                 }
 
@@ -4226,18 +4275,24 @@ internal sealed class BackendService : IDisposable
                             "Construction queue state is not known yet; retrying.");
                         break;
                     case "ambiguous_rule":
-                        StopGrowUp($"{GrowUpBuildingName(recommendation.BuildingId)} (#{recommendation.BuildingId}) level {recommendation.NextLevel} has multiple " +
-                                   "different rule variants; GrowUP will not guess which one applies.",
-                            report: true, status: "blocked");
+                        PauseGrowUpTarget(
+                            () => _growUpCityEnabled = false,
+                            $"{GrowUpBuildingName(recommendation.BuildingId)} (#{recommendation.BuildingId}) level {recommendation.NextLevel} has multiple " +
+                            "different rule variants; GrowUP will not guess which one applies.",
+                            "blocked");
                         break;
                     case "missing_rule":
-                        StopGrowUp($"No local rule for {GrowUpBuildingName(recommendation.BuildingId)} (#{recommendation.BuildingId}) level {recommendation.NextLevel}. " +
-                                   "Re-extract the city catalog from the current game client.",
-                            report: true, status: "blocked");
+                        PauseGrowUpTarget(
+                            () => _growUpCityEnabled = false,
+                            $"No local rule for {GrowUpBuildingName(recommendation.BuildingId)} (#{recommendation.BuildingId}) level {recommendation.NextLevel}. " +
+                            "Re-extract the city catalog from the current game client.",
+                            "blocked");
                         break;
                     default:
-                        StopGrowUp($"GrowUP cannot continue ({recommendation.Status}).",
-                            report: true, status: "blocked");
+                        PauseGrowUpTarget(
+                            () => _growUpCityEnabled = false,
+                            $"GrowUP cannot continue city upgrades ({recommendation.Status}).",
+                            "blocked");
                         break;
                 }
             }
@@ -4369,11 +4424,13 @@ internal sealed class BackendService : IDisposable
             var rule = catalog.Find(buildingType, 1);
             if (rule is null)
             {
-                StopGrowUp(catalog.HasAmbiguousVariants(buildingType, 1)
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    catalog.HasAmbiguousVariants(buildingType, 1)
                         ? $"{name} (#{buildingType}) level 1 has multiple rule variants; GrowUP will not guess which one applies."
                         : $"No local rule for placing {name} (#{buildingType}) at level 1. " +
                           "Re-extract the city catalog from the current game client.",
-                    report: true, status: "blocked");
+                    "blocked");
                 return;
             }
 
@@ -4427,8 +4484,10 @@ internal sealed class BackendService : IDisposable
                 rejected);
             if (coord is null)
             {
-                StopGrowUp($"No free tile found in the city for {name} (#{buildingType}).",
-                    report: true, status: "blocked");
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    $"No free tile found in the city for {name} (#{buildingType}).",
+                    "blocked");
                 return;
             }
 
@@ -4503,9 +4562,11 @@ internal sealed class BackendService : IDisposable
 
             if (failures >= 10)
             {
-                StopGrowUp($"The server refused to place {name} {failures} times in a row " +
-                           $"(error {reply.ErrorCode}); GrowUP stopped instead of retrying forever.",
-                    report: true, status: "error");
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    $"The server refused to place {name} {failures} times in a row " +
+                    $"(error {reply.ErrorCode}); city upgrades paused instead of retrying forever.",
+                    "error");
                 return;
             }
 
@@ -4544,9 +4605,11 @@ internal sealed class BackendService : IDisposable
                 $"(error {reply.ErrorCode}).", "warn");
             if (failures >= 3)
             {
-                StopGrowUp($"The server refused the upgrade {failures} times in a row " +
-                           $"(error {reply.ErrorCode}); GrowUP stopped instead of retrying forever.",
-                    report: true, status: "error");
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    $"The server refused the upgrade {failures} times in a row " +
+                    $"(error {reply.ErrorCode}); city upgrades paused instead of retrying forever.",
+                    "error");
                 return;
             }
 
@@ -5154,10 +5217,10 @@ internal sealed class BackendService : IDisposable
 
                 var message = useAcknowledged
                     ? $"The server accepted the EXP manual for {timedOutName}, but no hero update arrived. " +
-                      "GrowUP stopped to avoid using another manual before the hero state is confirmed."
+                      "Hero upgrades paused to avoid using another manual before the hero state is confirmed."
                     : $"No reply or hero update arrived after using an EXP manual on {timedOutName}. " +
-                      "GrowUP stopped because the item may have been consumed; it will not retry automatically.";
-                StopGrowUp(message, report: true, status: "error");
+                      "Hero upgrades paused because the item may have been consumed; it will not retry automatically.";
+                PauseGrowUpTarget(() => _growUpHeroesEnabled = false, message, "error");
                 return;
             }
 
@@ -5243,10 +5306,10 @@ internal sealed class BackendService : IDisposable
                     }
                 }
 
-                StopGrowUp(
-                    $"Could not confirm sending the EXP manual to {heroName}; GrowUP stopped to avoid retrying an ambiguous request.",
-                    report: true,
-                    status: "error");
+                PauseGrowUpTarget(
+                    () => _growUpHeroesEnabled = false,
+                    $"Could not confirm sending the EXP manual to {heroName}; hero upgrades paused to avoid retrying an ambiguous request.",
+                    "error");
                 return;
             }
 

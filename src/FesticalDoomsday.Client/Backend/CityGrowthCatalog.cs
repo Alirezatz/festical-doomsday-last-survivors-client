@@ -169,6 +169,24 @@ public static class CityGrowthPlanner
 {
     public const uint CastleBuildingType = 1000;
 
+    public static bool IsComplete(CityInfoSnapshot city, CityGrowthCatalog catalog)
+    {
+        if (city.ErrorCode != 0 || !city.CityKnown || !city.QueueKnown ||
+            city.Buildings.Count == 0 || city.Works.Count > 0)
+        {
+            return false;
+        }
+
+        var knownBuildings = city.Buildings
+            .Where(building => building.Type != 0 && catalog.MaxLevel(building.Type) > 0)
+            .GroupBy(building => building.Type)
+            .Select(group => (Type: group.Key, Level: group.Max(building => building.Level)))
+            .ToArray();
+
+        return knownBuildings.Length > 0 &&
+               knownBuildings.All(building => building.Level >= catalog.MaxLevel(building.Type));
+    }
+
     public static CityGrowthRecommendation? RecommendNext(
         CityInfoSnapshot city,
         CityResourceBalances resources,
