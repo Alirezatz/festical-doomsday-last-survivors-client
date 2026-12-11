@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private BackendBridge? _bridge;
     private TransportWindow? _transportWindow;
     private GrowUpWindow? _growUpWindow;
+    private readonly HashSet<string> _growUpResourcePromptIds = new(StringComparer.Ordinal);
     private RefineryWindow? _refineryWindow;
     private readonly Dictionary<string, AccountStatsWindow> _accountStatsWindows =
         new(StringComparer.OrdinalIgnoreCase);
@@ -560,7 +561,7 @@ public partial class MainWindow : Window
             return;
 
         var window = new GrowUpWindow(account);
-        window.StartRequested += (startedAccount, city, research, heroes) =>
+        window.StartRequested += (startedAccount, city, research, heroes, useBagResources) =>
         {
             if (!startedAccount.IsConnected)
             {
@@ -577,7 +578,8 @@ public partial class MainWindow : Window
                 account = startedAccount.CapturePath,
                 mode = city ? "city" : null,
                 research,
-                heroes
+                heroes,
+                use_bag_resources = useBagResources
             });
         };
         window.StopRequested += stoppedAccount => Send(stoppedAccount, new
@@ -594,6 +596,59 @@ public partial class MainWindow : Window
 
         RequestAccountStats(account);
     }
+
+    private void ShowGrowUpResourceConsent(AccountSession account, JsonElement message)
+    {
+        var requestId = ReadString(message, "request_id");
+        if (string.IsNullOrEmpty(requestId) || !_growUpResourcePromptIds.Add(requestId))
+            return;
+
+        try
+        {
+            var buildingName = ReadString(message, "building_name") ?? string.Empty;
+            var level = ReadUlong(message, "level");
+            var lines = new List<string>
+            {
+                Localizer.Instance.Format("GrowUpBagPromptLead", buildingName, level)
+            };
+            if (message.TryGetProperty("resources", out var resources) &&
+                resources.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var resource in resources.EnumerateArray())
+                {
+                    lines.Add(Localizer.Instance.Format(
+                        "GrowUpBagPromptLine",
+                        ReadString(resource, "name") ?? string.Empty,
+                        ReadUlong(resource, "shortage").ToString("N0", CultureInfo.CurrentCulture),
+                        ReadUlong(resource, "city_amount").ToString("N0", CultureInfo.CurrentCulture),
+                        ReadUlong(resource, "required").ToString("N0", CultureInfo.CurrentCulture),
+                        ReadUlong(resource, "bag_amount").ToString("N0", CultureInfo.CurrentCulture)));
+                }
+            }
+
+            lines.Add(Localizer.Instance["GrowUpBagPromptQuestion"]);
+            var approved = ConfirmDialog.Show(
+                this,
+                Localizer.Instance["GrowUpBagPromptTitle"],
+                string.Join(Environment.NewLine, lines),
+                Localizer.Instance["GrowUpBagPromptConfirm"],
+                Localizer.Instance["DialogCancel"]);
+            Send(account, new
+            {
+                action = "growup_resource_decision",
+                account = account.CapturePath,
+                request_id = requestId,
+                approved
+            });
+        }
+        finally
+        {
+            _growUpResourcePromptIds.Remove(requestId);
+        }
+    }
+
+    private static ulong ReadUlong(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.TryGetUInt64(out var number) ? number : 0;
 
     /// <summary>
     /// Opens the Refinery form of one account: choose the automation steps
@@ -1740,6 +1795,9 @@ public partial class MainWindow : Window
                 }
                 case "alliance_tech_status":
                     _allianceTechWindow?.ApplyStatus(account.CapturePath, account.Name, message);
+                    break;
+                case "growup_resource_consent":
+                    ShowGrowUpResourceConsent(account, message);
                     break;
                 case "growup_state":
                 {

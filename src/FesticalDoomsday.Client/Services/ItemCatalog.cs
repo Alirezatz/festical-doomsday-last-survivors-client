@@ -43,6 +43,10 @@ public static class ItemCatalog
     public static IReadOnlyList<ItemDefinition> HeroExpItems() =>
         Items.Values.Where(item => item.HeroExp > 0).OrderBy(item => item.HeroExp).ThenBy(item => item.Id).ToArray();
 
+    /// <summary>Every bag item that grants a city resource.</summary>
+    public static IReadOnlyList<ItemDefinition> UsableResourceItems() =>
+        Items.Values.Where(item => item.Usable).OrderBy(item => item.Id).ToArray();
+
     /// <summary>The catalog refreshed by Update Client from the installed game client.</summary>
     public static string RuntimePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

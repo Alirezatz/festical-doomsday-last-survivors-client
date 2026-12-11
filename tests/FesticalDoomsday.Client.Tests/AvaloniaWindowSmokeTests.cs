@@ -453,39 +453,47 @@ public class AvaloniaWindowSmokeTests
             try
             {
                 var city = window.FindControl<CheckBox>("CityCheck");
+                var useBagResources = window.FindControl<CheckBox>("UseBagResourcesCheck");
                 var start = window.FindControl<Button>("StartButton");
                 var buff = window.FindControl<TextBlock>("BuffText");
                 Assert.NotNull(city);
+                Assert.NotNull(useBagResources);
                 Assert.NotNull(start);
                 Assert.NotNull(buff);
                 Assert.True(city!.IsChecked);
+                Assert.False(useBagResources!.IsChecked);
                 Assert.Equal("Start", start!.Content);
 
                 AccountSession? started = null;
                 bool? startedCity = null;
                 bool? startedResearch = null;
                 bool? startedHeroes = null;
+                bool? startedUseBagResources = null;
                 AccountSession? stopped = null;
-                window.StartRequested += (startedAccount, cityTarget, researchTarget, heroesTarget) =>
+                window.StartRequested += (startedAccount, cityTarget, researchTarget, heroesTarget, useBagTarget) =>
                 {
                     started = startedAccount;
                     startedCity = cityTarget;
                     startedResearch = researchTarget;
                     startedHeroes = heroesTarget;
+                    startedUseBagResources = useBagTarget;
                 };
                 window.StopRequested += stoppedAccount => stopped = stoppedAccount;
 
+                useBagResources.IsChecked = true;
                 start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Assert.Same(account, started);
                 Assert.True(startedCity);
                 Assert.True(startedResearch);
                 Assert.True(startedHeroes);
+                Assert.True(startedUseBagResources);
 
                 window.ApplyState(true, "upgrading",
                     "Upgrading Headquarters to level 2.", 77, 5.0, 180,
                     buildingType: 1000, level: 2, fromLevel: 1, buildingName: "Headquarters");
                 Assert.Equal("Stop", start.Content);
                 Assert.False(city.IsEnabled);
+                Assert.False(useBagResources.IsEnabled);
                 Assert.True(buff!.IsVisible);
                 Assert.Contains("77", buff.Text);
 
@@ -495,6 +503,7 @@ public class AvaloniaWindowSmokeTests
                 window.ApplyState(false, "stopped", "GrowUP stopped.", 0, 0, 0);
                 Assert.Equal("Start", start.Content);
                 Assert.True(city.IsEnabled);
+                Assert.True(useBagResources.IsEnabled);
             }
             finally
             {

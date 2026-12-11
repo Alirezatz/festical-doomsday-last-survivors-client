@@ -57,7 +57,7 @@ public partial class GrowUpWindow : Window
     public AccountSession? Account { get; }
 
     /// <summary>Raised by Start with the chosen targets (city, research, heroes).</summary>
-    public event Action<AccountSession, bool, bool, bool>? StartRequested;
+    public event Action<AccountSession, bool, bool, bool, bool>? StartRequested;
 
     /// <summary>Raised by the same button while GrowUP is running.</summary>
     public event Action<AccountSession>? StopRequested;
@@ -108,7 +108,7 @@ public partial class GrowUpWindow : Window
     {
         var eta = etaSeconds > 0 ? $" · {FormatEta(etaSeconds)}" : string.Empty;
         if (buildingName.Length > 0 &&
-            status is "upgrading" or "waiting_build" or "waiting_resources" or "creating")
+            status is "upgrading" or "waiting_build" or "creating")
         {
             return Localizer.Instance.Format("GrowUpBuildingWorking", buildingName, fromLevel, level) + eta;
         }
@@ -224,6 +224,7 @@ public partial class GrowUpWindow : Window
         StartButton.Content = text;
         AutomationProperties.SetName(StartButton, text);
         StartButton.IsEnabled = _running || AnyTargetChecked;
+        UseBagResourcesCheck.IsEnabled = !_running && CityCheck.IsChecked == true;
     }
 
     private void SetStatus(Func<string> text, string level)
@@ -260,7 +261,8 @@ public partial class GrowUpWindow : Window
             StartRequested?.Invoke(account,
                 CityCheck.IsChecked == true,
                 ResearchCheck.IsChecked == true,
-                HeroesCheck.IsChecked == true);
+                HeroesCheck.IsChecked == true,
+                UseBagResourcesCheck.IsChecked == true);
         }
     }
 

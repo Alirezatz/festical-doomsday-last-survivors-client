@@ -22,6 +22,7 @@ public sealed class GrowUpWindow : Window
 {
     private readonly AccountSession _account;
     private readonly CheckBox _cityCheck = new() { IsChecked = true };
+    private readonly CheckBox _useBagResourcesCheck = new();
     private readonly CheckBox _researchCheck = new() { IsChecked = true };
     private readonly CheckBox _heroesCheck = new() { IsChecked = true };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
@@ -63,6 +64,8 @@ public sealed class GrowUpWindow : Window
             check.Unchecked += (_, _) => UpdateStartButton();
             root.Children.Add(check);
         }
+        _useBagResourcesCheck.Margin = new Thickness(22, 0, 0, 0);
+        root.Children.Insert(root.Children.IndexOf(_researchCheck), _useBagResourcesCheck);
 
         _status.Margin = new Thickness(0, 14, 0, 0);
         root.Children.Add(_status);
@@ -106,7 +109,7 @@ public sealed class GrowUpWindow : Window
     public AccountSession Account => _account;
 
     /// <summary>Raised by Start with the chosen targets (city, research, heroes).</summary>
-    public event Action<AccountSession, bool, bool, bool>? StartRequested;
+    public event Action<AccountSession, bool, bool, bool, bool>? StartRequested;
 
     /// <summary>Raised by the same button while GrowUP is running.</summary>
     public event Action<AccountSession>? StopRequested;
@@ -156,7 +159,7 @@ public sealed class GrowUpWindow : Window
     {
         var eta = etaSeconds > 0 ? $" · {FormatEta(etaSeconds)}" : string.Empty;
         if (buildingName.Length > 0 &&
-            status is "upgrading" or "waiting_build" or "waiting_resources" or "creating")
+            status is "upgrading" or "waiting_build" or "creating")
         {
             return Localizer.Instance.Format("GrowUpBuildingWorking", buildingName, fromLevel, level) + eta;
         }
@@ -263,6 +266,7 @@ public sealed class GrowUpWindow : Window
         _heading.Text = Title;
         _description.Text = Text("GrowUpDescription");
         _cityCheck.Content = Text("GrowUpCity");
+        _useBagResourcesCheck.Content = Text("GrowUpUseBagResources");
         _researchCheck.Content = Text("GrowUpResearch");
         _heroesCheck.Content = Text("GrowUpHeroes");
         _historyTitle.Text = Text("GrowUpHistory");
@@ -293,6 +297,7 @@ public sealed class GrowUpWindow : Window
     {
         _start.Content = Text(_running ? "GrowUpStop" : "GrowUpStart");
         _start.IsEnabled = _running || AnyTargetChecked;
+        _useBagResourcesCheck.IsEnabled = !_running && _cityCheck.IsChecked == true;
     }
 
     private void SetStatus(Func<string> text, string level)
@@ -320,7 +325,8 @@ public sealed class GrowUpWindow : Window
             StartRequested?.Invoke(_account,
                 _cityCheck.IsChecked == true,
                 _researchCheck.IsChecked == true,
-                _heroesCheck.IsChecked == true);
+                _heroesCheck.IsChecked == true,
+                _useBagResourcesCheck.IsChecked == true);
         }
     }
 

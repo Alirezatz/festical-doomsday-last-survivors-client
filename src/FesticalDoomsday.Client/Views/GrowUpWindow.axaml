@@ -51,6 +51,9 @@
                 <CheckBox x:Name="CityCheck" Content="{loc:Loc Key=GrowUpCity}"
                           IsChecked="True" IsCheckedChanged="TargetCheck_Changed"
                           AutomationProperties.Name="{loc:Loc Key=GrowUpCity}" />
+                <CheckBox x:Name="UseBagResourcesCheck" Margin="22,0,0,0"
+                          Content="{loc:Loc Key=GrowUpUseBagResources}"
+                          AutomationProperties.Name="{loc:Loc Key=GrowUpUseBagResources}" />
                 <CheckBox x:Name="ResearchCheck" Content="{loc:Loc Key=GrowUpResearch}"
                           IsChecked="True" IsCheckedChanged="TargetCheck_Changed"
                           AutomationProperties.Name="{loc:Loc Key=GrowUpResearch}" />

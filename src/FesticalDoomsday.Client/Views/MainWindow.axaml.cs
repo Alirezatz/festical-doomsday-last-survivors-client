@@ -46,6 +46,7 @@ public partial class MainWindow : Window
     private BackendBridge? _bridge;
     private TransportWindow? _transportWindow;
     private GrowUpWindow? _growUpWindow;
+    private readonly HashSet<string> _growUpResourcePromptIds = new(StringComparer.Ordinal);
     private RefineryWindow? _refineryWindow;
     private AutoFarmWindow? _autoFarmWindow;
     private BagWindow? _bagWindow;
@@ -443,7 +444,12 @@ public partial class MainWindow : Window
         RequestAccountStats(account);
     }
 
-    private void OnGrowUpStartRequested(AccountSession account, bool city, bool research, bool heroes)
+    private void OnGrowUpStartRequested(
+        AccountSession account,
+        bool city,
+        bool research,
+        bool heroes,
+        bool useBagResources)
     {
         if (!account.IsConnected)
         {
@@ -464,8 +470,59 @@ public partial class MainWindow : Window
             account = account.CapturePath,
             mode = city ? "city" : null,
             research,
-            heroes
+            heroes,
+            use_bag_resources = useBagResources
         });
+    }
+
+    private async void ShowGrowUpResourceConsent(AccountSession account, JsonElement message)
+    {
+        var requestId = GetString(message, "request_id");
+        if (string.IsNullOrEmpty(requestId) || !_growUpResourcePromptIds.Add(requestId))
+            return;
+
+        try
+        {
+            var buildingName = GetString(message, "building_name") ?? string.Empty;
+            var level = GetNumber(message, "level");
+            var lines = new List<string>
+            {
+                Localizer.Instance.Format("GrowUpBagPromptLead", buildingName, level)
+            };
+            if (message.TryGetProperty("resources", out var resources) &&
+                resources.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var resource in resources.EnumerateArray())
+                {
+                    lines.Add(Localizer.Instance.Format(
+                        "GrowUpBagPromptLine",
+                        GetString(resource, "name") ?? string.Empty,
+                        GetNumber(resource, "shortage").ToString("N0", CultureInfo.CurrentCulture),
+                        GetNumber(resource, "city_amount").ToString("N0", CultureInfo.CurrentCulture),
+                        GetNumber(resource, "required").ToString("N0", CultureInfo.CurrentCulture),
+                        GetNumber(resource, "bag_amount").ToString("N0", CultureInfo.CurrentCulture)));
+                }
+            }
+
+            lines.Add(Localizer.Instance["GrowUpBagPromptQuestion"]);
+            var approved = await Dialogs.ConfirmAsync(
+                this,
+                Localizer.Instance["GrowUpBagPromptTitle"],
+                string.Join(Environment.NewLine, lines),
+                Localizer.Instance["GrowUpBagPromptConfirm"],
+                Localizer.Instance["DialogCancel"]);
+            TrySendToBackend(account, new
+            {
+                action = "growup_resource_decision",
+                account = account.CapturePath,
+                request_id = requestId,
+                approved
+            });
+        }
+        finally
+        {
+            _growUpResourcePromptIds.Remove(requestId);
+        }
     }
 
     private void OnGrowUpStopRequested(AccountSession account)
@@ -2625,6 +2682,9 @@ public partial class MainWindow : Window
                 }
                 case "alliance_tech_status":
                     _allianceTechWindow?.ApplyStatus(account.CapturePath, account.Name, message);
+                    return;
+                case "growup_resource_consent":
+                    ShowGrowUpResourceConsent(account, message);
                     return;
                 case "growup_state":
                 {

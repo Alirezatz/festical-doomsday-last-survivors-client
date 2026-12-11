@@ -24,6 +24,10 @@ internal sealed class BackendCommand
     public bool? Research { get; init; }
     /// <summary>GrowUP target: also feed hero EXP manuals to the roster heroes.</summary>
     public bool? Heroes { get; init; }
+    /// <summary>GrowUP may use resource packs from the bag without prompting.</summary>
+    public bool? UseBagResources { get; init; }
+    public string? RequestId { get; init; }
+    public bool? Approved { get; init; }
     public ulong? GuildId { get; init; }
     public string? GuildName { get; init; }
     public uint? ItemId { get; init; }
@@ -80,6 +84,15 @@ internal sealed class BackendCommand
                 Heroes = root.TryGetProperty("heroes", out var heroes) &&
                          heroes.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? heroes.GetBoolean()
+                    : null,
+                UseBagResources = root.TryGetProperty("use_bag_resources", out var useBagResources) &&
+                                  useBagResources.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? useBagResources.GetBoolean()
+                    : null,
+                RequestId = GetString(root, "request_id"),
+                Approved = root.TryGetProperty("approved", out var approved) &&
+                            approved.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? approved.GetBoolean()
                     : null,
                 GuildId = root.TryGetProperty("guild_id", out var guildId) &&
                           guildId.ValueKind == JsonValueKind.Number &&
@@ -1197,11 +1210,28 @@ internal sealed class BackendService : IDisposable
         private bool _growUpCityEnabled;
         private bool _growUpResearchEnabled;
         private bool _growUpHeroesEnabled;
+        private bool _growUpUseBagResources;
         private (uint Type, int X, int Y)? _growUpSentCreate;
         private int _growUpCreateFailures;
         private readonly HashSet<(uint BuildingType, int X, int Y)> _growUpRejectedCoords = new();
         private CityBuildingCatalog? _growUpBuildingCatalog;
         private ScienceCatalog? _growUpScienceCatalog;
+        private sealed record GrowUpResourceOperation(
+            string RequestId,
+            string ActionKey,
+            uint BuildingType,
+            uint Level,
+            string BuildingName,
+            IReadOnlyList<GrowUpResourceItemUse> Items,
+            int NextItemIndex = 0,
+            uint? PendingItemId = null,
+            uint PendingItemCount = 0,
+            ulong PendingBagCountBefore = 0,
+            double PendingSentAt = 0,
+            bool ApprovalGranted = false);
+
+        private GrowUpResourceOperation? _growUpResourceOperation;
+        private string? _growUpDeniedResourceActionKey;
 
         // Personal research state pushed by MsgGS2CLAllTechNotice (guarded by _growUpLock).
         private readonly Dictionary<uint, uint> _techLevels = new();
@@ -1585,7 +1615,14 @@ internal sealed class BackendService : IDisposable
                     StopCityGrowth("City growth stopped by user.", report: true);
                     break;
                 case "growup_start":
-                    StartGrowUp(command.Mode, command.Research ?? false, command.Heroes ?? false);
+                    StartGrowUp(
+                        command.Mode,
+                        command.Research ?? false,
+                        command.Heroes ?? false,
+                        command.UseBagResources ?? false);
+                    break;
+                case "growup_resource_decision":
+                    ResolveGrowUpResourceDecision(command.RequestId, command.Approved ?? false);
                     break;
                 case "growup_stop":
                     StopGrowUp("GrowUP stopped by user.", report: true);
@@ -2005,6 +2042,16 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            bool growUpHandlingBag;
+            lock (_growUpLock)
+                growUpHandlingBag = _growUpResourceOperation is not null;
+            if (growUpHandlingBag)
+            {
+                EmitItemUseFailure(itemId.Value, 0,
+                    "GrowUP is handling a resource-pack request; try again when it finishes.");
+                return;
+            }
+
             var game = _game;
             if (game is null)
             {
@@ -2146,7 +2193,10 @@ internal sealed class BackendService : IDisposable
             });
 
             if (!result.Success)
+            {
+                HandleGrowUpResourceItemUseReply(result);
                 return;
+            }
 
             // A resource pack puts its contents into the city; the reply says
             // how much, so book that at once instead of waiting for a base
@@ -2174,6 +2224,7 @@ internal sealed class BackendService : IDisposable
             }
 
             PublishCityResources(updated);
+            HandleGrowUpResourceItemUseReply(result);
 
             // The window writes the outcome line; the frame itself is enough here.
         }
@@ -3872,7 +3923,7 @@ internal sealed class BackendService : IDisposable
         // wait, and the loop only acts again once the server says the work is
         // done (or the scheduled wake time passes and a fresh city snapshot
         // confirms it).
-        private void StartGrowUp(string? mode, bool research, bool heroes)
+        private void StartGrowUp(string? mode, bool research, bool heroes, bool useBagResources)
         {
             var city = string.Equals(mode, "city", StringComparison.OrdinalIgnoreCase);
             if (!city && !research && !heroes)
@@ -3895,6 +3946,7 @@ internal sealed class BackendService : IDisposable
                 _growUpCityEnabled = city;
                 _growUpResearchEnabled = research;
                 _growUpHeroesEnabled = heroes;
+                _growUpUseBagResources = useBagResources;
                 _growUpProbePending = true;
                 _growUpNextActionAt = 0;
                 _growUpPlannedVersion = -1;
@@ -3912,6 +3964,8 @@ internal sealed class BackendService : IDisposable
                 _growUpHeroFailures.Clear();
                 _growUpHeroPending = null;
                 _growUpHeroUseAcknowledged = false;
+                _growUpResourceOperation = null;
+                _growUpDeniedResourceActionKey = null;
                 _growUpLastStatusKey = string.Empty;
                 _growUpKingdomBuffNextRequestAt = Monotonic.Now + 600;
             }
@@ -3953,6 +4007,7 @@ internal sealed class BackendService : IDisposable
                 _growUpSentCreate = null;
                 _growUpHeroPending = null;
                 _growUpHeroUseAcknowledged = false;
+                _growUpResourceOperation = null;
             }
 
             if (report || wasEnabled)
@@ -3960,6 +4015,42 @@ internal sealed class BackendService : IDisposable
                 EmitGrowUpState(false, status, message);
                 Log(message, status == "error" ? "warn" : "info");
             }
+        }
+
+        private void ResolveGrowUpResourceDecision(string? requestId, bool approved)
+        {
+            GrowUpResourceOperation? operation;
+            lock (_growUpLock)
+            {
+                operation = _growUpResourceOperation;
+                if (operation is null ||
+                    !string.Equals(operation.RequestId, requestId, StringComparison.Ordinal) ||
+                    operation.PendingItemId is not null)
+                {
+                    return;
+                }
+
+                if (!approved)
+                {
+                    _growUpDeniedResourceActionKey = operation.ActionKey;
+                    _growUpResourceOperation = null;
+                }
+                else
+                {
+                    operation = operation with { ApprovalGranted = true };
+                    _growUpResourceOperation = operation;
+                }
+            }
+
+            if (!approved)
+            {
+                EmitGrowUpState(true, "waiting_resources",
+                    $"Waiting for permission to use bag resources for {operation!.BuildingName}.");
+                ScheduleGrowUp(60);
+                return;
+            }
+
+            UseNextGrowUpResourceItem(operation!);
         }
 
         private void PauseGrowUpTarget(Action pauseTarget, string message, string status)
@@ -4022,6 +4113,40 @@ internal sealed class BackendService : IDisposable
                 lock (_growUpLock)
                     _growUpKingdomBuffNextRequestAt = Monotonic.Now + 600;
                 RequestKingdomBuffInfo();
+            }
+
+            GrowUpResourceOperation? resourceOperation;
+            lock (_growUpLock)
+                resourceOperation = _growUpResourceOperation;
+            if (resourceOperation is not null)
+            {
+                if (resourceOperation.PendingItemId is not null &&
+                    Monotonic.Now - resourceOperation.PendingSentAt >= 15)
+                {
+                    var timedOut = false;
+                    lock (_growUpLock)
+                    {
+                        if (_growUpResourceOperation is { } current &&
+                            current.RequestId == resourceOperation.RequestId &&
+                            current.PendingItemId == resourceOperation.PendingItemId)
+                        {
+                            _growUpResourceOperation = null;
+                            timedOut = true;
+                        }
+                    }
+
+                    if (timedOut)
+                    {
+                        PauseGrowUpTarget(
+                            () => _growUpCityEnabled = false,
+                            "No reply arrived after using an approved resource pack; city upgrades paused to avoid retrying an ambiguous request.",
+                            "error");
+                    }
+                }
+                else
+                {
+                    UseNextGrowUpResourceItem(resourceOperation);
+                }
             }
 
             // The research and hero sub-loops run on their own schedules and
@@ -4246,19 +4371,13 @@ internal sealed class BackendService : IDisposable
                         break;
                     }
                     case "resources":
-                    {
-                        var deficits = string.Join(", ", recommendation.ResourceDeficits.Select(deficit =>
-                            $"{catalog.ResourceName(deficit.ResourceType, deficit.ResourceId)} " +
-                            $"{deficit.Available:N0}/{deficit.Required:N0}"));
-                        EmitGrowUpState(true, "waiting_resources",
-                            $"Waiting for resources to upgrade {GrowUpBuildingName(recommendation.BuildingId)} " +
-                            $"to level {recommendation.NextLevel}: {deficits}.",
-                            recommendation.BuildingId, recommendation.NextLevel,
-                            fromLevel: recommendation.CurrentLevel,
-                            buildingName: GrowUpBuildingName(recommendation.BuildingId));
-                        ScheduleGrowUp(60);
+                        HandleGrowUpResourceShortage(
+                            recommendation.BuildingId,
+                            recommendation.NextLevel,
+                            GrowUpBuildingName(recommendation.BuildingId),
+                            recommendation.ResourceDeficits,
+                            catalog);
                         break;
-                    }
                     case "missing_building":
                     {
                         // Not placed yet: GrowUP places it itself on a free
@@ -4301,6 +4420,324 @@ internal sealed class BackendService : IDisposable
                 Log($"GrowUP planning failed: {exception.Message}", "warn");
                 ScheduleGrowUp(15);
             }
+        }
+
+        private void HandleGrowUpResourceShortage(
+            uint buildingType,
+            uint level,
+            string buildingName,
+            IReadOnlyList<CityResourceDeficit> deficits,
+            CityGrowthCatalog catalog)
+        {
+            GrowUpResourceOperation? existingOperation;
+            bool useWithoutPrompt;
+            string? deniedActionKey;
+            lock (_growUpLock)
+            {
+                existingOperation = _growUpResourceOperation;
+                useWithoutPrompt = _growUpUseBagResources;
+                deniedActionKey = _growUpDeniedResourceActionKey;
+            }
+
+            if (existingOperation is not null)
+            {
+                EmitGrowUpState(true, "waiting_resources",
+                    existingOperation.ApprovalGranted
+                        ? $"Using approved bag resources for {existingOperation.BuildingName}."
+                        : $"Waiting for your decision about bag resources for {existingOperation.BuildingName}.",
+                    buildingType, level, buildingName: buildingName);
+                ScheduleGrowUp(10);
+                return;
+            }
+
+            bool bagKnown;
+            Dictionary<uint, ulong> bag;
+            lock (_itemLock)
+            {
+                bagKnown = _bagKnown;
+                bag = new Dictionary<uint, ulong>(_bagItems);
+            }
+
+            var itemCatalog = ItemCatalog.UsableResourceItems();
+            var resourceRows = deficits.Select(deficit =>
+            {
+                var resourceKey = GrowUpResourcePlanner.ResourceKey(
+                    deficit.ResourceType, deficit.ResourceId);
+                var bagAmount = bagKnown && resourceKey is not null
+                    ? GrowUpResourcePlanner.AvailableAmount(resourceKey, bag, itemCatalog)
+                    : 0UL;
+                return (Deficit: deficit, Key: resourceKey, BagAmount: bagAmount);
+            }).ToArray();
+
+            var details = string.Join("; ", resourceRows.Select(row =>
+                $"{catalog.ResourceName(row.Deficit.ResourceType, row.Deficit.ResourceId)}: " +
+                $"need {row.Deficit.Required - row.Deficit.Available:N0}, " +
+                $"city {row.Deficit.Available:N0}/{row.Deficit.Required:N0}, " +
+                (bagKnown ? $"bag {row.BagAmount:N0}" : "bag inventory unknown")));
+
+            if (!bagKnown)
+            {
+                EmitGrowUpState(true, "waiting_resources",
+                    $"Waiting for the bag inventory before deciding whether it can cover {buildingName}: {details}.",
+                    buildingType, level, buildingName: buildingName);
+                ScheduleGrowUp(15);
+                return;
+            }
+
+            var plan = GrowUpResourcePlanner.Plan(deficits, bag, itemCatalog);
+            if (plan is null || plan.Count == 0)
+            {
+                EmitGrowUpState(true, "waiting_resources",
+                    $"Waiting for resources to upgrade {buildingName} to level {level}; bag stock cannot cover the full shortage. {details}.",
+                    buildingType, level, buildingName: buildingName);
+                ScheduleGrowUp(60);
+                return;
+            }
+
+            var actionKey = $"{buildingType}:{level}:" + string.Join("|", deficits
+                .OrderBy(deficit => deficit.ResourceType)
+                .ThenBy(deficit => deficit.ResourceId)
+                .Select(deficit =>
+                    $"{deficit.ResourceType}/{deficit.ResourceId}/{deficit.Required}/{deficit.Available}"));
+
+            if (string.Equals(deniedActionKey, actionKey, StringComparison.Ordinal))
+            {
+                EmitGrowUpState(true, "waiting_resources",
+                    $"Waiting for resources to upgrade {buildingName}; permission to use bag items was declined. {details}.",
+                    buildingType, level, buildingName: buildingName);
+                ScheduleGrowUp(60);
+                return;
+            }
+
+            var operation = new GrowUpResourceOperation(
+                Guid.NewGuid().ToString("N"),
+                actionKey,
+                buildingType,
+                level,
+                buildingName,
+                plan,
+                ApprovalGranted: useWithoutPrompt);
+            lock (_growUpLock)
+            {
+                if (_growUpResourceOperation is not null)
+                {
+                    ScheduleGrowUp(10);
+                    return;
+                }
+
+                _growUpResourceOperation = operation;
+            }
+
+            if (useWithoutPrompt)
+            {
+                UseNextGrowUpResourceItem(operation);
+                return;
+            }
+
+            var resources = new JsonArray();
+            foreach (var row in resourceRows)
+            {
+                resources.Add(new JsonObject
+                {
+                    ["name"] = catalog.ResourceName(row.Deficit.ResourceType, row.Deficit.ResourceId),
+                    ["required"] = JsonValue.Create(row.Deficit.Required),
+                    ["city_amount"] = JsonValue.Create(row.Deficit.Available),
+                    ["shortage"] = JsonValue.Create(row.Deficit.Required - row.Deficit.Available),
+                    ["bag_amount"] = JsonValue.Create(row.BagAmount)
+                });
+            }
+
+            _emit("growup_resource_consent", Id, new JsonObject
+            {
+                ["request_id"] = operation.RequestId,
+                ["building_name"] = buildingName,
+                ["building_type"] = buildingType,
+                ["level"] = level,
+                ["resources"] = resources
+            });
+            EmitGrowUpState(true, "waiting_resources",
+                $"Bag resources can cover the shortage for {buildingName} to level {level}; waiting for your approval.",
+                buildingType, level, buildingName: buildingName);
+            ScheduleGrowUp(10);
+        }
+
+        private void UseNextGrowUpResourceItem(GrowUpResourceOperation operation)
+        {
+            GrowUpResourceItemUse? itemUse = null;
+            lock (_growUpLock)
+            {
+                if (_growUpResourceOperation is not { } current ||
+                    current.RequestId != operation.RequestId ||
+                    current.PendingItemId is not null)
+                {
+                    return;
+                }
+
+                if (current.NextItemIndex >= current.Items.Count)
+                {
+                    _growUpResourceOperation = null;
+                }
+                else
+                {
+                    itemUse = current.Items[current.NextItemIndex];
+                    _growUpResourceOperation = current with
+                    {
+                        PendingItemId = itemUse.ItemId,
+                        PendingItemCount = itemUse.Count,
+                        PendingSentAt = Monotonic.Now
+                    };
+                }
+            }
+
+            if (itemUse is null)
+            {
+                lock (_growUpLock)
+                    _growUpProbePending = true;
+                if (!RequestCityInfo(force: true))
+                {
+                    lock (_growUpLock)
+                    {
+                        _growUpProbePending = false;
+                        _growUpNextActionAt = Monotonic.Now + 10;
+                    }
+                    EmitGrowUpState(true, "waiting_resources",
+                        "Resource packs were accepted; waiting to refresh the city before upgrading.");
+                    return;
+                }
+
+                ScheduleGrowUp(10);
+                return;
+            }
+
+            var game = _game;
+            if (game is null)
+            {
+                lock (_growUpLock)
+                    _growUpResourceOperation = null;
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    "The account disconnected before the approved resource packs could be used.",
+                    "error");
+                return;
+            }
+
+            bool bagKnown;
+            ulong available;
+            lock (_itemLock)
+            {
+                bagKnown = _bagKnown;
+                available = _bagItems.GetValueOrDefault(itemUse.ItemId);
+            }
+
+            if (!bagKnown || available < itemUse.Count)
+            {
+                lock (_growUpLock)
+                    _growUpResourceOperation = null;
+                EmitGrowUpState(true, "waiting_resources",
+                    $"Bag stock changed before {itemUse.Count:N0} × {ItemCatalog.Find(itemUse.ItemId)?.Name ?? $"item {itemUse.ItemId}"} could be used; waiting for updated resources.");
+                ScheduleGrowUp(60);
+                return;
+            }
+
+            lock (_growUpLock)
+            {
+                if (_growUpResourceOperation is { } current &&
+                    current.RequestId == operation.RequestId &&
+                    current.PendingItemId == itemUse.ItemId)
+                {
+                    _growUpResourceOperation = current with
+                    {
+                        PendingBagCountBefore = available,
+                        PendingSentAt = Monotonic.Now
+                    };
+                }
+            }
+
+            try
+            {
+                game.Send(Protocol.BuildItemUseRequest(itemUse.ItemId, itemUse.Count));
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException
+                                               or SocketException or InvalidOperationException)
+            {
+                lock (_growUpLock)
+                    _growUpResourceOperation = null;
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    $"Could not confirm sending the approved resource pack: {exception.Message}",
+                    "error");
+                return;
+            }
+
+            EmitGrowUpState(true, "waiting_resources",
+                $"Using {itemUse.Count:N0} × {ItemCatalog.Find(itemUse.ItemId)?.Name ?? $"item {itemUse.ItemId}"} for {operation.BuildingName}.");
+            ScheduleGrowUp(10);
+        }
+
+        private void HandleGrowUpResourceItemUseReply(ItemUseResult result)
+        {
+            GrowUpResourceOperation? operation;
+            GrowUpResourceOperation? pendingOperation;
+            bool failed;
+            lock (_growUpLock)
+            {
+                operation = _growUpResourceOperation;
+                if (operation?.PendingItemId != result.Id)
+                    return;
+                pendingOperation = operation;
+
+                failed = !result.Success || result.Count != operation.PendingItemCount;
+                if (failed)
+                {
+                    _growUpResourceOperation = null;
+                }
+                else
+                {
+                    operation = operation with
+                    {
+                        NextItemIndex = operation.NextItemIndex + 1,
+                        PendingItemId = null,
+                        PendingItemCount = 0,
+                        PendingBagCountBefore = 0,
+                        PendingSentAt = 0
+                    };
+                    _growUpResourceOperation = operation;
+                }
+            }
+
+            var bagCountChanged = false;
+            ulong updatedBagCount = 0;
+            if (result.Success && pendingOperation is not null)
+            {
+                lock (_itemLock)
+                {
+                    var currentCount = _bagItems.GetValueOrDefault(result.Id);
+                    var expectedCount = pendingOperation.PendingBagCountBefore > result.Count
+                        ? pendingOperation.PendingBagCountBefore - result.Count
+                        : 0;
+                    if (currentCount == pendingOperation.PendingBagCountBefore)
+                    {
+                        _bagItems[result.Id] = expectedCount;
+                        updatedBagCount = expectedCount;
+                        bagCountChanged = true;
+                    }
+                }
+            }
+            if (bagCountChanged)
+                EmitBagItem(result.Id, updatedBagCount);
+
+            if (failed)
+            {
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    result.Success
+                        ? "The game accepted a different number of resource packs than requested; city upgrades paused to prevent an incorrect spend."
+                        : $"The game refused the resource pack (error {result.ErrorCode}); city upgrades paused.",
+                    "error");
+                return;
+            }
+
+            ScheduleGrowUp(0);
         }
 
         private void TrySendGrowUpgrade(
@@ -4446,14 +4883,7 @@ internal sealed class BackendService : IDisposable
                 .ToArray();
             if (deficits.Length > 0)
             {
-                var deficitText = string.Join(", ", deficits.Select(deficit =>
-                    $"{catalog.ResourceName(deficit.ResourceType, deficit.ResourceId)} " +
-                    $"{deficit.Available:N0}/{deficit.Required:N0}"));
-                EmitGrowUpState(true, "waiting_resources",
-                    $"Waiting for resources to place {name}: {deficitText}.",
-                    buildingType, 1,
-                    buildingName: name);
-                ScheduleGrowUp(60);
+                HandleGrowUpResourceShortage(buildingType, 1, name, deficits, catalog);
                 return;
             }
 

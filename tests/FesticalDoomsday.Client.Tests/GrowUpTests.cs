@@ -159,6 +159,52 @@ public class GrowUpTests
     }
 
     [Fact]
+    public void GrowUpResourcePlanner_UsesOnlyEnoughBagItemsAndRequiresFullCoverage()
+    {
+        var catalog = new[]
+        {
+            new ItemDefinition { Id = 10000, Resource = "food", Amount = 1_000 },
+            new ItemDefinition { Id = 10010, Resource = "food", Amount = 10_000 },
+            new ItemDefinition { Id = 11000, Resource = "wood", Amount = 1_000 }
+        };
+        var bag = new Dictionary<uint, ulong>
+        {
+            [10000] = 3,
+            [10010] = 2,
+            [11000] = 100
+        };
+        var plan = GrowUpResourcePlanner.Plan(
+            [new CityResourceDeficit(1, 3, 11_000, 0)],
+            bag,
+            catalog);
+
+        Assert.Equal(
+            [new GrowUpResourceItemUse(10000, 1), new GrowUpResourceItemUse(10010, 1)],
+            plan);
+        Assert.Equal(23_000UL, GrowUpResourcePlanner.AvailableAmount("food", bag, catalog));
+        Assert.Null(GrowUpResourcePlanner.Plan(
+            [
+                new CityResourceDeficit(1, 3, 11_000, 0),
+                new CityResourceDeficit(1, 4, 101_000, 0)
+            ],
+            bag,
+            catalog));
+    }
+
+    [Fact]
+    public void BackendCommand_ParsesGrowUpBagResourceSettingsAndDecision()
+    {
+        var start = BackendCommand.Parse(
+            """{"action":"growup_start","use_bag_resources":true}""");
+        Assert.True(start?.UseBagResources);
+
+        var decision = BackendCommand.Parse(
+            """{"action":"growup_resource_decision","request_id":"abc123","approved":true}""");
+        Assert.Equal("abc123", decision?.RequestId);
+        Assert.True(decision?.Approved);
+    }
+
+    [Fact]
     public void CityPlacement_FindsFreeTileAndSkipsRejected()
     {
         var buildings = new[]
