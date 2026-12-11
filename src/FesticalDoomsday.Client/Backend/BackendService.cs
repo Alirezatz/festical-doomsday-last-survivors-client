@@ -2518,6 +2518,7 @@ internal sealed class BackendService : IDisposable
                         ["from_level"] = upgrade.FromLevel,
                         ["level"] = upgrade.Level,
                         ["cost_known"] = upgrade.CostKnown,
+                        ["cost_source"] = upgrade.CostSource,
                         ["resources"] = resources
                     });
                 }
@@ -2866,6 +2867,7 @@ internal sealed class BackendService : IDisposable
                     {
                         Buildings = snapshot.Buildings,
                         Works = previous.Works,
+                        QueueSlots = previous.QueueSlots,
                         CityKnown = snapshot.CityKnown,
                         QueueKnown = true,
                         SecondQueueOpen = previous.SecondQueueOpen,
@@ -2910,6 +2912,7 @@ internal sealed class BackendService : IDisposable
                 {
                     Buildings = previous?.Buildings ?? Array.Empty<CityBuildingInfo>(),
                     Works = queue.Works,
+                    QueueSlots = queue.QueueSlots,
                     CityKnown = previous?.CityKnown ?? false,
                     QueueKnown = queue.Known,
                     SecondQueueOpen = queue.SecondQueueOpen,
@@ -2918,7 +2921,36 @@ internal sealed class BackendService : IDisposable
                 _growUpSnapshotVersion++;
             }
 
+            RecordPendingGrowUpServerCost(queue);
             EmitCityQueueState();
+        }
+
+        private void RecordPendingGrowUpServerCost(CityBuildQueueSnapshot queue)
+        {
+            PendingCityUpgrade? pending;
+            lock (_growUpLock)
+                pending = _growUpSent;
+            if (pending is not { } upgrade)
+                return;
+
+            var work = queue.Works.FirstOrDefault(item =>
+                item.BuildingId == upgrade.BuildingInstanceId &&
+                item.Resources is { Count: > 0 });
+            if (work is null)
+                return;
+
+            var atUtc = work.StartTime > 0 && work.StartTime <= long.MaxValue
+                ? DateTimeOffset.FromUnixTimeSeconds((long)work.StartTime).UtcDateTime
+                : DateTime.UtcNow;
+            RecordCityUpgradeHistory(
+                upgrade.BuildingInstanceId,
+                upgrade.Type,
+                upgrade.FromLevel,
+                upgrade.Level,
+                GrowUpBuildingName(upgrade.Type),
+                upgrade.Rule,
+                atUtc,
+                work.Resources);
         }
 
         private void EmitCityQueueState()
@@ -2932,7 +2964,10 @@ internal sealed class BackendService : IDisposable
             var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var queueWorks = known ? snapshot!.Works.ToArray() : Array.Empty<CityBuildWorkInfo>();
             var activeCount = queueWorks.Count(work => work.EndTime == 0 || work.EndTime > now);
-            var workerCount = known ? snapshot!.SecondQueueOpen ? 2 : 1 : 0;
+            var queueSlots = known ? snapshot!.QueueSlots : Array.Empty<CityBuildWorkInfo>();
+            var workerCountKnown = known && snapshot!.WorkerCountKnown(now);
+            var workerCount = workerCountKnown ? snapshot!.WorkerCount(now) : 0;
+            var idleCount = workerCountKnown ? snapshot!.IdleWorkerCount(now) : 0;
             var works = new JsonArray();
             for (var index = 0; index < queueWorks.Length; index++)
             {
@@ -2947,7 +2982,8 @@ internal sealed class BackendService : IDisposable
                     : active ? work.EndTime - now : 0;
                 works.Add(new JsonObject
                 {
-                    ["worker"] = index + 1,
+                    ["worker"] = work.QueueIndex + 1,
+                    ["queue_index"] = work.QueueIndex,
                     ["work_id"] = JsonValue.Create(work.Id),
                     ["building_id"] = JsonValue.Create(work.BuildingId),
                     ["building_type"] = building?.Type ?? 0,
@@ -2957,7 +2993,54 @@ internal sealed class BackendService : IDisposable
                     ["active"] = active,
                     ["remaining_seconds"] = remaining is { } seconds
                         ? JsonValue.Create(seconds)
-                        : null
+                        : null,
+                    ["resources"] = CreateCityBuildResourceArray(work.Resources)
+                });
+            }
+
+            var workerSlots = new JsonArray();
+            foreach (var slot in queueSlots)
+            {
+                var building = slot.BuildingId == 0
+                    ? null
+                    : snapshot!.Buildings.FirstOrDefault(item => item.Id == slot.BuildingId);
+                var active = slot.BuildingId != 0 && (slot.EndTime == 0 || slot.EndTime > now);
+                var state = active
+                    ? "working"
+                    : slot.BuildingId != 0
+                        ? "awaiting_update"
+                        : !snapshot!.IsQueueSlotUnlockKnown(slot, now)
+                            ? "vip_unknown"
+                            : snapshot.IsQueueSlotUnlocked(slot, now)
+                                ? slot.ExpiredTime > now && !(slot.Id == 2 && snapshot.SecondQueueOpen)
+                                    ? "temporary"
+                                    : "idle"
+                                : "locked";
+                var remaining = slot.EndTime == 0 || slot.EndTime <= now
+                    ? (ulong?)null
+                    : slot.EndTime - now;
+                var unlockRemaining = slot.ExpiredTime > now ? slot.ExpiredTime - now : (ulong?)null;
+                workerSlots.Add(new JsonObject
+                {
+                    ["worker"] = slot.QueueIndex + 1,
+                    ["queue_index"] = slot.QueueIndex,
+                    ["slot_id"] = slot.Id,
+                    ["state"] = state,
+                    ["building_id"] = slot.BuildingId,
+                    ["building_type"] = building?.Type ?? 0,
+                    ["building_name"] = building is null
+                        ? null
+                        : GrowUpBuildingName(building.Type),
+                    ["building_level"] = building?.Level ?? 0,
+                    ["end_time"] = slot.EndTime,
+                    ["remaining_seconds"] = remaining is { } seconds
+                        ? JsonValue.Create(seconds)
+                        : null,
+                    ["unlock_time"] = slot.ExpiredTime,
+                    ["unlock_remaining_seconds"] = unlockRemaining is { } unlockSeconds
+                        ? JsonValue.Create(unlockSeconds)
+                        : null,
+                    ["resources"] = CreateCityBuildResourceArray(slot.Resources)
                 });
             }
 
@@ -2966,11 +3049,33 @@ internal sealed class BackendService : IDisposable
                 ["connected"] = connected,
                 ["city_known"] = snapshot?.CityKnown ?? false,
                 ["known"] = known,
-                ["worker_count"] = known ? JsonValue.Create(workerCount) : null,
+                ["worker_count_known"] = workerCountKnown,
+                ["worker_count"] = workerCountKnown ? JsonValue.Create(workerCount) : null,
                 ["active_count"] = known ? JsonValue.Create(activeCount) : null,
-                ["idle_count"] = known ? JsonValue.Create(Math.Max(0, workerCount - activeCount)) : null,
-                ["works"] = works
+                ["idle_count"] = workerCountKnown ? JsonValue.Create(idleCount) : null,
+                ["works"] = works,
+                ["worker_slots"] = workerSlots
             });
+        }
+
+        private static JsonArray CreateCityBuildResourceArray(
+            IReadOnlyList<CityBuildWorkResource>? resources)
+        {
+            var result = new JsonArray();
+            if (resources is null)
+                return result;
+
+            foreach (var resource in resources)
+            {
+                result.Add(new JsonObject
+                {
+                    ["type"] = resource.Type,
+                    ["id"] = resource.Id,
+                    ["amount"] = resource.Amount
+                });
+            }
+
+            return result;
         }
 
         private void ToggleCityGrowth()
@@ -4388,6 +4493,7 @@ internal sealed class BackendService : IDisposable
                 {
                     Buildings = snapshot.Buildings,
                     Works = works,
+                    QueueSlots = snapshot.QueueSlots,
                     CityKnown = true,
                     QueueKnown = snapshot.QueueKnown,
                     SecondQueueOpen = snapshot.SecondQueueOpen,
@@ -4854,22 +4960,22 @@ internal sealed class BackendService : IDisposable
             CityInfoSnapshot snapshot,
             CityGrowthCatalog catalog)
         {
-            // The planner excludes buildings already under construction but
-            // does not know the build-queue capacity: enforce it here.
-            var capacity = snapshot.SecondQueueOpen ? 2 : 1;
-            if (snapshot.Works.Count >= capacity)
+            var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var availableQueueIndex = snapshot.FirstFreeQueueIndex(nowUnix);
+            if (availableQueueIndex is null)
             {
-                var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var nextEnd = snapshot.Works
-                    .Where(work => work.EndTime > 0)
+                    .Where(work => work.EndTime > nowUnix)
                     .Select(work => work.EndTime)
-                    .DefaultIfEmpty(nowUnix)
+                    .DefaultIfEmpty(0UL)
                     .Min();
-                var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0;
+                var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0UL;
                 EmitGrowUpState(true, "waiting_build",
-                    $"All build queues are busy; next free slot in {FormatGrowDuration(remaining)}.",
+                    remaining > 0
+                        ? $"No unlocked idle build queue slot; checking again after the current work in {FormatGrowDuration(remaining)}."
+                        : "No unlocked idle build queue slot is available; waiting for a queue update.",
                     recommendation.BuildingId, recommendation.NextLevel, remaining);
-                ScheduleGrowUp(remaining + 3);
+                ScheduleGrowUp(remaining == 0 ? 30 : remaining >= 3600 ? 3600 : remaining + 3);
                 return;
             }
 
@@ -4891,7 +4997,7 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
-            var queueIndex = (uint)snapshot.Works.Count;
+            var queueIndex = availableQueueIndex.Value;
             try
             {
                 game.Send(Protocol.BuildCityUpgradeRequest(recommendation.BuildingId, queueIndex));
@@ -4953,21 +5059,23 @@ internal sealed class BackendService : IDisposable
             var buildingType = missing.BuildingId;
             var name = GrowUpBuildingName(buildingType);
 
-            var capacity = snapshot.SecondQueueOpen ? 2 : 1;
-            if (snapshot.Works.Count >= capacity)
+            var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var availableQueueIndex = snapshot.FirstFreeQueueIndex(nowUnix);
+            if (availableQueueIndex is null)
             {
-                var nowUnix = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var nextEnd = snapshot.Works
-                    .Where(work => work.EndTime > 0)
+                    .Where(work => work.EndTime > nowUnix)
                     .Select(work => work.EndTime)
-                    .DefaultIfEmpty(nowUnix)
+                    .DefaultIfEmpty(0UL)
                     .Min();
-                var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0;
+                var remaining = nextEnd > nowUnix ? nextEnd - nowUnix : 0UL;
                 EmitGrowUpState(true, "waiting_build",
-                    $"All build queues are busy; next free slot in {FormatGrowDuration(remaining)}.",
+                    remaining > 0
+                        ? $"No unlocked idle build queue slot; checking again after the current work in {FormatGrowDuration(remaining)}."
+                        : "No unlocked idle build queue slot is available; waiting for a queue update.",
                     buildingType, 1, remaining,
                     buildingName: name);
-                ScheduleGrowUp(remaining + 3);
+                ScheduleGrowUp(remaining == 0 ? 30 : remaining >= 3600 ? 3600 : remaining + 3);
                 return;
             }
 
@@ -5035,7 +5143,7 @@ internal sealed class BackendService : IDisposable
             }
 
             var (x, y) = coord.Value;
-            var queueIndex = (uint)snapshot.Works.Count;
+            var queueIndex = availableQueueIndex.Value;
             try
             {
                 game.Send(Protocol.BuildCityCreateBuildingRequest(buildingType, x, y, queueIndex));
@@ -5186,12 +5294,13 @@ internal sealed class BackendService : IDisposable
 
             var previousLevel = 0u;
             ulong workStartedAt = 0;
+            CityBuildWorkInfo? activeWork = null;
             lock (_cityGrowthLock)
             {
                 if (_citySnapshot is { } current)
                 {
-                    workStartedAt = current.Works
-                        .FirstOrDefault(work => work.BuildingId == building.Id)?.StartTime ?? 0;
+                    activeWork = current.Works.FirstOrDefault(work => work.BuildingId == building.Id);
+                    workStartedAt = activeWork?.StartTime ?? 0;
                     previousLevel = current.Buildings
                         .FirstOrDefault(existing => existing.Id == building.Id)?.Level ?? 0;
                     var buildings = current.Buildings
@@ -5202,6 +5311,7 @@ internal sealed class BackendService : IDisposable
                     {
                         Buildings = buildings,
                         Works = current.Works,
+                        QueueSlots = current.QueueSlots,
                         CityKnown = current.CityKnown,
                         QueueKnown = current.QueueKnown,
                         SecondQueueOpen = current.SecondQueueOpen,
@@ -5227,7 +5337,8 @@ internal sealed class BackendService : IDisposable
                         building.Level,
                         GrowUpBuildingName(building.Type),
                         FindCityUpgradeRule(building.Type, building.Level),
-                        atUtc);
+                        atUtc,
+                        activeWork?.Resources);
                 }
             }
 
@@ -5286,11 +5397,49 @@ internal sealed class BackendService : IDisposable
             uint level,
             string buildingName,
             CityBuildingLevelRule? rule,
-            DateTime atUtc)
+            DateTime atUtc,
+            IReadOnlyList<CityBuildWorkResource>? serverResources = null)
         {
             IReadOnlyList<CityUpgradeCost> resources = Array.Empty<CityUpgradeCost>();
-            var costKnown = rule is not null;
-            if (rule is not null)
+            var costKnown = false;
+            var costSource = "unknown";
+            if (serverResources is { Count: > 0 })
+            {
+                costKnown = true;
+                costSource = "server";
+                try
+                {
+                    var catalog = GrowUpCityCatalog();
+                    resources = serverResources
+                        .GroupBy(resource => (resource.Type, resource.Id))
+                        .Select(group => new CityUpgradeCost(
+                            group.Key.Type,
+                            group.Key.Id,
+                            catalog.ResourceName(group.Key.Type, group.Key.Id),
+                            group.Aggregate(0UL, (sum, resource) =>
+                                sum > ulong.MaxValue - resource.Amount ? ulong.MaxValue : sum + resource.Amount)))
+                        .OrderBy(resource => resource.Type)
+                        .ThenBy(resource => resource.Id)
+                        .ToArray();
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                {
+                    resources = serverResources
+                        .GroupBy(resource => (resource.Type, resource.Id))
+                        .Select(group => new CityUpgradeCost(
+                            group.Key.Type,
+                            group.Key.Id,
+                            $"#{group.Key.Id}",
+                            group.Aggregate(0UL, (sum, resource) =>
+                                sum > ulong.MaxValue - resource.Amount ? ulong.MaxValue : sum + resource.Amount)))
+                        .OrderBy(resource => resource.Type)
+                        .ThenBy(resource => resource.Id)
+                        .ToArray();
+                    Log($"Could not resolve names for server-reported resource costs of {buildingName} level {level}: " +
+                        $"{exception.Message}", "warn");
+                }
+            }
+            else if (rule is not null)
             {
                 try
                 {
@@ -5302,16 +5451,15 @@ internal sealed class BackendService : IDisposable
                             group.Key.Id,
                             catalog.ResourceName(group.Key.Type, group.Key.Id),
                             group.Aggregate(0UL, (sum, resource) =>
-                                sum > ulong.MaxValue - resource.Amount
-                                    ? ulong.MaxValue
-                                    : sum + resource.Amount)))
+                                sum > ulong.MaxValue - resource.Amount ? ulong.MaxValue : sum + resource.Amount)))
                         .OrderBy(resource => resource.Type)
                         .ThenBy(resource => resource.Id)
                         .ToArray();
+                    costKnown = true;
+                    costSource = "catalog";
                 }
                 catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
                 {
-                    costKnown = false;
                     Log($"Could not determine resource costs for {buildingName} level {level}: " +
                         $"{exception.Message}", "warn");
                 }
@@ -5327,7 +5475,10 @@ internal sealed class BackendService : IDisposable
                         fromLevel,
                         level,
                         costKnown,
-                        resources)))
+                        resources)
+                    {
+                        CostSource = costSource
+                    }))
                 {
                     EmitAccountStats();
                 }

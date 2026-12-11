@@ -402,7 +402,11 @@ public static class ProtocolLayoutRegistry
             ["ArmyData"] = new Dictionary<string, int> { ["Hero1"] = 1, ["Hero2"] = 2, ["InitTroops"] = 3, ["Hero1Level"] = 4, ["Hero1IsAwaken"] = 5, ["Hero2Level"] = 6, ["CurrentTroops"] = 8 },
             ["ArmyDataClientInitTroops"] = new Dictionary<string, int> { ["InitTroops"] = 1 },
             ["BuildQueueInfo"] = new Dictionary<string, int> { ["Works"] = 1, ["OnceOpenSecond"] = 2 },
-            ["BuildWorkInfo"] = new Dictionary<string, int> { ["Id"] = 1, ["BuildingId"] = 2, ["StartTime"] = 3, ["EndTime"] = 4 },
+            ["BuildWorkInfo"] = new Dictionary<string, int>
+            {
+                ["Id"] = 1, ["BuildingId"] = 2, ["StartTime"] = 3, ["EndTime"] = 4,
+                ["ExpiredTime"] = 5, ["WorkTime"] = 6, ["Ress"] = 7, ["BuyNum"] = 8
+            },
             ["CarriageCapacityData"] = new Dictionary<string, int> { ["CarriageSendCount"] = 2, ["CarriageReceiveCount"] = 3, ["PlayerId"] = 4, ["TradingPostLevel"] = 5 },
             ["CarriageCapacityInfo"] = new Dictionary<string, int> { ["Datas"] = 1 },
             ["CarriageDetailedData"] = new Dictionary<string, int> { ["MarchIndex"] = 1, ["EntityId"] = 3, ["Tax"] = 5, ["Resource"] = 6 },

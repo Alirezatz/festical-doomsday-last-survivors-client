@@ -121,12 +121,80 @@ public class ProtocolTests
             snapshot.Buildings[1]);
         Assert.True(snapshot.QueueKnown);
         Assert.True(snapshot.SecondQueueOpen);
-        Assert.Equal(new CityBuildWorkInfo(12, 100, 1_700_000_000, 1_700_003_600),
+        Assert.Equal(new CityBuildWorkInfo(
+                12, 100, 1_700_000_000, 1_700_003_600,
+                Resources: Array.Empty<CityBuildWorkResource>()),
             Assert.Single(snapshot.Works));
+        Assert.Equal((uint)0, Assert.Single(snapshot.QueueSlots).QueueIndex);
 
         var queueNotice = Protocol.ParseCityBuildQueueNotice(Protocol.FBytes(1, queue));
         Assert.True(queueNotice.Known);
         Assert.Equal(snapshot.Works, queueNotice.Works);
+    }
+
+    [Fact]
+    public void ParseCityBuildQueue_PreservesIdleSlotsAndServerResources()
+    {
+        var resource = Protocol.Concat(
+            Protocol.FVarint(1, 1),
+            Protocol.FVarint(2, 3),
+            Protocol.FVarint(3, 1200));
+        var resourceSet = Protocol.FMsg(1, resource);
+        var active = Protocol.Concat(
+            Protocol.FVarint(1, 1),
+            Protocol.FVarint(2, 100),
+            Protocol.FVarint(3, 1_700_000_000),
+            Protocol.FVarint(4, 1_700_003_600),
+            Protocol.FVarint(6, 3600),
+            Protocol.FMsg(7, resourceSet));
+        var idle = Protocol.Concat(
+            Protocol.FVarint(1, 2),
+            Protocol.FVarint(5, 1_700_000_500));
+        var queue = Protocol.Concat(
+            Protocol.FMsg(1, active),
+            Protocol.FMsg(1, idle),
+            Protocol.FVarint(2, 1));
+
+        var snapshot = Protocol.ParseCityBuildQueueNotice(Protocol.FBytes(1, queue));
+
+        Assert.True(snapshot.Known);
+        Assert.True(snapshot.SecondQueueOpen);
+        Assert.Collection(snapshot.QueueSlots, _ => { }, _ => { });
+        Assert.Single(snapshot.Works);
+        Assert.Equal(0UL, snapshot.QueueSlots[1].BuildingId);
+        Assert.Equal((uint)1, snapshot.QueueSlots[1].QueueIndex);
+        Assert.Equal(1_700_000_500UL, snapshot.QueueSlots[1].ExpiredTime);
+        Assert.Equal(new CityBuildWorkResource(1, 3, 1200),
+            Assert.Single(snapshot.Works[0].Resources!));
+        Assert.Equal((uint)0, snapshot.Works[0].QueueIndex);
+    }
+
+    [Fact]
+    public void CityQueue_UsesFirstFreeUnlockedSlotIndex()
+    {
+        var snapshot = new CityInfoSnapshot
+        {
+            QueueKnown = true,
+            QueueSlots =
+            [
+                new CityBuildWorkInfo(1, 100, 900, 1200, 0),
+                new CityBuildWorkInfo(2, 0, 0, 0, 1, 900),
+                new CityBuildWorkInfo(3, 0, 0, 0, 2, 1100)
+            ]
+        };
+
+        Assert.Equal(2, snapshot.WorkerCount(1000));
+        Assert.Equal(1, snapshot.IdleWorkerCount(1000));
+        Assert.Equal((uint)2, snapshot.FirstFreeQueueIndex(1000));
+        Assert.False(snapshot.WorkerCountKnown(1000));
+
+        var secondQueueOpen = new CityInfoSnapshot
+        {
+            QueueSlots = snapshot.QueueSlots,
+            SecondQueueOpen = true
+        };
+        Assert.Equal((uint)1, secondQueueOpen.FirstFreeQueueIndex(1000));
+        Assert.True(secondQueueOpen.WorkerCountKnown(1000));
     }
 
     [Fact]
@@ -143,6 +211,10 @@ public class ProtocolTests
         Assert.True(snapshot.CityKnown);
         Assert.False(snapshot.QueueKnown);
         Assert.Empty(snapshot.Works);
+
+        var emptyQueue = Protocol.ParseCityInfoSnapshot(
+            Protocol.Concat(Protocol.FBytes(1, city), Protocol.FBytes(2, [])));
+        Assert.False(emptyQueue.QueueKnown);
     }
 
     [Fact]

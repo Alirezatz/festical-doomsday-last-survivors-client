@@ -541,6 +541,7 @@ public class AvaloniaWindowSmokeTests
                           "from_level": 5,
                           "level": 6,
                           "cost_known": true,
+                          "cost_source": "server",
                           "resources": [
                             { "type": 1, "id": 3, "name": "Food", "amount": 1200 },
                             { "type": 1, "id": 4, "name": "Wood", "amount": 300 }
@@ -591,8 +592,56 @@ public class AvaloniaWindowSmokeTests
                 Assert.Contains("5 → 6", history!.Text);
                 Assert.Contains("Food", history.Text);
                 Assert.Contains("Wood", history.Text);
+                Assert.Contains("Server-reported cost", history.Text);
                 Assert.Contains(1200UL.ToString("N0", System.Globalization.CultureInfo.CurrentCulture), history.Text);
                 Assert.Contains(300UL.ToString("N0", System.Globalization.CultureInfo.CurrentCulture), history.Text);
+
+                using var slots = JsonDocument.Parse($$"""
+                    {
+                      "connected": true,
+                      "city_known": true,
+                      "known": true,
+                      "worker_count": 2,
+                      "active_count": 1,
+                      "idle_count": 1,
+                      "works": [],
+                      "worker_slots": [
+                        {
+                          "worker": 1,
+                          "state": "working",
+                          "building_id": 100,
+                          "building_name": "Headquarters",
+                          "building_level": 5,
+                          "end_time": {{endTime}}
+                        },
+                        { "worker": 2, "state": "idle", "building_id": 0 },
+                        { "worker": 3, "state": "locked", "building_id": 0 }
+                      ]
+                    }
+                    """);
+                window.ApplyQueueState(slots.RootElement);
+                Assert.Contains("Slot 1", queueText.Text);
+                Assert.Contains("Headquarters", queueText.Text);
+                Assert.Contains("Slot 2: idle", queueText.Text);
+                Assert.Contains("Slot 3: locked", queueText.Text);
+
+                using var vipUnknown = JsonDocument.Parse("""
+                    {
+                      "connected": true,
+                      "known": true,
+                      "worker_count_known": false,
+                      "worker_count": null,
+                      "active_count": 0,
+                      "idle_count": null,
+                      "works": [],
+                      "worker_slots": [
+                        { "worker": 2, "state": "vip_unknown", "building_id": 0 }
+                      ]
+                    }
+                    """);
+                window.ApplyQueueState(vipUnknown.RootElement);
+                Assert.Contains("total capacity unknown", workers.Text);
+                Assert.Contains("VIP unlock status unknown", queueText.Text);
             }
             finally
             {

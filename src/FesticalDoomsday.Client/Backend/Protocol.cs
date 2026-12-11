@@ -214,21 +214,56 @@ public sealed record CityBuildingInfo(
     ulong Id, uint Type, uint Level, uint Status, uint Index,
     int PositionX = 0, int PositionY = 0, bool HasPosition = false);
 
-public sealed record CityBuildWorkInfo(ulong Id, ulong BuildingId, ulong StartTime, ulong EndTime);
+public sealed record CityBuildWorkResource(uint Type, uint Id, ulong Amount);
+
+public sealed record CityBuildWorkInfo(
+    ulong Id,
+    ulong BuildingId,
+    ulong StartTime,
+    ulong EndTime,
+    uint QueueIndex = 0,
+    ulong ExpiredTime = 0,
+    ulong WorkTime = 0,
+    IReadOnlyList<CityBuildWorkResource>? Resources = null,
+    uint BuyNum = 0);
 
 public sealed class CityInfoSnapshot
 {
     public IReadOnlyList<CityBuildingInfo> Buildings { get; init; } = Array.Empty<CityBuildingInfo>();
     public IReadOnlyList<CityBuildWorkInfo> Works { get; init; } = Array.Empty<CityBuildWorkInfo>();
+    public IReadOnlyList<CityBuildWorkInfo> QueueSlots { get; init; } = Array.Empty<CityBuildWorkInfo>();
     public bool CityKnown { get; init; }
     public bool QueueKnown { get; init; }
     public bool SecondQueueOpen { get; init; }
     public int ErrorCode { get; init; }
+
+    public bool IsQueueSlotUnlockKnown(CityBuildWorkInfo slot, ulong nowUnix) =>
+        slot.Id != 2 || SecondQueueOpen || slot.ExpiredTime == 0 || slot.ExpiredTime > nowUnix;
+
+    public bool IsQueueSlotUnlocked(CityBuildWorkInfo slot, ulong nowUnix) =>
+        IsQueueSlotUnlockKnown(slot, nowUnix) &&
+        (slot.ExpiredTime == 0 ||
+         (slot.Id == 2 && SecondQueueOpen) ||
+         slot.ExpiredTime > nowUnix);
+
+    public bool WorkerCountKnown(ulong nowUnix) =>
+        QueueSlots.All(slot => IsQueueSlotUnlockKnown(slot, nowUnix));
+
+    public int WorkerCount(ulong nowUnix) =>
+        QueueSlots.Count(slot => IsQueueSlotUnlocked(slot, nowUnix) || slot.BuildingId != 0);
+
+    public int IdleWorkerCount(ulong nowUnix) =>
+        QueueSlots.Count(slot => slot.BuildingId == 0 && IsQueueSlotUnlocked(slot, nowUnix));
+
+    public uint? FirstFreeQueueIndex(ulong nowUnix) =>
+        QueueSlots.FirstOrDefault(slot =>
+            slot.BuildingId == 0 && IsQueueSlotUnlocked(slot, nowUnix))?.QueueIndex;
 }
 
 public sealed class CityBuildQueueSnapshot
 {
     public IReadOnlyList<CityBuildWorkInfo> Works { get; init; } = Array.Empty<CityBuildWorkInfo>();
+    public IReadOnlyList<CityBuildWorkInfo> QueueSlots { get; init; } = Array.Empty<CityBuildWorkInfo>();
     public bool Known { get; init; }
     public bool SecondQueueOpen { get; init; }
 }
@@ -3839,6 +3874,7 @@ public static class Protocol
         {
             Buildings = buildings,
             Works = queueSnapshot.Works,
+            QueueSlots = queueSnapshot.QueueSlots,
             CityKnown = true,
             QueueKnown = queueSnapshot.Known,
             SecondQueueOpen = queueSnapshot.SecondQueueOpen,
@@ -4329,8 +4365,10 @@ public static class Protocol
     private static CityBuildQueueSnapshot ParseCityBuildQueue(byte[] queueBytes)
     {
         var queue = Parse(queueBytes);
+        var queueSlots = new List<CityBuildWorkInfo>();
         var works = new List<CityBuildWorkInfo>();
         var known = true;
+        uint queueIndex = 0;
         foreach (var field in queue)
         {
             if (field.Number != LayoutField("BuildQueueInfo", "Works", 1) || !field.IsBytes)
@@ -4341,28 +4379,65 @@ public static class Protocol
                 var work = Parse(field.Data);
                 var id = GetVarint(work, LayoutField("BuildWorkInfo", "Id", 1));
                 var buildingId = GetVarint(work, LayoutField("BuildWorkInfo", "BuildingId", 2));
-                if (id == 0 || buildingId == 0)
+                if (id == 0)
                 {
                     known = false;
+                    queueIndex++;
                     continue;
                 }
 
-                works.Add(new CityBuildWorkInfo(id, buildingId,
+                var slot = new CityBuildWorkInfo(id, buildingId,
                     GetVarint(work, LayoutField("BuildWorkInfo", "StartTime", 3)),
-                    GetVarint(work, LayoutField("BuildWorkInfo", "EndTime", 4))));
+                    GetVarint(work, LayoutField("BuildWorkInfo", "EndTime", 4)),
+                    queueIndex,
+                    GetVarint(work, LayoutField("BuildWorkInfo", "ExpiredTime", 5)),
+                    GetVarint(work, LayoutField("BuildWorkInfo", "WorkTime", 6)),
+                    ParseCityBuildWorkResources(
+                        GetBytes(work, LayoutField("BuildWorkInfo", "Ress", 7))),
+                    CheckedUInt32(GetVarint(work, LayoutField("BuildWorkInfo", "BuyNum", 8))));
+                queueSlots.Add(slot);
+                if (buildingId != 0)
+                    works.Add(slot);
+                queueIndex++;
             }
             catch (ProtocolError)
             {
                 known = false;
+                queueIndex++;
             }
         }
+
+        if (queueSlots.Count == 0)
+            known = false;
 
         return new CityBuildQueueSnapshot
         {
             Works = works,
+            QueueSlots = queueSlots,
             Known = known,
             SecondQueueOpen = GetVarint(queue, LayoutField("BuildQueueInfo", "OnceOpenSecond", 2)) > 0
         };
+    }
+
+    private static IReadOnlyList<CityBuildWorkResource> ParseCityBuildWorkResources(byte[]? resourceSetBytes)
+    {
+        if (resourceSetBytes is null)
+            return Array.Empty<CityBuildWorkResource>();
+
+        var resources = new List<CityBuildWorkResource>();
+        foreach (var field in Parse(resourceSetBytes))
+        {
+            if (field.Number != LayoutField("ResourceSet", "Res", 1) || !field.IsBytes)
+                continue;
+
+            var resource = Parse(field.Data);
+            resources.Add(new CityBuildWorkResource(
+                CheckedUInt32(GetVarint(resource, LayoutField("Resource", "ResType", 1))),
+                CheckedUInt32(GetVarint(resource, LayoutField("Resource", "SubType", 2))),
+                GetVarint(resource, LayoutField("Resource", "Value", 3))));
+        }
+
+        return resources.Count == 0 ? Array.Empty<CityBuildWorkResource>() : resources;
     }
 
     private static uint CheckedUInt32(ulong value) =>

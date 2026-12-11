@@ -14,7 +14,10 @@ public sealed record CityUpgradeHistoryEntry(
     uint FromLevel,
     uint Level,
     bool CostKnown,
-    IReadOnlyList<CityUpgradeCost> Resources);
+    IReadOnlyList<CityUpgradeCost> Resources)
+{
+    public string CostSource { get; init; } = "catalog";
+}
 
 /// <summary>Durable, account-local history of building upgrades observed by this client.</summary>
 public sealed class CityUpgradeHistoryStore
@@ -76,7 +79,11 @@ public sealed class CityUpgradeHistoryStore
             if (index >= 0)
             {
                 var existing = _entries[index];
-                if (existing.CostKnown || !entry.CostKnown)
+                var serverCostReplacesCatalog =
+                    entry.CostKnown &&
+                    string.Equals(entry.CostSource, "server", StringComparison.Ordinal) &&
+                    !string.Equals(existing.CostSource, "server", StringComparison.Ordinal);
+                if (!serverCostReplacesCatalog && (existing.CostKnown || !entry.CostKnown))
                     return false;
 
                 _entries[index] = entry with { AtUtc = existing.AtUtc };

@@ -199,9 +199,14 @@ public partial class GrowUpWindow : Window
             if (cost.Length == 0)
                 cost = Localizer.Instance["GrowUpHistoryCostFree"];
             var levels = from > 0 ? $"{from} → {to}" : $"→ {to}";
+            var costLabel = !GetBoolean(upgrade, "cost_known")
+                ? "GrowUpHistoryUnverifiedCost"
+                : GetString(upgrade, "cost_source") == "server"
+                    ? "GrowUpHistoryServerCost"
+                    : "GrowUpHistoryCost";
             lines.Add((GetString(upgrade, "t") ?? string.Empty,
                 $"{FormatTime(GetString(upgrade, "t"))}  {name}: {levels}{Environment.NewLine}    " +
-                Localizer.Instance.Format("GrowUpHistoryCost", cost)));
+                Localizer.Instance.Format(costLabel, cost)));
         }
 
         if (cityHistory.Count == 0 && sessionKnown)
@@ -279,6 +284,10 @@ public partial class GrowUpWindow : Window
 
         var workers = GetUlong(state, "worker_count");
         var works = GetArray(state, "works");
+        var workerCountKnown = state.TryGetProperty("worker_count_known", out var workerCountKnownValue)
+            ? workerCountKnownValue.ValueKind == JsonValueKind.True
+            : state.TryGetProperty("worker_count", out var workerCountValue) &&
+              workerCountValue.ValueKind == JsonValueKind.Number;
         var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var activeWorks = works
             .Where(work =>
@@ -288,12 +297,68 @@ public partial class GrowUpWindow : Window
             })
             .ToArray();
         var active = (ulong)activeWorks.Length;
-        var idle = workers > active ? workers - active : 0;
-        WorkersText.Text = Localizer.Instance.Format(
-            "GrowUpWorkerSummary",
-            workers.ToString("N0", CultureInfo.CurrentCulture),
-            active.ToString("N0", CultureInfo.CurrentCulture),
-            idle.ToString("N0", CultureInfo.CurrentCulture));
+        if (workerCountKnown)
+        {
+            var idle = state.TryGetProperty("idle_count", out var idleValue) &&
+                       idleValue.ValueKind == JsonValueKind.Number
+                ? GetUlong(state, "idle_count")
+                : workers > active ? workers - active : 0;
+            WorkersText.Text = Localizer.Instance.Format(
+                "GrowUpWorkerSummary",
+                workers.ToString("N0", CultureInfo.CurrentCulture),
+                active.ToString("N0", CultureInfo.CurrentCulture),
+                idle.ToString("N0", CultureInfo.CurrentCulture));
+        }
+        else
+        {
+            WorkersText.Text = Localizer.Instance.Format(
+                "GrowUpWorkerCountUnknown",
+                active.ToString("N0", CultureInfo.CurrentCulture));
+        }
+
+        var slots = GetArray(state, "worker_slots");
+        if (slots.Count > 0)
+        {
+            QueueText.Text = string.Join(Environment.NewLine, slots.Select(slot =>
+            {
+                var worker = GetUlong(slot, "worker").ToString("N0", CultureInfo.CurrentCulture);
+                var status = GetString(slot, "state");
+                if (status is "working" or "awaiting_update")
+                {
+                    var buildingName = GetString(slot, "building_name") ??
+                                       $"#{GetUlong(slot, "building_id")}";
+                    var level = GetUlong(slot, "building_level");
+                    if (level > 0)
+                        buildingName += Localizer.Instance.Format("GrowUpQueueCurrentLevel", level);
+                    var endTime = GetUlong(slot, "end_time");
+                    var eta = endTime == 0
+                        ? Localizer.Instance["GrowUpQueueEtaUnknown"]
+                        : endTime <= now
+                            ? Localizer.Instance["GrowUpQueueAwaitingUpdate"]
+                            : FormatEta(endTime - now);
+                    return Localizer.Instance.Format("GrowUpQueueSlotWorking", worker, buildingName, eta);
+                }
+
+                if (status == "idle")
+                    return Localizer.Instance.Format("GrowUpQueueSlotIdle", worker);
+                if (status == "temporary")
+                {
+                    var remaining = GetUlong(slot, "unlock_remaining_seconds");
+                    return Localizer.Instance.Format(
+                        "GrowUpQueueSlotTemporary",
+                        worker,
+                        FormatEta(remaining));
+                }
+                var statusKey = status switch
+                {
+                    "locked" => "GrowUpQueueSlotLocked",
+                    "vip_unknown" => "GrowUpQueueSlotVipUnknown",
+                    _ => "GrowUpQueueSlotUnknown"
+                };
+                return Localizer.Instance.Format(statusKey, worker);
+            }));
+            return;
+        }
 
         if (works.Count == 0)
         {
