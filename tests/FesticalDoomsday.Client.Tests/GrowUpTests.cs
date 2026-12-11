@@ -122,6 +122,7 @@ public class GrowUpTests
             Protocol.FVarint(2, 21),
             Protocol.FVarint(3, 4),
             Protocol.FVarint(5, 123_456),
+            Protocol.FVarint(9, 1_700_000_000),
             Protocol.FVarint(18, 0));
 
         var hero = Protocol.ParseUpdateHeroNotice(Protocol.FMsg(1, heroInfo));
@@ -130,6 +131,7 @@ public class GrowUpTests
         Assert.Equal(21UL, hero.Level);
         Assert.Equal(4UL, hero.Star);
         Assert.Equal(123_456UL, hero.Exp);
+        Assert.Equal(1_700_000_000UL, hero.CreateTime);
     }
 
     [Fact]
@@ -156,6 +158,103 @@ public class GrowUpTests
         Assert.Equal(53000UL, Assert.Single(fields, field => field.Number == 1).Varint);
         Assert.Equal(2UL, Assert.Single(fields, field => field.Number == 2).Varint);
         Assert.Equal(1094UL, Assert.Single(fields, field => field.Number == 3).Varint);
+    }
+
+    [Fact]
+    public void GrowUpHeroPlanner_UsesGenericManualsBeforeHeroSpecificManuals()
+    {
+        var heroes = new[]
+        {
+            new HeroRecord { Id = 1094, Level = 10, Exp = 500 }
+        };
+        var manuals = new[]
+        {
+            new ItemDefinition { Id = 53011, HeroExp = 1_000, TargetHero = 1094 },
+            new ItemDefinition { Id = 53002, HeroExp = 1_000 }
+        };
+        var bag = new Dictionary<uint, ulong> { [53011] = 1, [53002] = 1 };
+
+        var selected = GrowUpHeroPlanner.SelectNext(heroes, manuals, bag);
+
+        Assert.NotNull(selected);
+        Assert.Equal(53002u, selected!.Manual.Id);
+        Assert.Equal(1094UL, selected.Hero.Id);
+    }
+
+    [Fact]
+    public void GrowUpHeroPlanner_RespectsHeroSpecificTargetsAndEmptyStacks()
+    {
+        var heroes = new[]
+        {
+            new HeroRecord { Id = 1094, Level = 1, Exp = 0 },
+            new HeroRecord { Id = 1011, Level = 5, Exp = 0 }
+        };
+        var manuals = new[]
+        {
+            new ItemDefinition { Id = 53012, HeroExp = 1_000, TargetHero = 1011 }
+        };
+        var bag = new Dictionary<uint, ulong> { [53012] = 1 };
+
+        var selected = GrowUpHeroPlanner.SelectNext(heroes, manuals, bag);
+        Assert.NotNull(selected);
+        Assert.Equal(1011UL, selected!.Hero.Id);
+        Assert.Null(GrowUpHeroPlanner.SelectNext(heroes, manuals,
+            new Dictionary<uint, ulong> { [53012] = 0 }));
+    }
+
+    [Fact]
+    public void GrowUpHeroPlanner_SkipsHeroesRejectedAsNotOwnedByServer()
+    {
+        var heroes = new[]
+        {
+            new HeroRecord { Id = 1016, Level = 1, Exp = 0 },
+            new HeroRecord { Id = 1021, Level = 3, Exp = 100 }
+        };
+        var manuals = new[] { new ItemDefinition { Id = 53001, HeroExp = 500 } };
+        var bag = new Dictionary<uint, ulong> { [53001] = 29 };
+
+        var selected = GrowUpHeroPlanner.SelectNext(
+            heroes, manuals, bag, new HashSet<ulong> { 1016 });
+
+        Assert.NotNull(selected);
+        Assert.Equal(1021UL, selected!.Hero.Id);
+    }
+
+    [Fact]
+    public void GrowUpHeroPlanner_UsesSmallestCompatibleManualFirst()
+    {
+        var heroes = new[] { new HeroRecord { Id = 1094, Level = 10, Exp = 500 } };
+        var manuals = new[]
+        {
+            new ItemDefinition { Id = 53007, HeroExp = 100_000 },
+            new ItemDefinition { Id = 53011, HeroExp = 1_000, TargetHero = 1094 }
+        };
+        var bag = new Dictionary<uint, ulong> { [53007] = 1, [53011] = 1 };
+
+        var selected = GrowUpHeroPlanner.SelectNext(heroes, manuals, bag);
+
+        Assert.NotNull(selected);
+        Assert.Equal(53011u, selected!.Manual.Id);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public void GrowUpHeroPlanner_RequiresBothServerReplyAndHeroUpdate(
+        bool useAcknowledged,
+        bool heroUpdateConfirmed,
+        bool expected)
+    {
+        Assert.Equal(expected, GrowUpHeroPlanner.IsConfirmed(useAcknowledged, heroUpdateConfirmed));
+    }
+
+    [Fact]
+    public void GrowUpHeroPlanner_ReconcilesBagCountOnlyWhenNoNewerNoticeArrived()
+    {
+        Assert.Equal(0UL, GrowUpHeroPlanner.ReconcileBagCount(1, 1, 1));
+        Assert.Null(GrowUpHeroPlanner.ReconcileBagCount(0, 1, 1));
     }
 
     [Fact]
@@ -307,6 +406,38 @@ public class GrowUpTests
             snapshot, new CityResourceBalances(1_000_000, 0, 0, 0), catalog);
 
         Assert.Null(recommendation);
+    }
+
+    [Fact]
+    public void CityGrowthPlanner_PreservesSelectedInstanceForRepeatedBuildingTypes()
+    {
+        var catalog = new CityGrowthCatalog(
+            1,
+            [
+                new CityBuildingLevelRule(1004, 9, 0,
+                    [new CityResourceRequirement(1, 4, 100)], [], 2, "city_name1004")
+            ],
+            new Dictionary<uint, string> { [4] = "wood" });
+        var snapshot = new CityInfoSnapshot
+        {
+            Buildings =
+            [
+                new CityBuildingInfo(5, 1004, 8, 0, 0),
+                new CityBuildingInfo(6, 1004, 7, 0, 1)
+            ],
+            Works = [],
+            CityKnown = true,
+            QueueKnown = true,
+            ErrorCode = 0
+        };
+
+        var recommendation = CityGrowthPlanner.RecommendNext(
+            snapshot, new CityResourceBalances(0, 1_000, 0, 0), catalog);
+
+        Assert.NotNull(recommendation);
+        Assert.Equal(5UL, recommendation.BuildingInstanceId);
+        Assert.Equal(1004u, recommendation.BuildingId);
+        Assert.Equal("ready", recommendation.Status);
     }
 
     [Fact]

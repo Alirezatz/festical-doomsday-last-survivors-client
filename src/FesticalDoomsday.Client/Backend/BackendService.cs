@@ -1131,6 +1131,7 @@ internal sealed class BackendService : IDisposable
         // ---- Bounty (Battle Royale) auto start ------------------------------
         private readonly object _bountyLock = new();
         private readonly List<HeroRecord> _heroes = new();
+        private bool _heroRosterKnown;
         private readonly List<TroopRecord> _troops = new();
         /// <summary>
         /// Owned special (Custom Hub) vehicle config ids from the latest
@@ -1212,6 +1213,7 @@ internal sealed class BackendService : IDisposable
         private bool _growUpResearchEnabled;
         private bool _growUpHeroesEnabled;
         private bool _growUpUseBagResources;
+        private const int HeroNotOwnedErrorCode = 5602;
         private (uint Type, int X, int Y)? _growUpSentCreate;
         private int _growUpCreateFailures;
         private readonly HashSet<(uint BuildingType, int X, int Y)> _growUpRejectedCoords = new();
@@ -1231,12 +1233,17 @@ internal sealed class BackendService : IDisposable
             double PendingSentAt = 0,
             bool ApprovalGranted = false);
 
+        private const int CityUpgradeFunctionClosedErrorCode = 5214;
+
         private sealed record PendingCityUpgrade(
             uint Type,
             uint Level,
             ulong BuildingInstanceId,
             uint FromLevel,
-            CityBuildingLevelRule? Rule);
+            uint QueueIndex,
+            CityBuildingLevelRule? Rule,
+            double SentAt,
+            double? AcceptedAt = null);
 
         private GrowUpResourceOperation? _growUpResourceOperation;
         private string? _growUpDeniedResourceActionKey;
@@ -1253,11 +1260,25 @@ internal sealed class BackendService : IDisposable
         private bool _growUpDealSent;
 
         // Managed hero EXP feeding state (guarded by _growUpLock).
+        private sealed record PendingHeroExpUse(
+            ulong HeroId,
+            uint ItemId,
+            ulong LevelBefore,
+            ulong ExpBefore,
+            ulong BagCountBefore,
+            double SentAt,
+            bool UseAcknowledged = false,
+            bool HeroUpdateConfirmed = false,
+            bool BagDebited = false);
+
         private double _growUpHeroNextAt;
-        private readonly HashSet<ulong> _growUpHeroCapped = new();
         private readonly Dictionary<ulong, int> _growUpHeroFailures = new();
-        private (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? _growUpHeroPending;
-        private bool _growUpHeroUseAcknowledged;
+        private readonly HashSet<ulong> _growUpHeroNotOwned = new();
+        private readonly Dictionary<uint, int> _manualHeroExpUsesPending = new();
+        private PendingHeroExpUse? _growUpHeroPending;
+        private bool _growUpHeroStateUnknown;
+        private bool _growUpHeroBagRefreshSeen;
+        private bool _growUpHeroRosterRefreshSeen;
 
         // ---- Refinery (Smelting Vat, building 1074) -------------------------
         // The server is authoritative: every Query/Plant/Harvest reply carries
@@ -1833,13 +1854,18 @@ internal sealed class BackendService : IDisposable
             });
         }
 
-        private void StoreHeroes(List<HeroRecord> heroes)
+        private void StoreHeroes(List<HeroRecord> heroes, bool replaceAll = false)
         {
-            if (heroes.Count == 0)
+            if (heroes.Count == 0 && !replaceAll)
                 return;
             HeroRecord[] roster;
             lock (_bountyLock)
             {
+                if (replaceAll)
+                {
+                    _heroes.Clear();
+                    _heroRosterKnown = true;
+                }
                 foreach (var hero in heroes)
                 {
                     var index = _heroes.FindIndex(existing => existing.Id == hero.Id);
@@ -1860,11 +1886,16 @@ internal sealed class BackendService : IDisposable
                 {
                     ["id"] = JsonValue.Create(hero.Id),
                     ["level"] = JsonValue.Create(hero.Level),
+                    ["star"] = JsonValue.Create(hero.Star),
+                    ["exp"] = JsonValue.Create(hero.Exp),
+                    ["create_time"] = JsonValue.Create(hero.CreateTime),
                     ["awakened"] = hero.Awakened
                 });
             }
 
             _emit("heroes", Id, new JsonObject { ["heroes"] = rows });
+            if (replaceAll)
+                MarkGrowUpHeroRosterRefresh();
         }
 
         private void StoreTroops(List<TroopRecord> troops)
@@ -1963,6 +1994,7 @@ internal sealed class BackendService : IDisposable
 
             EmitBountyTickets(rewardPaid ? "reward" : hadBalance ? "update" : "login");
             EmitBagItems();
+            MarkGrowUpHeroBagRefresh();
         }
 
         /// <summary>
@@ -2095,6 +2127,26 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            var isHeroExpManual = ItemCatalog.Find(itemId.Value) is { HeroExp: > 0 };
+            if (isHeroExpManual)
+            {
+                bool growUpManagingHeroes;
+                lock (_growUpLock)
+                {
+                    growUpManagingHeroes = _growUpHeroesEnabled || _growUpHeroPending is not null;
+                    if (!growUpManagingHeroes)
+                        _manualHeroExpUsesPending[itemId.Value] =
+                            _manualHeroExpUsesPending.GetValueOrDefault(itemId.Value) + 1;
+                }
+
+                if (growUpManagingHeroes)
+                {
+                    EmitItemUseFailure(itemId.Value, 0,
+                        "GrowUP is managing hero EXP manuals; stop its hero target before using one manually.");
+                    return;
+                }
+            }
+
             try
             {
                 game.Send(Protocol.BuildItemUseRequest(itemId.Value, requested));
@@ -2102,6 +2154,8 @@ internal sealed class BackendService : IDisposable
             catch (Exception exception) when (exception is IOException or ObjectDisposedException
                                                or SocketException or InvalidOperationException)
             {
+                if (isHeroExpManual)
+                    CompleteManualHeroExpUse(itemId.Value);
                 EmitItemUseFailure(itemId.Value, requested, $"The bag request could not be sent: {exception.Message}");
                 return;
             }
@@ -2135,46 +2189,10 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
-            // GrowUP hero feeding: a refused manual frees the pending hero
-            // immediately instead of waiting out the notice timeout.
-            if (!result.Success)
+            if (ItemCatalog.Find(result.Id) is { HeroExp: > 0 })
             {
-                (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? refused = null;
-                lock (_growUpLock)
-                {
-                    if (_growUpHeroPending is { } awaited && awaited.ItemId == result.Id)
-                    {
-                        refused = awaited;
-                        _growUpHeroPending = null;
-                        _growUpHeroUseAcknowledged = false;
-                        var failures = _growUpHeroFailures.GetValueOrDefault(awaited.HeroId) + 1;
-                        _growUpHeroFailures[awaited.HeroId] = failures;
-                        if (failures >= 3)
-                            _growUpHeroCapped.Add(awaited.HeroId);
-                    }
-                }
-
-                if (refused is { } refusedHero)
-                {
-                    Log($"The server refused the EXP manual for {GrowUpHeroName(refusedHero.HeroId)} " +
-                        $"(error {result.ErrorCode}).", "warn");
-                    ScheduleGrowUpHero(2);
-                }
-            }
-            else
-            {
-                ulong? acceptedHeroId = null;
-                lock (_growUpLock)
-                {
-                    if (_growUpHeroPending is { } awaited && awaited.ItemId == result.Id)
-                    {
-                        _growUpHeroUseAcknowledged = true;
-                        acceptedHeroId = awaited.HeroId;
-                    }
-                }
-
-                if (acceptedHeroId is { } heroId)
-                    Log($"The server accepted the EXP manual for {GrowUpHeroName(heroId)}; waiting for the hero update.");
+                CompleteManualHeroExpUse(result.Id);
+                HandleGrowUpHeroItemUseReply(result);
             }
 
             if (ItemCatalog.Find(result.Id) is { HeroExp: > 0 } manual)
@@ -2240,6 +2258,155 @@ internal sealed class BackendService : IDisposable
             HandleGrowUpResourceItemUseReply(result);
 
             // The window writes the outcome line; the frame itself is enough here.
+        }
+
+        private void CompleteManualHeroExpUse(uint itemId)
+        {
+            lock (_growUpLock)
+            {
+                var pending = _manualHeroExpUsesPending.GetValueOrDefault(itemId);
+                if (pending <= 1)
+                    _manualHeroExpUsesPending.Remove(itemId);
+                else
+                    _manualHeroExpUsesPending[itemId] = pending - 1;
+            }
+        }
+
+        private void HandleGrowUpHeroItemUseReply(ItemUseResult result)
+        {
+            PendingHeroExpUse? pending;
+            int failures = 0;
+            var shouldPause = false;
+            var heroNotOwned = false;
+            var completed = false;
+            var shouldDebitBag = false;
+            lock (_growUpLock)
+            {
+                pending = _growUpHeroPending;
+                if (pending is null || pending.ItemId != result.Id)
+                    return;
+
+                if (!result.Success)
+                {
+                    _growUpHeroPending = null;
+                    if (result.ErrorCode == HeroNotOwnedErrorCode)
+                    {
+                        _growUpHeroNotOwned.Add(pending.HeroId);
+                        _growUpHeroFailures.Remove(pending.HeroId);
+                        heroNotOwned = true;
+                    }
+                    else
+                    {
+                        failures = _growUpHeroFailures.GetValueOrDefault(pending.HeroId) + 1;
+                        _growUpHeroFailures[pending.HeroId] = failures;
+                        shouldPause = failures >= 3;
+                    }
+                }
+                else
+                {
+                    shouldDebitBag = !pending.BagDebited;
+                    pending = pending with
+                    {
+                        UseAcknowledged = true,
+                        BagDebited = true
+                    };
+                    completed = GrowUpHeroPlanner.IsConfirmed(
+                        pending.UseAcknowledged, pending.HeroUpdateConfirmed);
+                    if (completed)
+                    {
+                        _growUpHeroPending = null;
+                        _growUpHeroFailures.Remove(pending.HeroId);
+                    }
+                    else
+                    {
+                        _growUpHeroPending = pending;
+                    }
+                }
+            }
+
+            if (!result.Success)
+            {
+                var heroName = GrowUpHeroName(pending.HeroId);
+                if (heroNotOwned)
+                {
+                    var message = $"The server says {heroName} has not been acquired; " +
+                                  "GrowUP will skip this hero and continue with the rest of the roster.";
+                    Log(message, "warn");
+                    EmitGrowUpState(true, "waiting_heroes", message, heroName: heroName);
+                    ScheduleGrowUpHero(1);
+                }
+                else
+                {
+                    Log($"The server refused the EXP manual for {heroName} " +
+                        $"(error {result.ErrorCode}, attempt {failures}/3).", "warn");
+                    if (shouldPause)
+                    {
+                        PauseGrowUpTarget(
+                            () => _growUpHeroesEnabled = false,
+                            $"The server refused three EXP manuals for {heroName} (last error {result.ErrorCode}); " +
+                            "hero upgrades were paused instead of treating the hero as capped.",
+                            "error");
+                    }
+                    else
+                    {
+                        ScheduleGrowUpHero(Math.Min(30, 2 * (1 << (failures - 1))));
+                    }
+                }
+
+                return;
+            }
+
+            var consumed = result.Count == 0 ? 1u : result.Count;
+            var bagCountChanged = false;
+            ulong updatedBagCount = 0;
+            if (shouldDebitBag)
+            {
+                lock (_itemLock)
+                {
+                    var currentCount = _bagItems.GetValueOrDefault(result.Id);
+                    if (GrowUpHeroPlanner.ReconcileBagCount(
+                            currentCount, pending.BagCountBefore, consumed) is { } reconciledCount)
+                    {
+                        updatedBagCount = reconciledCount;
+                        if (updatedBagCount == 0)
+                            _bagItems.Remove(result.Id);
+                        else
+                            _bagItems[result.Id] = updatedBagCount;
+                        bagCountChanged = true;
+                    }
+                }
+            }
+            if (bagCountChanged)
+                EmitBagItem(result.Id, updatedBagCount);
+
+            if (result.Count > 1)
+            {
+                lock (_growUpLock)
+                {
+                    if (_growUpHeroPending?.ItemId == result.Id)
+                        _growUpHeroPending = null;
+                }
+
+                MarkGrowUpHeroStateUnknown();
+                PauseGrowUpTarget(
+                    () => _growUpHeroesEnabled = false,
+                    $"The server reported using {result.Count} EXP manuals when GrowUP requested one; " +
+                    "hero upgrades were paused because the item count is ambiguous.",
+                    "error");
+                return;
+            }
+
+            if (completed)
+            {
+                Log($"The server accepted the EXP manual for {GrowUpHeroName(pending.HeroId)}; " +
+                    "the hero update was confirmed.");
+                ScheduleGrowUpHero(1);
+            }
+            else
+            {
+                Log($"The server accepted the EXP manual for {GrowUpHeroName(pending.HeroId)}; " +
+                    "waiting for the hero update.");
+            }
         }
 
         private void EmitBountyTickets(string reason)
@@ -4153,34 +4320,57 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            (string Status, string Message)? heroStartBlock;
             lock (_growUpLock)
             {
-                _growUpEnabled = true;
-                _growUpCityEnabled = city;
-                _growUpResearchEnabled = research;
-                _growUpHeroesEnabled = heroes;
-                _growUpUseBagResources = useBagResources;
-                _growUpProbePending = true;
-                _growUpNextActionAt = 0;
-                _growUpPlannedVersion = -1;
-                _growUpUpgradeFailures = 0;
-                _growUpSent = null;
-                _growUpSentCreate = null;
-                _growUpCreateFailures = 0;
-                _growUpRejectedCoords.Clear();
-                _growUpResearchNextAt = 0;
-                _growUpResearchFailures = 0;
-                _growUpResearchSentTech = 0;
-                _growUpDealSent = false;
-                _growUpHeroNextAt = 0;
-                _growUpHeroCapped.Clear();
-                _growUpHeroFailures.Clear();
-                _growUpHeroPending = null;
-                _growUpHeroUseAcknowledged = false;
-                _growUpResourceOperation = null;
-                _growUpDeniedResourceActionKey = null;
-                _growUpLastStatusKey = string.Empty;
-                _growUpKingdomBuffNextRequestAt = Monotonic.Now + 600;
+                heroStartBlock = !heroes
+                    ? null
+                    : _manualHeroExpUsesPending.Count > 0
+                        ? ("hero_manual_pending",
+                            "A manual hero EXP item use is still awaiting the server reply. " +
+                            "Wait for it to finish before starting GrowUP hero upgrades.")
+                        : _growUpHeroPending is not null
+                            ? ("hero_state_unknown",
+                                "A hero EXP request is still unresolved. Wait for fresh hero and bag state before restarting.")
+                            : _growUpHeroStateUnknown
+                                ? ("hero_state_unknown",
+                                    "The result of an earlier hero EXP request is uncertain. " +
+                                    "GrowUP can resume after fresh full hero-roster and bag snapshots arrive.")
+                                : null;
+                if (heroStartBlock is null)
+                {
+                    _growUpEnabled = true;
+                    _growUpCityEnabled = city;
+                    _growUpResearchEnabled = research;
+                    _growUpHeroesEnabled = heroes;
+                    _growUpUseBagResources = useBagResources;
+                    _growUpProbePending = true;
+                    _growUpNextActionAt = 0;
+                    _growUpPlannedVersion = -1;
+                    _growUpUpgradeFailures = 0;
+                    _growUpSent = null;
+                    _growUpSentCreate = null;
+                    _growUpCreateFailures = 0;
+                    _growUpRejectedCoords.Clear();
+                    _growUpResearchNextAt = 0;
+                    _growUpResearchFailures = 0;
+                    _growUpResearchSentTech = 0;
+                    _growUpDealSent = false;
+                    _growUpHeroNextAt = 0;
+                    _growUpHeroFailures.Clear();
+                    _growUpHeroNotOwned.Clear();
+                    _growUpHeroPending = null;
+                    _growUpResourceOperation = null;
+                    _growUpDeniedResourceActionKey = null;
+                    _growUpLastStatusKey = string.Empty;
+                    _growUpKingdomBuffNextRequestAt = Monotonic.Now + 600;
+                }
+            }
+
+            if (heroStartBlock is { } blocked)
+            {
+                EmitGrowUpState(false, blocked.Status, blocked.Message);
+                return;
             }
 
             EnsureGrowUpWorker();
@@ -4218,8 +4408,13 @@ internal sealed class BackendService : IDisposable
                 _growUpProbePending = false;
                 _growUpSent = null;
                 _growUpSentCreate = null;
+                if (_growUpHeroPending is not null)
+                {
+                    _growUpHeroStateUnknown = true;
+                    _growUpHeroBagRefreshSeen = false;
+                    _growUpHeroRosterRefreshSeen = false;
+                }
                 _growUpHeroPending = null;
-                _growUpHeroUseAcknowledged = false;
                 _growUpResourceOperation = null;
             }
 
@@ -4499,6 +4694,59 @@ internal sealed class BackendService : IDisposable
                     SecondQueueOpen = snapshot.SecondQueueOpen,
                     ErrorCode = 0
                 };
+
+                PendingCityUpgrade? pendingUpgrade;
+                lock (_growUpLock)
+                    pendingUpgrade = _growUpSent;
+                if (pendingUpgrade is { } pending)
+                {
+                    var queuedWork = works.FirstOrDefault(
+                        work => work.BuildingId == pending.BuildingInstanceId);
+                    if (queuedWork is not null)
+                    {
+                        var remaining = queuedWork.EndTime > nowUnix
+                            ? queuedWork.EndTime - nowUnix
+                            : 0UL;
+                        EmitGrowUpState(true, "upgrading",
+                            $"The server confirmed {GrowUpBuildingName(pending.Type)} level {pending.Level} " +
+                            $"on worker {queuedWork.QueueIndex + 1}; waiting for completion.",
+                            pending.Type, pending.Level, remaining,
+                            fromLevel: pending.FromLevel,
+                            buildingName: GrowUpBuildingName(pending.Type));
+                        ScheduleGrowUp(remaining == 0 ? 30 : remaining + 3);
+                        return;
+                    }
+
+                    var noConfirmationFor = Monotonic.Now -
+                        (pending.AcceptedAt ?? pending.SentAt);
+                    if (noConfirmationFor >= 30)
+                    {
+                        var reason = pending.AcceptedAt is null
+                            ? "no server reply or matching construction appeared"
+                            : "the server acknowledged the request but no matching construction appeared";
+                        PauseGrowUpTarget(
+                            () => _growUpCityEnabled = false,
+                            $"For {GrowUpBuildingName(pending.Type)} level {pending.Level}, {reason} " +
+                            "after refreshing the city. City upgrades paused without retrying an unconfirmed request.",
+                            "unconfirmed");
+                        return;
+                    }
+
+                    var confirmationStatus = pending.AcceptedAt is null
+                        ? "awaiting_confirmation"
+                        : "verifying_queue";
+                    var confirmationMessage = pending.AcceptedAt is null
+                        ? $"Waiting for the server reply or queue entry for {GrowUpBuildingName(pending.Type)} " +
+                          $"level {pending.Level}."
+                        : $"The server acknowledged {GrowUpBuildingName(pending.Type)} level {pending.Level}; " +
+                          "checking the construction queue before continuing.";
+                    EmitGrowUpState(true, confirmationStatus, confirmationMessage,
+                        pending.Type, pending.Level,
+                        fromLevel: pending.FromLevel,
+                        buildingName: GrowUpBuildingName(pending.Type));
+                    ScheduleGrowUp(5);
+                    return;
+                }
 
                 var balances = new CityResourceBalances(player.Food, player.Wood, player.Steel, player.Oil);
                 var recommendation = CityGrowthPlanner.RecommendNext(planningSnapshot, balances, catalog);
@@ -5000,7 +5248,7 @@ internal sealed class BackendService : IDisposable
             var queueIndex = availableQueueIndex.Value;
             try
             {
-                game.Send(Protocol.BuildCityUpgradeRequest(recommendation.BuildingId, queueIndex));
+                game.Send(Protocol.BuildCityUpgradeRequest(recommendation.BuildingInstanceId));
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
             {
@@ -5017,7 +5265,9 @@ internal sealed class BackendService : IDisposable
                     recommendation.NextLevel,
                     recommendation.BuildingInstanceId,
                     recommendation.CurrentLevel,
-                    recommendation.Rule);
+                    queueIndex,
+                    recommendation.Rule,
+                    Monotonic.Now);
                 _growUpUpgradeFailures = 0;
             }
 
@@ -5243,9 +5493,11 @@ internal sealed class BackendService : IDisposable
                 lock (_growUpLock)
                 {
                     _growUpUpgradeFailures = 0;
-                    accepted = _growUpSent is { } pending && pending.Type == reply.BuildingType
+                    accepted = _growUpSent is { } pending && CityUpgradeReplyMatches(reply.BuildingId, pending)
                         ? pending
                         : null;
+                    if (accepted is { } pendingUpgrade)
+                        _growUpSent = pendingUpgrade with { AcceptedAt = Monotonic.Now };
                 }
 
                 if (accepted is { } upgrade)
@@ -5260,19 +5512,56 @@ internal sealed class BackendService : IDisposable
                         DateTime.UtcNow);
                 }
 
-                Log($"The server accepted the upgrade for {GrowUpBuildingName(reply.BuildingType)}.");
-                ScheduleGrowUp(10);
+                var acceptedType = accepted?.Type ?? ResolveCityUpgradeReplyType(reply.BuildingId);
+                var acceptedDetails = accepted is { } confirmed
+                    ? $" (building instance {confirmed.BuildingInstanceId}, reply id {reply.BuildingId})"
+                    : $" (reply id {reply.BuildingId})";
+                Log($"The server accepted the upgrade for {GrowUpBuildingName(acceptedType)}{acceptedDetails}.");
+                if (!RequestCityInfo(force: true))
+                {
+                    ScheduleGrowUp(10);
+                    EmitGrowUpState(true, "verifying_queue",
+                        "The server acknowledged the upgrade, but a queue refresh could not be sent yet.");
+                    return;
+                }
+
+                ScheduleGrowUp(5);
+                EmitGrowUpState(true, "verifying_queue",
+                    $"The server acknowledged {GrowUpBuildingName(acceptedType)}; verifying its worker queue entry.");
                 return;
             }
 
+            PendingCityUpgrade? rejected;
             int failures;
             lock (_growUpLock)
             {
+                rejected = _growUpSent;
                 _growUpSent = null;
                 failures = ++_growUpUpgradeFailures;
             }
-            Log($"The server refused the upgrade for {GrowUpBuildingName(reply.BuildingType)} " +
-                $"(error {reply.ErrorCode}).", "warn");
+            var attempt = rejected is { } sent && CityUpgradeReplyMatches(reply.BuildingId, sent)
+                ? sent
+                : null;
+            var refusedType = attempt?.Type ?? ResolveCityUpgradeReplyType(reply.BuildingId);
+            if (reply.ErrorCode == CityUpgradeFunctionClosedErrorCode)
+            {
+                var attemptDetails = attempt is { } refused
+                    ? $" from level {refused.FromLevel} to {refused.Level} on worker {refused.QueueIndex + 1}"
+                    : string.Empty;
+                PauseGrowUpTarget(
+                    () => _growUpCityEnabled = false,
+                    $"The server reports the {GrowUpBuildingName(refusedType)} upgrade function is closed" +
+                    $"{attemptDetails} (error {reply.ErrorCode}: Function is closed. Unable to view!). " +
+                    "GrowUP city upgrades were paused instead of retrying a server-closed action.",
+                    "error");
+                return;
+            }
+
+            var requestDetails = attempt is { } attempted
+                ? $" (level {attempted.FromLevel} to {attempted.Level}, worker {attempted.QueueIndex + 1})"
+                : string.Empty;
+            Log($"The server refused the upgrade for {GrowUpBuildingName(refusedType)}" +
+                $"{requestDetails} (error {reply.ErrorCode}).", "warn");
             if (failures >= 3)
             {
                 PauseGrowUpTarget(
@@ -5283,7 +5572,24 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
-            ScheduleGrowUp(Math.Min(120, 15 * (1 << (failures - 1))));
+            var retryDelay = Math.Min(120, 15 * (1 << (failures - 1)));
+            EmitGrowUpState(true, "retrying",
+                $"The server refused the upgrade for {GrowUpBuildingName(refusedType)}" +
+                $"{requestDetails} (error {reply.ErrorCode}); retrying in {FormatGrowDuration((ulong)retryDelay)}.");
+            ScheduleGrowUp(retryDelay);
+        }
+
+        private static bool CityUpgradeReplyMatches(uint replyBuildingId, PendingCityUpgrade pending) =>
+            replyBuildingId == pending.BuildingInstanceId || replyBuildingId == pending.Type;
+
+        private uint ResolveCityUpgradeReplyType(uint replyBuildingId)
+        {
+            lock (_cityGrowthLock)
+            {
+                var building = _citySnapshot?.Buildings
+                    .FirstOrDefault(item => item.Id == replyBuildingId);
+                return building?.Type ?? replyBuildingId;
+            }
         }
 
         private void HandleCityBuildingUpdateNotice(byte[] body)
@@ -5995,14 +6301,13 @@ internal sealed class BackendService : IDisposable
         // ---- GrowUP: hero EXP ------------------------------------------------
         // Feeds Battle Manual items to roster heroes one at a time (smallest
         // manual first, generic manuals before hero-specific ones), waiting
-        // for the server's hero or hero-attribute notice to confirm each use. A hero
-        // whose manuals stop having any effect (level cap for its star) is
-        // skipped for this run instead of wasting the whole bag.
+        // for both the item-use reply and a positive hero-state change before
+        // continuing, so a stale notice cannot trigger a duplicate manual.
 
         private void GrowUpHeroTick(GameClient game)
         {
             double nextAt;
-            (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? pending;
+            PendingHeroExpUse? pending;
             lock (_growUpLock)
             {
                 nextAt = _growUpHeroNextAt;
@@ -6014,20 +6319,29 @@ internal sealed class BackendService : IDisposable
             {
                 if (now - awaited.SentAt < 15)
                     return;
-                var timedOutName = GrowUpHeroName(awaited.HeroId);
-                bool useAcknowledged;
+                PendingHeroExpUse timedOut;
                 lock (_growUpLock)
                 {
+                    if (_growUpHeroPending is not { } current ||
+                        current.HeroId != awaited.HeroId ||
+                        current.ItemId != awaited.ItemId ||
+                        current.SentAt != awaited.SentAt)
+                        return;
+                    timedOut = current;
                     _growUpHeroPending = null;
-                    useAcknowledged = _growUpHeroUseAcknowledged;
-                    _growUpHeroUseAcknowledged = false;
                 }
 
+                var timedOutName = GrowUpHeroName(timedOut.HeroId);
+                var useAcknowledged = timedOut.UseAcknowledged;
                 var message = useAcknowledged
                     ? $"The server accepted the EXP manual for {timedOutName}, but no hero update arrived. " +
                       "Hero upgrades paused to avoid using another manual before the hero state is confirmed."
-                    : $"No reply or hero update arrived after using an EXP manual on {timedOutName}. " +
-                      "Hero upgrades paused because the item may have been consumed; it will not retry automatically.";
+                    : timedOut.HeroUpdateConfirmed
+                        ? $"The hero state changed after the EXP manual for {timedOutName}, but no item-use reply arrived. " +
+                          "Hero upgrades paused because the item may have been consumed."
+                        : $"No item-use reply or hero update arrived after using an EXP manual on {timedOutName}. " +
+                          "Hero upgrades paused because the item may have been consumed; it will not retry automatically.";
+                MarkGrowUpHeroStateUnknown();
                 PauseGrowUpTarget(() => _growUpHeroesEnabled = false, message, "error");
                 return;
             }
@@ -6036,9 +6350,16 @@ internal sealed class BackendService : IDisposable
                 return;
 
             HeroRecord[] roster;
+            bool rosterKnown;
             lock (_bountyLock)
+            {
                 roster = _heroes.ToArray();
-            if (roster.Length == 0)
+                rosterKnown = _heroRosterKnown;
+            }
+            HashSet<ulong> serverRejectedHeroes;
+            lock (_growUpLock)
+                serverRejectedHeroes = new HashSet<ulong>(_growUpHeroNotOwned);
+            if (!rosterKnown || roster.Length == 0)
             {
                 ScheduleGrowUpHero(15);
                 EmitGrowUpState(true, "waiting_heroes", "Waiting for the hero roster…");
@@ -6070,37 +6391,31 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
-            HashSet<ulong> capped;
-            lock (_growUpLock)
-                capped = new HashSet<ulong>(_growUpHeroCapped);
-            var hero = roster
-                .Where(candidate => !capped.Contains(candidate.Id) &&
-                                    manuals.Any(manual => manual.TargetHero == 0 || manual.TargetHero == candidate.Id))
-                .OrderBy(candidate => candidate.Level)
-                .ThenBy(candidate => candidate.Exp)
-                .FirstOrDefault();
-            if (hero is null)
+            var selection = GrowUpHeroPlanner.SelectNext(roster, manuals, bag, serverRejectedHeroes);
+            if (selection is null)
             {
                 ScheduleGrowUpHero(60);
                 EmitGrowUpState(true, "waiting_heroes",
-                    "Every hero is at its level cap (or no manual fits its heroes).");
+                    "No available EXP manual matches an eligible hero; GrowUP is waiting.");
                 return;
             }
 
-            var manual = manuals.First(candidate =>
-                candidate.TargetHero == 0 || candidate.TargetHero == hero.Id);
+            var hero = selection.Hero;
+            var manual = selection.Manual;
             var heroName = GrowUpHeroName(hero.Id);
+            var bagCountBefore = bag.GetValueOrDefault(manual.Id);
             lock (_growUpLock)
             {
-                _growUpHeroPending = (hero.Id, manual.Id, hero.Level, hero.Exp, now);
-                _growUpHeroUseAcknowledged = false;
+                _growUpHeroPending = new PendingHeroExpUse(
+                    hero.Id, manual.Id, hero.Level, hero.Exp, bagCountBefore, now);
             }
 
             try
             {
                 game.Send(Protocol.BuildItemUseRequest(manual.Id, 1, [hero.Id]));
             }
-            catch (Exception exception) when (exception is IOException or ObjectDisposedException or SocketException)
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException
+                                               or SocketException or InvalidOperationException)
             {
                 lock (_growUpLock)
                 {
@@ -6110,7 +6425,6 @@ internal sealed class BackendService : IDisposable
                         pendingSend.SentAt == now)
                     {
                         _growUpHeroPending = null;
-                        _growUpHeroUseAcknowledged = false;
                     }
                 }
 
@@ -6118,6 +6432,7 @@ internal sealed class BackendService : IDisposable
                     () => _growUpHeroesEnabled = false,
                     $"Could not confirm sending the EXP manual to {heroName}; hero upgrades paused to avoid retrying an ambiguous request.",
                     "error");
+                MarkGrowUpHeroStateUnknown();
                 return;
             }
 
@@ -6129,6 +6444,50 @@ internal sealed class BackendService : IDisposable
 
         private string GrowUpHeroName(ulong heroId) =>
             FarmNameBook.Hero(heroId) is { Length: > 0 } name ? name : $"#{heroId}";
+
+        private void MarkGrowUpHeroStateUnknown()
+        {
+            lock (_growUpLock)
+            {
+                _growUpHeroStateUnknown = true;
+                _growUpHeroBagRefreshSeen = false;
+                _growUpHeroRosterRefreshSeen = false;
+            }
+        }
+
+        private void MarkGrowUpHeroBagRefresh()
+        {
+            bool resolved;
+            lock (_growUpLock)
+            {
+                if (!_growUpHeroStateUnknown)
+                    return;
+                _growUpHeroBagRefreshSeen = true;
+                resolved = _growUpHeroRosterRefreshSeen;
+                if (resolved)
+                    _growUpHeroStateUnknown = false;
+            }
+
+            if (resolved)
+                Log("Fresh hero-roster and bag snapshots reconciled the previous uncertain EXP-item use.");
+        }
+
+        private void MarkGrowUpHeroRosterRefresh()
+        {
+            bool resolved;
+            lock (_growUpLock)
+            {
+                if (!_growUpHeroStateUnknown)
+                    return;
+                _growUpHeroRosterRefreshSeen = true;
+                resolved = _growUpHeroBagRefreshSeen;
+                if (resolved)
+                    _growUpHeroStateUnknown = false;
+            }
+
+            if (resolved)
+                Log("Fresh hero-roster and bag snapshots reconciled the previous uncertain EXP-item use.");
+        }
 
         private void HandleUpdateHeroNotice(byte[] body)
         {
@@ -6194,15 +6553,26 @@ internal sealed class BackendService : IDisposable
 
         private void ConfirmGrowUpHeroUpdate(HeroRecord hero, ulong? previousLevel)
         {
-            (ulong HeroId, uint ItemId, ulong LevelBefore, ulong ExpBefore, double SentAt)? pending = null;
+            PendingHeroExpUse? pending = null;
+            var completed = false;
             lock (_growUpLock)
             {
-                if (_growUpHeroPending is { } awaited && awaited.HeroId == hero.Id)
+                if (_growUpHeroPending is { } awaited &&
+                    awaited.HeroId == hero.Id &&
+                    (hero.Level > awaited.LevelBefore || hero.Exp > awaited.ExpBefore))
                 {
-                    pending = awaited;
-                    _growUpHeroPending = null;
-                    _growUpHeroUseAcknowledged = false;
-                    _growUpHeroFailures.Remove(hero.Id);
+                    pending = awaited with { HeroUpdateConfirmed = true };
+                    completed = GrowUpHeroPlanner.IsConfirmed(
+                        pending.UseAcknowledged, pending.HeroUpdateConfirmed);
+                    if (completed)
+                    {
+                        _growUpHeroPending = null;
+                        _growUpHeroFailures.Remove(hero.Id);
+                    }
+                    else
+                    {
+                        _growUpHeroPending = pending;
+                    }
                 }
             }
 
@@ -6215,32 +6585,10 @@ internal sealed class BackendService : IDisposable
                 Log($"Hero level up: {heroName} {previous} → {hero.Level} (EXP {hero.Exp:N0}).");
             }
 
-            if (pending is not { } confirmed)
+            if (pending is not { } confirmed || !completed)
                 return;
 
-            if (hero.Level <= confirmed.LevelBefore)
-            {
-                Log($"EXP fed to {heroName}: EXP {confirmed.ExpBefore:N0} → {hero.Exp:N0} (level {hero.Level}).");
-            }
-
-            if (hero.Exp == confirmed.ExpBefore && hero.Level == confirmed.LevelBefore)
-            {
-                int failures;
-                lock (_growUpLock)
-                {
-                    failures = _growUpHeroFailures.GetValueOrDefault(hero.Id) + 1;
-                    _growUpHeroFailures[hero.Id] = failures;
-                    if (failures >= 2)
-                        _growUpHeroCapped.Add(hero.Id);
-                }
-
-                if (failures >= 2)
-                {
-                    Log($"{heroName} seems to be at its level cap (star {hero.Star}); " +
-                        "GrowUP will skip it for the rest of this run.", "warn");
-                }
-            }
-
+            Log($"EXP fed to {heroName}: EXP {confirmed.ExpBefore:N0} → {hero.Exp:N0} (level {hero.Level}).");
             ScheduleGrowUpHero(1);
         }
 
@@ -11023,7 +11371,7 @@ internal sealed class BackendService : IDisposable
                 case Protocol.AllHeroNotice:
                     try
                     {
-                        StoreHeroes(Protocol.ParseAllHeroNotice(body));
+                        StoreHeroes(Protocol.ParseAllHeroNotice(body), replaceAll: true);
                     }
                     catch (ProtocolError exception)
                     {
@@ -11837,11 +12185,17 @@ internal sealed class BackendService : IDisposable
             }
 
             EmitRefineryBuilding();
+            bool hadHeroes;
             lock (_bountyLock)
             {
+                hadHeroes = _heroes.Count > 0;
+                _heroes.Clear();
+                _heroRosterKnown = false;
                 _specialVehicles.Clear();
                 _specialVehiclesKnown = false;
             }
+            if (hadHeroes)
+                _emit("heroes", Id, new JsonObject { ["heroes"] = new JsonArray() });
 
             CompleteGiftStep(new GiftStepReply(-1, 0, 0, 0, 0));
             CompleteAllianceFortClaim(new AllianceFortClaimResult(Array.Empty<ResourceGrant>(), -1));
@@ -11877,6 +12231,7 @@ internal sealed class BackendService : IDisposable
                 _techKnown = false;
                 _growUpDealSent = false;
                 _growUpResearchSentTech = 0;
+                _manualHeroExpUsesPending.Clear();
             }
 
             _autoSpin = false;

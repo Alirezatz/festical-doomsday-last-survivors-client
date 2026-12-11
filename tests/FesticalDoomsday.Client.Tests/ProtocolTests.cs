@@ -527,37 +527,54 @@ public class ProtocolTests
     }
 
     [Fact]
-    public void BuildCityUpgradeRequest_EncodesTypeQueueAndNormalSpeed()
+    public void BuildCityUpgradeRequest_EncodesOnlyBuildingInstanceLikeGameClient()
     {
-        var frame = Protocol.BuildCityUpgradeRequest(1000, 1);
+        var frame = Protocol.BuildCityUpgradeRequest(5);
         var decoded = Assert.Single(new Protocol.FrameReader().Feed(frame));
 
         Assert.Equal(Protocol.CityUpgradeRequest, decoded.Opcode);
         var fields = Protocol.Parse(decoded.Body);
-        Assert.Equal(1000UL, Assert.Single(fields, field => field.Number == 1).Varint);
-        Assert.Equal(1UL, Assert.Single(fields, field => field.Number == 2).Varint);
-        Assert.Equal(0UL, Assert.Single(fields, field => field.Number == 3).Varint);
+        Assert.Equal(5UL, Assert.Single(fields, field => field.Number == 1).Varint);
+        Assert.DoesNotContain(fields, field => field.Number is 2 or 3);
     }
 
     [Fact]
     public void BuildCityUpgradeRequest_RejectsInvalidArguments()
     {
-        Assert.Throws<ArgumentException>(() => Protocol.BuildCityUpgradeRequest(0, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => Protocol.BuildCityUpgradeRequest(1000, 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Protocol.BuildCityUpgradeRequest(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            Protocol.BuildCityUpgradeRequest((ulong)uint.MaxValue + 1));
     }
 
     [Fact]
-    public void ParseCityUpgradeReply_ReadsBuildingTypeAndErrorCode()
+    public void CityBuildUpgrade_LeavesQueueIndexDefaultButCreateUsesSelectedSlot()
+    {
+        var upgrade = Assert.Single(new Protocol.FrameReader().Feed(
+            Protocol.BuildCityUpgradeRequest(5)));
+        Assert.Equal(Protocol.CityUpgradeRequest, upgrade.Opcode);
+        var upgradeFields = Protocol.Parse(upgrade.Body);
+        Assert.DoesNotContain(upgradeFields, field => field.Number == 2);
+        Assert.DoesNotContain(upgradeFields, field => field.Number == 3);
+
+        var create = Assert.Single(new Protocol.FrameReader().Feed(
+            Protocol.BuildCityCreateBuildingRequest(1004, 1, 2, 2)));
+        Assert.Equal(Protocol.CityCreateBuildingRequest, create.Opcode);
+        Assert.Equal(2UL, Assert.Single(
+            Protocol.Parse(create.Body), field => field.Number == 3).Varint);
+    }
+
+    [Fact]
+    public void ParseCityUpgradeReply_ReadsBuildingIdAndErrorCode()
     {
         var accepted = Protocol.ParseCityUpgradeReply(Protocol.Concat(
-            Protocol.FVarint(1, 1000),
+            Protocol.FVarint(1, 5),
             Protocol.FVarint(99, 0)));
-        Assert.Equal(new CityUpgradeReply(1000, 0), accepted);
+        Assert.Equal(new CityUpgradeReply(5, 0), accepted);
 
         var refused = Protocol.ParseCityUpgradeReply(Protocol.Concat(
-            Protocol.FVarint(1, 1000),
+            Protocol.FVarint(1, 5),
             Protocol.FVarint(99, 123)));
-        Assert.Equal(new CityUpgradeReply(1000, 123), refused);
+        Assert.Equal(new CityUpgradeReply(5, 123), refused);
     }
 
     [Fact]

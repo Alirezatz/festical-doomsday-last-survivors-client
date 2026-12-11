@@ -268,8 +268,8 @@ public sealed class CityBuildQueueSnapshot
     public bool SecondQueueOpen { get; init; }
 }
 
-/// <summary>Reply to a city building upgrade request: echo of the building type and the server error code (0 = accepted).</summary>
-public sealed record CityUpgradeReply(uint BuildingType, int ErrorCode);
+/// <summary>Reply to a city building upgrade request: building id and server error code (0 = accepted).</summary>
+public sealed record CityUpgradeReply(uint BuildingId, int ErrorCode);
 
 /// <summary>Reply to a city building create request: echo of the building type and the server error code (0 = accepted).</summary>
 public sealed record CityCreateBuildingReply(uint BuildingType, int ErrorCode);
@@ -460,6 +460,8 @@ public sealed class HeroRecord
     public bool Awakened { get; init; }
     /// <summary>Total experience the hero has accumulated (HeroInfo field 5).</summary>
     public ulong Exp { get; init; }
+    /// <summary>Server-recorded acquisition timestamp (HeroInfo field 9).</summary>
+    public ulong CreateTime { get; init; }
     /// <summary>Hero star level, which caps the reachable hero level (HeroInfo field 3).</summary>
     public ulong Star { get; init; }
 }
@@ -1860,6 +1862,7 @@ public static class Protocol
             Level = GetVarint(fields, LayoutField("HeroInfo", "HeroLv", 2)),
             Star = GetVarint(fields, LayoutField("HeroInfo", "Star", 3)),
             Exp = GetVarint(fields, LayoutField("HeroInfo", "Exp", 5)),
+            CreateTime = GetVarint(fields, LayoutField("HeroInfo", "CreateTime", 9)),
             Awakened = GetVarint(fields, LayoutField("HeroInfo", "IsAwaken", 18)) != 0
         };
     }
@@ -3359,24 +3362,19 @@ public static class Protocol
     public static byte[] BuildCityInfoRequest() => Pack(CityInfoRequest);
 
     /// <summary>
-    /// Start upgrading one existing city building. Field layout from the
-    /// game's own MsgCL2GSCityUpgradeBuidlingRequest class: 1 = building type
-    /// id (the config id, e.g. 1000 for the Castle, not the instance id),
-    /// 2 = build-queue index (0 = primary queue, 1 = second queue),
-    /// 3 = fast flag (bool; false is the normal timed upgrade, true would
-    /// spend speed-up resources to finish instantly and is never sent here).
+    /// Start upgrading one existing city building. The game's own
+    /// MsgCL2GSCityUpgradeBuidlingRequest sender sets only field 1: the
+    /// building instance id from BuildingInfo.Id (not its shared config type).
+    /// Queue selection is validated locally; the official request leaves
+    /// QueueIndex and Fast at their protobuf defaults.
     /// </summary>
-    public static byte[] BuildCityUpgradeRequest(uint buildingType, uint queueIndex)
+    public static byte[] BuildCityUpgradeRequest(ulong buildingInstanceId)
     {
-        if (buildingType == 0)
-            throw new ArgumentException("Building type must not be zero.", nameof(buildingType));
-        if (queueIndex > 1)
-            throw new ArgumentOutOfRangeException(nameof(queueIndex), "Only the primary (0) and second (1) build queues exist.");
+        if (buildingInstanceId == 0 || buildingInstanceId > uint.MaxValue)
+            throw new ArgumentOutOfRangeException(
+                nameof(buildingInstanceId), "Building instance id must be a non-zero uint.");
         const string message = "MsgCL2GSCityUpgradeBuidlingRequest";
-        var body = Concat(
-            FVarint(LayoutField(message, "BuildingId", 1), buildingType),
-            FVarint(LayoutField(message, "QueueIndex", 2), queueIndex),
-            FVarint(LayoutField(message, "Fast", 3), 0));
+        var body = FVarint(LayoutField(message, "BuildingId", 1), buildingInstanceId);
         return Pack(CityUpgradeRequest, body);
     }
 
@@ -3384,14 +3382,12 @@ public static class Protocol
     /// Place a brand-new building on a free city tile.
     /// MsgCL2GSCityCreateBuildingRequest: 1 = construction (building) type id,
     /// 2 = the tile coordinate (CityCoord message: X=1, Y=2, signed), 3 = the
-    /// build-queue index (0 primary / 1 second, as with upgrades).
+    /// zero-based slot index from BuildQueueInfo.Works.
     /// </summary>
     public static byte[] BuildCityCreateBuildingRequest(uint buildingType, int x, int y, uint queueIndex)
     {
         if (buildingType == 0)
             throw new ArgumentException("Building type must not be zero.", nameof(buildingType));
-        if (queueIndex > 1)
-            throw new ArgumentOutOfRangeException(nameof(queueIndex), "Only the primary (0) and second (1) build queues exist.");
         const string message = "MsgCL2GSCityCreateBuildingRequest";
         var coord = Concat(
             FVarint(LayoutField("CityCoord", "X", 1), unchecked((ulong)(long)x)),
@@ -3892,8 +3888,8 @@ public static class Protocol
     }
 
     /// <summary>
-    /// Decodes MsgGS2CLCityUpgradeBuidlingReply: field 1 echoes the building
-    /// type id, field 99 is the server error code (0 = upgrade accepted).
+    /// Decodes MsgGS2CLCityUpgradeBuidlingReply: field 1 is the building id,
+    /// field 99 is the server error code (0 = upgrade accepted).
     /// </summary>
     public static CityUpgradeReply ParseCityUpgradeReply(byte[] body)
     {

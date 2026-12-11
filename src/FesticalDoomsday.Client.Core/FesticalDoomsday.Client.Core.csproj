@@ -21,6 +21,7 @@
     <Compile Include="..\FesticalDoomsday.Client\Backend\CityGrowthCatalog.cs" Link="Backend\CityGrowthCatalog.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\CityUpgradeHistoryStore.cs" Link="Backend\CityUpgradeHistoryStore.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\GrowUpResourcePlanner.cs" Link="Backend\GrowUpResourcePlanner.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\GrowUpHeroPlanner.cs" Link="Backend\GrowUpHeroPlanner.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\CityBuildingCatalog.cs" Link="Backend\CityBuildingCatalog.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\CityPlacement.cs" Link="Backend\CityPlacement.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\ScienceCatalog.cs" Link="Backend\ScienceCatalog.cs" />

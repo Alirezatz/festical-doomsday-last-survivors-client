@@ -416,7 +416,7 @@ public static class ProtocolLayoutRegistry
             ["GuildBriefData"] = new Dictionary<string, int> { ["GuildId"] = 1, ["Name"] = 2, ["ShortName"] = 3 },
             ["GuildGiftData"] = new Dictionary<string, int> { ["GuildGiftInfos"] = 2, ["NormalGiftInfos"] = 3, ["RareGiftInfos"] = 4 },
             ["GuildSearchCondition"] = new Dictionary<string, int> { ["RangeType"] = 1, ["Name"] = 3 },
-            ["HeroInfo"] = new Dictionary<string, int> { ["HeroId"] = 1, ["HeroLv"] = 2, ["Star"] = 3, ["Exp"] = 5, ["IsAwaken"] = 18 },
+            ["HeroInfo"] = new Dictionary<string, int> { ["HeroId"] = 1, ["HeroLv"] = 2, ["Star"] = 3, ["Exp"] = 5, ["CreateTime"] = 9, ["IsAwaken"] = 18 },
             ["TechInfoData"] = new Dictionary<string, int> { ["TechId"] = 1, ["Level"] = 3, ["LastSwitchTime"] = 4 },
             ["ReserchWorkInfo"] = new Dictionary<string, int> { ["TechId"] = 1, ["StartTime"] = 3, ["EndTime"] = 4, ["WorkTimeLength"] = 5, ["Ress"] = 6 },
             ["ItemInfo"] = new Dictionary<string, int> { ["ItemId"] = 1, ["Count"] = 2 },
