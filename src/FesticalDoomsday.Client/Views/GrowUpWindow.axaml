@@ -5,8 +5,8 @@
         x:Class="FesticalDoomsday.Client.Views.GrowUpWindow"
         x:DataType="models:AccountSession"
         Title="{loc:Loc Key=GrowUpTitle}"
-        Width="560" Height="470"
-        MinWidth="480" MinHeight="380"
+        Width="600" Height="600"
+        MinWidth="500" MinHeight="420"
         SystemDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
@@ -65,6 +65,16 @@
                            Foreground="{StaticResource MutedStrongBrush}" />
                 <TextBlock x:Name="BuffText" Classes="caption" TextWrapping="Wrap"
                            FontSize="11.5" IsVisible="False" />
+                <Border Background="{StaticResource WindowBackgroundBrush}"
+                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                        CornerRadius="10" Padding="10,8">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="WorkersText" TextWrapping="Wrap"
+                                   FontSize="12" FontWeight="SemiBold" />
+                        <TextBlock x:Name="QueueText" TextWrapping="Wrap"
+                                   FontSize="11.5" Foreground="{StaticResource MutedStrongBrush}" />
+                    </StackPanel>
+                </Border>
                 <Border Height="1" Background="{StaticResource LineBrush}" />
                 <TextBlock Text="{loc:Loc Key=GrowUpHistory}" Classes="caption"
                            FontSize="11" FontWeight="Bold" />

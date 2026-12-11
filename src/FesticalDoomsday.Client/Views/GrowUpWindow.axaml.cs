@@ -5,6 +5,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Threading;
 using FesticalDoomsday.Client.Models;
 using FesticalDoomsday.Client.Services;
 
@@ -28,6 +29,9 @@ public partial class GrowUpWindow : Window
     private double _bonusPercent;
     private long _bonusFlatSeconds;
     private JsonElement? _historyStats;
+    private JsonElement? _queueState;
+    private DateTime _nextQueueRefreshAtUtc = DateTime.MaxValue;
+    private readonly DispatcherTimer _queueTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     public GrowUpWindow() : this(null)
     {
@@ -43,7 +47,13 @@ public partial class GrowUpWindow : Window
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         Localizer.Instance.LanguageChanged += LanguageChanged;
-        Closed += (_, _) => Localizer.Instance.LanguageChanged -= LanguageChanged;
+        _queueTimer.Tick += QueueTimer_Tick;
+        _queueTimer.Start();
+        Closed += (_, _) =>
+        {
+            Localizer.Instance.LanguageChanged -= LanguageChanged;
+            _queueTimer.Stop();
+        };
         // The form has no window border; it is moved by pressing it anywhere.
         WindowDrag.Attach(this);
 
@@ -61,6 +71,9 @@ public partial class GrowUpWindow : Window
 
     /// <summary>Raised by the same button while GrowUP is running.</summary>
     public event Action<AccountSession>? StopRequested;
+
+    /// <summary>Raised when the live city queue should be refreshed from the server.</summary>
+    public event Action<AccountSession>? QueueRefreshRequested;
 
     /// <summary>
     /// The backend's latest GrowUP state for this account: running flag,
@@ -121,6 +134,7 @@ public partial class GrowUpWindow : Window
     }
 
     private static string FormatEta(ulong seconds) =>
+        seconds >= 86400 ? $"{seconds / 86400}d {(seconds % 86400) / 3600}h" :
         seconds >= 3600 ? $"{seconds / 3600}h {(seconds % 3600) / 60}m" :
         seconds >= 60 ? $"{seconds / 60}m {seconds % 60}s" : $"{seconds}s";
 
@@ -131,6 +145,24 @@ public partial class GrowUpWindow : Window
         RebuildHistory();
     }
 
+    public void ApplyQueueState(JsonElement message)
+    {
+        _queueState = message.Clone();
+        _nextQueueRefreshAtUtc = DateTime.UtcNow.AddSeconds(30);
+        var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        foreach (var work in GetArray(message, "works"))
+        {
+            var endTime = GetUlong(work, "end_time");
+            if (endTime > now && endTime <= (ulong)DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            {
+                var completion = DateTimeOffset.FromUnixTimeSeconds((long)endTime).UtcDateTime;
+                if (completion < _nextQueueRefreshAtUtc)
+                    _nextQueueRefreshAtUtc = completion;
+            }
+        }
+        RebuildQueue();
+    }
+
     private void RebuildHistory()
     {
         if (_historyStats is not { } stats)
@@ -139,43 +171,75 @@ public partial class GrowUpWindow : Window
             return;
         }
 
-        var known = stats.TryGetProperty("known", out var knownValue) &&
-                    knownValue.ValueKind == JsonValueKind.True;
-        if (!known)
+        var sessionKnown = stats.TryGetProperty("known", out var knownValue) &&
+                           knownValue.ValueKind == JsonValueKind.True;
+        var cityHistory = GetArray(stats, "city_upgrade_history");
+        var cityHistoryKnown = !stats.TryGetProperty("city_upgrade_history_known", out var historyKnownValue) ||
+                               historyKnownValue.ValueKind == JsonValueKind.True;
+        if (!sessionKnown && cityHistory.Count == 0 && !cityHistoryKnown)
         {
             HistoryText.Text = Localizer.Instance["StatsNotConnected"];
             return;
         }
 
         var lines = new List<(string Time, string Text)>();
-        foreach (var upgrade in GetArray(stats, "upgrades"))
+        foreach (var upgrade in cityHistory)
         {
             var name = GetString(upgrade, "building_name");
             if (string.IsNullOrEmpty(name))
                 name = $"#{GetUlong(upgrade, "building_type")}";
             var from = GetUlong(upgrade, "from_level");
             var to = GetUlong(upgrade, "level");
+            var cost = GetBoolean(upgrade, "cost_known")
+                ? string.Join(" · ", GetArray(upgrade, "resources")
+                    .Select(resource =>
+                        $"{GetString(resource, "name") ?? $"#{GetUlong(resource, "id")}"} " +
+                        $"{GetUlong(resource, "amount").ToString("N0", CultureInfo.CurrentCulture)}"))
+                : Localizer.Instance["GrowUpHistoryCostUnknown"];
+            if (cost.Length == 0)
+                cost = Localizer.Instance["GrowUpHistoryCostFree"];
             var levels = from > 0 ? $"{from} → {to}" : $"→ {to}";
             lines.Add((GetString(upgrade, "t") ?? string.Empty,
-                $"{FormatTime(GetString(upgrade, "t"))}  {name}: {levels}"));
+                $"{FormatTime(GetString(upgrade, "t"))}  {name}: {levels}{Environment.NewLine}    " +
+                Localizer.Instance.Format("GrowUpHistoryCost", cost)));
         }
 
-        foreach (var upgrade in GetArray(stats, "research_upgrades"))
+        if (cityHistory.Count == 0 && sessionKnown)
         {
-            var name = GetString(upgrade, "tech_name");
-            if (string.IsNullOrEmpty(name))
-                name = $"#{GetUlong(upgrade, "tech_id")}";
-            lines.Add((GetString(upgrade, "t") ?? string.Empty,
-                $"{FormatTime(GetString(upgrade, "t"))}  {name}: {GetUlong(upgrade, "from_level")} → {GetUlong(upgrade, "level")}"));
+            foreach (var upgrade in GetArray(stats, "upgrades"))
+            {
+                var name = GetString(upgrade, "building_name");
+                if (string.IsNullOrEmpty(name))
+                    name = $"#{GetUlong(upgrade, "building_type")}";
+                var from = GetUlong(upgrade, "from_level");
+                var to = GetUlong(upgrade, "level");
+                lines.Add((GetString(upgrade, "t") ?? string.Empty,
+                    $"{FormatTime(GetString(upgrade, "t"))}  {name}: {from} → {to}{Environment.NewLine}    " +
+                    Localizer.Instance.Format(
+                        "GrowUpHistoryCost",
+                        Localizer.Instance["GrowUpHistoryCostUnknown"])));
+            }
         }
 
-        foreach (var upgrade in GetArray(stats, "hero_upgrades"))
+        if (sessionKnown)
         {
-            var name = GetString(upgrade, "hero_name");
-            if (string.IsNullOrEmpty(name))
-                name = $"#{GetUlong(upgrade, "hero_id")}";
-            lines.Add((GetString(upgrade, "t") ?? string.Empty,
-                $"{FormatTime(GetString(upgrade, "t"))}  {name}: {GetUlong(upgrade, "from_level")} → {GetUlong(upgrade, "level")}"));
+            foreach (var upgrade in GetArray(stats, "research_upgrades"))
+            {
+                var name = GetString(upgrade, "tech_name");
+                if (string.IsNullOrEmpty(name))
+                    name = $"#{GetUlong(upgrade, "tech_id")}";
+                lines.Add((GetString(upgrade, "t") ?? string.Empty,
+                    $"{FormatTime(GetString(upgrade, "t"))}  {name}: {GetUlong(upgrade, "from_level")} → {GetUlong(upgrade, "level")}"));
+            }
+
+            foreach (var upgrade in GetArray(stats, "hero_upgrades"))
+            {
+                var name = GetString(upgrade, "hero_name");
+                if (string.IsNullOrEmpty(name))
+                    name = $"#{GetUlong(upgrade, "hero_id")}";
+                lines.Add((GetString(upgrade, "t") ?? string.Empty,
+                    $"{FormatTime(GetString(upgrade, "t"))}  {name}: {GetUlong(upgrade, "from_level")} → {GetUlong(upgrade, "level")}"));
+            }
         }
 
         if (lines.Count == 0)
@@ -185,9 +249,95 @@ public partial class GrowUpWindow : Window
         }
 
         var builder = new StringBuilder();
-        foreach (var line in lines.OrderByDescending(entry => entry.Time).Take(12))
+        foreach (var line in lines.OrderByDescending(entry => entry.Time))
             builder.AppendLine(line.Text);
         HistoryText.Text = builder.ToString().TrimEnd();
+    }
+
+    private void RebuildQueue()
+    {
+        if (_queueState is not { } state)
+        {
+            WorkersText.Text = Localizer.Instance["GrowUpQueueWaiting"];
+            QueueText.Text = string.Empty;
+            return;
+        }
+
+        if (!GetBoolean(state, "connected"))
+        {
+            WorkersText.Text = Localizer.Instance["GrowUpQueueDisconnected"];
+            QueueText.Text = string.Empty;
+            return;
+        }
+
+        if (!GetBoolean(state, "known"))
+        {
+            WorkersText.Text = Localizer.Instance["GrowUpQueueUnknown"];
+            QueueText.Text = Localizer.Instance["GrowUpQueueUnknownDetail"];
+            return;
+        }
+
+        var workers = GetUlong(state, "worker_count");
+        var works = GetArray(state, "works");
+        var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var activeWorks = works
+            .Where(work =>
+            {
+                var endTime = GetUlong(work, "end_time");
+                return endTime == 0 || endTime > now;
+            })
+            .ToArray();
+        var active = (ulong)activeWorks.Length;
+        var idle = workers > active ? workers - active : 0;
+        WorkersText.Text = Localizer.Instance.Format(
+            "GrowUpWorkerSummary",
+            workers.ToString("N0", CultureInfo.CurrentCulture),
+            active.ToString("N0", CultureInfo.CurrentCulture),
+            idle.ToString("N0", CultureInfo.CurrentCulture));
+
+        if (works.Count == 0)
+        {
+            QueueText.Text = Localizer.Instance["GrowUpQueueEmpty"];
+            return;
+        }
+
+        var lines = works.Select(work =>
+        {
+            var buildingName = GetString(work, "building_name") ??
+                               $"#{GetUlong(work, "building_id")}";
+            var level = GetUlong(work, "building_level");
+            var levelText = level > 0
+                ? Localizer.Instance.Format("GrowUpQueueCurrentLevel", level)
+                : string.Empty;
+            var endTime = GetUlong(work, "end_time");
+            var eta = endTime == 0
+                ? Localizer.Instance["GrowUpQueueEtaUnknown"]
+                : endTime <= now
+                    ? Localizer.Instance["GrowUpQueueAwaitingUpdate"]
+                    : FormatEta(endTime - now);
+            return Localizer.Instance.Format(
+                "GrowUpQueueEntry",
+                GetUlong(work, "worker").ToString("N0", CultureInfo.CurrentCulture),
+                workers.ToString("N0", CultureInfo.CurrentCulture),
+                buildingName + levelText,
+                eta);
+        });
+        QueueText.Text = string.Join(Environment.NewLine, lines);
+    }
+
+    private void QueueTimer_Tick(object? sender, EventArgs e)
+    {
+        RebuildQueue();
+        if (_queueState is not { } state ||
+            !GetBoolean(state, "connected") ||
+            DateTime.UtcNow < _nextQueueRefreshAtUtc)
+        {
+            return;
+        }
+
+        _nextQueueRefreshAtUtc = DateTime.UtcNow.AddSeconds(30);
+        if (Account is { } account)
+            QueueRefreshRequested?.Invoke(account);
     }
 
     private void LanguageChanged(object? sender, EventArgs e)
@@ -198,6 +348,7 @@ public partial class GrowUpWindow : Window
         UpdateStartButton();
         UpdateBuffText();
         RebuildHistory();
+        RebuildQueue();
         if (_statusText is not null)
             SetStatus(_statusText, _statusLevel);
     }
@@ -286,6 +437,9 @@ public partial class GrowUpWindow : Window
 
     private static ulong GetUlong(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetUInt64(out var number) ? number : 0;
+
+    private static bool GetBoolean(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static List<JsonElement> GetArray(JsonElement element, string name)
     {

@@ -1167,6 +1167,7 @@ internal sealed class BackendService : IDisposable
         // ---- per-session statistics (📊 form) --------------------------------
         /// <summary>Baseline/power/gather/upgrade tracking for this session.</summary>
         private readonly SessionStats _stats = new();
+        private readonly CityUpgradeHistoryStore _cityUpgradeHistory;
 
         // ---- Trading Post (sending resources to another Commander) ----------
         /// <summary>Every castle of the loaded view, by player id.</summary>
@@ -1195,7 +1196,7 @@ internal sealed class BackendService : IDisposable
         private double _growUpNextActionAt;
         private int _growUpPlannedVersion = -1;
         private int _growUpUpgradeFailures;
-        private (uint Type, uint Level)? _growUpSent;
+        private PendingCityUpgrade? _growUpSent;
         private string _growUpLastStatusKey = string.Empty;
         private KingdomBuffInfo? _kingdomBuff;
         private double _growUpKingdomBuffNextRequestAt;
@@ -1229,6 +1230,13 @@ internal sealed class BackendService : IDisposable
             ulong PendingBagCountBefore = 0,
             double PendingSentAt = 0,
             bool ApprovalGranted = false);
+
+        private sealed record PendingCityUpgrade(
+            uint Type,
+            uint Level,
+            ulong BuildingInstanceId,
+            uint FromLevel,
+            CityBuildingLevelRule? Rule);
 
         private GrowUpResourceOperation? _growUpResourceOperation;
         private string? _growUpDeniedResourceActionKey;
@@ -1490,6 +1498,7 @@ internal sealed class BackendService : IDisposable
             Id = id;
             _emit = emit;
             _onConnected = onConnected;
+            _cityUpgradeHistory = CityUpgradeHistoryStore.ForAccount(id);
             _worker = new Thread(RunCommands) { IsBackground = true, Name = $"cmd-{id}" };
             _worker.Start();
         }
@@ -1613,6 +1622,10 @@ internal sealed class BackendService : IDisposable
                     break;
                 case "city_growth_stop":
                     StopCityGrowth("City growth stopped by user.", report: true);
+                    break;
+                case "city_queue_refresh":
+                    EmitCityQueueState();
+                    RequestCityInfo(force: true);
                     break;
                 case "growup_start":
                     StartGrowUp(
@@ -2478,6 +2491,44 @@ internal sealed class BackendService : IDisposable
                 });
             }
 
+            var cityUpgradeHistory = new JsonArray();
+            var cityUpgradeHistoryKnown = true;
+            try
+            {
+                foreach (var upgrade in _cityUpgradeHistory.Snapshot())
+                {
+                    var resources = new JsonArray();
+                    foreach (var resource in upgrade.Resources)
+                    {
+                        resources.Add(new JsonObject
+                        {
+                            ["type"] = resource.Type,
+                            ["id"] = resource.Id,
+                            ["name"] = resource.Name,
+                            ["amount"] = JsonValue.Create(resource.Amount)
+                        });
+                    }
+
+                    cityUpgradeHistory.Add(new JsonObject
+                    {
+                        ["t"] = upgrade.AtUtc.ToString("o", CultureInfo.InvariantCulture),
+                        ["building_instance_id"] = JsonValue.Create(upgrade.BuildingInstanceId),
+                        ["building_type"] = upgrade.BuildingType,
+                        ["building_name"] = upgrade.BuildingName,
+                        ["from_level"] = upgrade.FromLevel,
+                        ["level"] = upgrade.Level,
+                        ["cost_known"] = upgrade.CostKnown,
+                        ["resources"] = resources
+                    });
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                                               InvalidDataException or JsonException)
+            {
+                cityUpgradeHistoryKnown = false;
+                Log($"Could not load saved city upgrade history: {exception.Message}", "warn");
+            }
+
             var researchUpgrades = new JsonArray();
             foreach (var upgrade in stats.ResearchUpgrades)
             {
@@ -2561,6 +2612,8 @@ internal sealed class BackendService : IDisposable
                 ["recent_gathers"] = gathers,
                 ["power_samples"] = powerSamples,
                 ["upgrades"] = upgrades,
+                ["city_upgrade_history_known"] = cityUpgradeHistoryKnown,
+                ["city_upgrade_history"] = cityUpgradeHistory,
                 ["research_upgrades"] = researchUpgrades,
                 ["hero_upgrades"] = heroUpgrades,
                 ["alliance_fort_claim_count"] = stats.AllianceFortClaimCount,
@@ -2832,6 +2885,7 @@ internal sealed class BackendService : IDisposable
             lock (_growUpLock)
                 _growUpProbePending = false;
 
+            EmitCityQueueState();
             if (shouldPlan)
                 RecommendCityUpgrade(snapshot);
         }
@@ -2863,6 +2917,60 @@ internal sealed class BackendService : IDisposable
                 };
                 _growUpSnapshotVersion++;
             }
+
+            EmitCityQueueState();
+        }
+
+        private void EmitCityQueueState()
+        {
+            CityInfoSnapshot? snapshot;
+            lock (_cityGrowthLock)
+                snapshot = _citySnapshot;
+
+            var connected = _game is not null;
+            var known = connected && snapshot is { QueueKnown: true, ErrorCode: 0 };
+            var now = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var queueWorks = known ? snapshot!.Works.ToArray() : Array.Empty<CityBuildWorkInfo>();
+            var activeCount = queueWorks.Count(work => work.EndTime == 0 || work.EndTime > now);
+            var workerCount = known ? snapshot!.SecondQueueOpen ? 2 : 1 : 0;
+            var works = new JsonArray();
+            for (var index = 0; index < queueWorks.Length; index++)
+            {
+                var work = queueWorks[index];
+                var building = snapshot!.Buildings.FirstOrDefault(item => item.Id == work.BuildingId);
+                var name = building is null
+                    ? $"Building #{work.BuildingId}"
+                    : GrowUpBuildingName(building.Type);
+                var active = work.EndTime == 0 || work.EndTime > now;
+                var remaining = work.EndTime == 0
+                    ? (ulong?)null
+                    : active ? work.EndTime - now : 0;
+                works.Add(new JsonObject
+                {
+                    ["worker"] = index + 1,
+                    ["work_id"] = JsonValue.Create(work.Id),
+                    ["building_id"] = JsonValue.Create(work.BuildingId),
+                    ["building_type"] = building?.Type ?? 0,
+                    ["building_name"] = name,
+                    ["building_level"] = building?.Level ?? 0,
+                    ["end_time"] = work.EndTime,
+                    ["active"] = active,
+                    ["remaining_seconds"] = remaining is { } seconds
+                        ? JsonValue.Create(seconds)
+                        : null
+                });
+            }
+
+            _emit("city_queue_state", Id, new JsonObject
+            {
+                ["connected"] = connected,
+                ["city_known"] = snapshot?.CityKnown ?? false,
+                ["known"] = known,
+                ["worker_count"] = known ? JsonValue.Create(workerCount) : null,
+                ["active_count"] = known ? JsonValue.Create(activeCount) : null,
+                ["idle_count"] = known ? JsonValue.Create(Math.Max(0, workerCount - activeCount)) : null,
+                ["works"] = works
+            });
         }
 
         private void ToggleCityGrowth()
@@ -4767,7 +4875,7 @@ internal sealed class BackendService : IDisposable
 
             // If we already sent this exact upgrade and the queue notice has
             // not landed yet, wait instead of sending a duplicate request.
-            (uint Type, uint Level)? sent;
+            PendingCityUpgrade? sent;
             lock (_growUpLock)
                 sent = _growUpSent;
             if (sent is { } pending && pending.Type == recommendation.BuildingId &&
@@ -4798,7 +4906,12 @@ internal sealed class BackendService : IDisposable
 
             lock (_growUpLock)
             {
-                _growUpSent = (recommendation.BuildingId, recommendation.NextLevel);
+                _growUpSent = new PendingCityUpgrade(
+                    recommendation.BuildingId,
+                    recommendation.NextLevel,
+                    recommendation.BuildingInstanceId,
+                    recommendation.CurrentLevel,
+                    recommendation.Rule);
                 _growUpUpgradeFailures = 0;
             }
 
@@ -5018,8 +5131,27 @@ internal sealed class BackendService : IDisposable
 
             if (reply.ErrorCode == 0)
             {
+                PendingCityUpgrade? accepted;
                 lock (_growUpLock)
+                {
                     _growUpUpgradeFailures = 0;
+                    accepted = _growUpSent is { } pending && pending.Type == reply.BuildingType
+                        ? pending
+                        : null;
+                }
+
+                if (accepted is { } upgrade)
+                {
+                    RecordCityUpgradeHistory(
+                        upgrade.BuildingInstanceId,
+                        upgrade.Type,
+                        upgrade.FromLevel,
+                        upgrade.Level,
+                        GrowUpBuildingName(upgrade.Type),
+                        upgrade.Rule,
+                        DateTime.UtcNow);
+                }
+
                 Log($"The server accepted the upgrade for {GrowUpBuildingName(reply.BuildingType)}.");
                 ScheduleGrowUp(10);
                 return;
@@ -5053,10 +5185,13 @@ internal sealed class BackendService : IDisposable
                 return;
 
             var previousLevel = 0u;
+            ulong workStartedAt = 0;
             lock (_cityGrowthLock)
             {
                 if (_citySnapshot is { } current)
                 {
+                    workStartedAt = current.Works
+                        .FirstOrDefault(work => work.BuildingId == building.Id)?.StartTime ?? 0;
                     previousLevel = current.Buildings
                         .FirstOrDefault(existing => existing.Id == building.Id)?.Level ?? 0;
                     var buildings = current.Buildings
@@ -5077,8 +5212,24 @@ internal sealed class BackendService : IDisposable
             }
 
             if (building.Level > previousLevel)
+            {
                 _stats.NoteUpgrade(building.Type, previousLevel, building.Level,
                     GrowUpBuildingName(building.Type), DateTime.UtcNow);
+                if (previousLevel > 0)
+                {
+                    var atUtc = workStartedAt > 0 && workStartedAt <= long.MaxValue
+                        ? DateTimeOffset.FromUnixTimeSeconds((long)workStartedAt).UtcDateTime
+                        : DateTime.UtcNow;
+                    RecordCityUpgradeHistory(
+                        building.Id,
+                        building.Type,
+                        previousLevel,
+                        building.Level,
+                        GrowUpBuildingName(building.Type),
+                        FindCityUpgradeRule(building.Type, building.Level),
+                        atUtc);
+                }
+            }
 
             if (building.Type == RefineryBuilding.TypeId)
                 SetRefineryBuildingKnown(true);
@@ -5090,7 +5241,7 @@ internal sealed class BackendService : IDisposable
             {
                 if (_growUpSent is { } sent && sent.Type == building.Type && building.Level >= sent.Level)
                 {
-                    finished = sent;
+                    finished = (sent.Type, sent.Level);
                     _growUpSent = null;
                     completed = true;
                 }
@@ -5109,6 +5260,82 @@ internal sealed class BackendService : IDisposable
             {
                 Log($"{GrowUpBuildingName(done.Type)} reached level {done.Level}.");
                 ScheduleGrowUp(1);
+            }
+
+            EmitCityQueueState();
+        }
+
+        private CityBuildingLevelRule? FindCityUpgradeRule(uint buildingType, uint level)
+        {
+            try
+            {
+                return GrowUpCityCatalog().Find(buildingType, level);
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+            {
+                Log($"Could not determine the catalog cost for {GrowUpBuildingName(buildingType)} level {level}: " +
+                    $"{exception.Message}", "warn");
+                return null;
+            }
+        }
+
+        private void RecordCityUpgradeHistory(
+            ulong buildingInstanceId,
+            uint buildingType,
+            uint fromLevel,
+            uint level,
+            string buildingName,
+            CityBuildingLevelRule? rule,
+            DateTime atUtc)
+        {
+            IReadOnlyList<CityUpgradeCost> resources = Array.Empty<CityUpgradeCost>();
+            var costKnown = rule is not null;
+            if (rule is not null)
+            {
+                try
+                {
+                    var catalog = GrowUpCityCatalog();
+                    resources = rule.Resources
+                        .GroupBy(resource => (resource.Type, resource.Id))
+                        .Select(group => new CityUpgradeCost(
+                            group.Key.Type,
+                            group.Key.Id,
+                            catalog.ResourceName(group.Key.Type, group.Key.Id),
+                            group.Aggregate(0UL, (sum, resource) =>
+                                sum > ulong.MaxValue - resource.Amount
+                                    ? ulong.MaxValue
+                                    : sum + resource.Amount)))
+                        .OrderBy(resource => resource.Type)
+                        .ThenBy(resource => resource.Id)
+                        .ToArray();
+                }
+                catch (Exception exception) when (exception is IOException or InvalidDataException or JsonException)
+                {
+                    costKnown = false;
+                    Log($"Could not determine resource costs for {buildingName} level {level}: " +
+                        $"{exception.Message}", "warn");
+                }
+            }
+
+            try
+            {
+                if (_cityUpgradeHistory.Record(new CityUpgradeHistoryEntry(
+                        atUtc.ToUniversalTime(),
+                        buildingInstanceId,
+                        buildingType,
+                        buildingName,
+                        fromLevel,
+                        level,
+                        costKnown,
+                        resources)))
+                {
+                    EmitAccountStats();
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                                               InvalidDataException or JsonException)
+            {
+                Log($"Could not save city upgrade history for {buildingName}: {exception.Message}", "warn");
             }
         }
 
@@ -11084,6 +11311,7 @@ internal sealed class BackendService : IDisposable
                 {
                     if (ReferenceEquals(_game, game))
                         _game = null;
+                    EmitCityQueueState();
                     game.Close();
                     DisableAllianceAutoHelp("off");
                     _emit("connection", Id, new JsonObject
@@ -11419,6 +11647,7 @@ internal sealed class BackendService : IDisposable
                 StartReader(game);
                 _onConnected?.Invoke();
                 RequestCityInfo();
+                EmitCityQueueState();
                 _emit("connection", Id, new JsonObject
                 {
                     ["connected"] = true,
@@ -11578,6 +11807,7 @@ internal sealed class BackendService : IDisposable
             _reader = null;
             var game = _game;
             _game = null;
+            EmitCityQueueState();
             DrainGuildReplies();
             lock (_guildLock)
             {

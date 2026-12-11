@@ -425,10 +425,12 @@ public partial class MainWindow : Window
         var window = new GrowUpWindow(account);
         window.StartRequested += OnGrowUpStartRequested;
         window.StopRequested += OnGrowUpStopRequested;
+        window.QueueRefreshRequested += OnGrowUpQueueRefreshRequested;
         window.Closed += (_, _) =>
         {
             window.StartRequested -= OnGrowUpStartRequested;
             window.StopRequested -= OnGrowUpStopRequested;
+            window.QueueRefreshRequested -= OnGrowUpQueueRefreshRequested;
             if (ReferenceEquals(_growUpWindow, window))
                 _growUpWindow = null;
         };
@@ -442,6 +444,16 @@ public partial class MainWindow : Window
 
         window.Show(this);
         RequestAccountStats(account);
+        OnGrowUpQueueRefreshRequested(account);
+    }
+
+    private void OnGrowUpQueueRefreshRequested(AccountSession account)
+    {
+        TrySendToBackend(account, new
+        {
+            action = "city_queue_refresh",
+            account = account.CapturePath
+        });
     }
 
     private void OnGrowUpStartRequested(
@@ -2399,6 +2411,13 @@ public partial class MainWindow : Window
                     if (_growUpWindow is { } statsGrowUpWindow &&
                         ReferenceEquals(statsGrowUpWindow.Account, account))
                         statsGrowUpWindow.ApplyStats(message);
+                    break;
+                case "city_queue_state":
+                    if (_growUpWindow is { } queueGrowUpWindow &&
+                        ReferenceEquals(queueGrowUpWindow.Account, account))
+                    {
+                        queueGrowUpWindow.ApplyQueueState(message);
+                    }
                     break;
                 case "bounty_state":
                 {

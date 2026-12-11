@@ -514,6 +514,95 @@ public class AvaloniaWindowSmokeTests
     }
 
     [Fact]
+    public void GrowUpWindow_ShowsWorkersQueueCountdownAndSavedUpgradeCost()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(
+            typeof(Program),
+            AvaloniaTestIsolationLevel.PerTest);
+
+        session.Dispatch(() =>
+        {
+            Localizer.Instance.SetLanguage(false);
+            var account = new AccountSession("account.json");
+            var window = new GrowUpWindow(account);
+            window.Show();
+            try
+            {
+                using var stats = JsonDocument.Parse("""
+                    {
+                      "known": false,
+                      "city_upgrade_history_known": true,
+                      "city_upgrade_history": [
+                        {
+                          "t": "2026-12-07T18:44:00Z",
+                          "building_instance_id": 100,
+                          "building_type": 1000,
+                          "building_name": "Headquarters",
+                          "from_level": 5,
+                          "level": 6,
+                          "cost_known": true,
+                          "resources": [
+                            { "type": 1, "id": 3, "name": "Food", "amount": 1200 },
+                            { "type": 1, "id": 4, "name": "Wood", "amount": 300 }
+                          ]
+                        }
+                      ]
+                    }
+                    """);
+                window.ApplyStats(stats.RootElement);
+
+                var endTime = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 600;
+                using var queue = JsonDocument.Parse($$"""
+                    {
+                      "connected": true,
+                      "city_known": true,
+                      "known": true,
+                      "worker_count": 2,
+                      "active_count": 1,
+                      "idle_count": 1,
+                      "works": [
+                        {
+                          "worker": 1,
+                          "work_id": 12,
+                          "building_id": 100,
+                          "building_type": 1000,
+                          "building_name": "Headquarters",
+                          "building_level": 5,
+                          "end_time": {{endTime}}
+                        }
+                      ]
+                    }
+                    """);
+                window.ApplyQueueState(queue.RootElement);
+
+                var workers = window.FindControl<TextBlock>("WorkersText");
+                var queueText = window.FindControl<TextBlock>("QueueText");
+                var history = window.FindControl<TextBlock>("HistoryText");
+                Assert.NotNull(workers);
+                Assert.NotNull(queueText);
+                Assert.NotNull(history);
+                Assert.Contains("2 total", workers!.Text);
+                Assert.Contains("1 working", workers.Text);
+                Assert.Contains("1 idle", workers.Text);
+                Assert.Contains("Worker 1/2", queueText!.Text);
+                Assert.Contains("Headquarters", queueText.Text);
+                Assert.Contains("current level 5", queueText.Text);
+                Assert.Contains("m", queueText.Text);
+                Assert.Contains("5 → 6", history!.Text);
+                Assert.Contains("Food", history.Text);
+                Assert.Contains("Wood", history.Text);
+                Assert.Contains(1200UL.ToString("N0", System.Globalization.CultureInfo.CurrentCulture), history.Text);
+                Assert.Contains(300UL.ToString("N0", System.Globalization.CultureInfo.CurrentCulture), history.Text);
+            }
+            finally
+            {
+                Localizer.Instance.SetLanguage(false);
+                window.Close();
+            }
+        }, CancellationToken.None);
+    }
+
+    [Fact]
     public void RefineryWindow_StartStopFlowAndOptions()
     {
         using var session = HeadlessUnitTestSession.StartNew(

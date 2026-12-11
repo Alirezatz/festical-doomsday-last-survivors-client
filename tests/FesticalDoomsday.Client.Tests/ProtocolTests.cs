@@ -130,6 +130,22 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void ParseCityInfoSnapshot_DoesNotAssumeMissingQueueIsEmpty()
+    {
+        var building = Protocol.Concat(
+            Protocol.FVarint(1, 100),
+            Protocol.FVarint(2, CityGrowthPlanner.CastleBuildingType),
+            Protocol.FVarint(3, 10));
+        var city = Protocol.FMsg(1, building);
+
+        var snapshot = Protocol.ParseCityInfoSnapshot(Protocol.FBytes(1, city));
+
+        Assert.True(snapshot.CityKnown);
+        Assert.False(snapshot.QueueKnown);
+        Assert.Empty(snapshot.Works);
+    }
+
+    [Fact]
     public void CityGrowthPlanner_RecommendsPrerequisiteBeforeCastle()
     {
         var city = new CityInfoSnapshot
