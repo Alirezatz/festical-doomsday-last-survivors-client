@@ -38,6 +38,7 @@ public partial class MainWindow : Window
     private readonly OpcodeUpdateSettingsStore _opcodeUpdateSettings;
     private readonly DispatcherTimer _memoryTimer = new();
     private readonly DispatcherTimer _logFlushTimer = new();
+    private readonly DispatcherTimer _uiRefreshTimer = new();
     private readonly Process _selfProcess = Process.GetCurrentProcess();
 
     // Optional on-disk mirror of the console (env FTCLIENT_LOG_FILE): the
@@ -122,6 +123,15 @@ public partial class MainWindow : Window
         ConsoleList.ItemsSource = _console;
         _logFlushTimer.Interval = TimeSpan.FromMilliseconds(120);
         _logFlushTimer.Tick += (_, _) => FlushConsoleQueue();
+        _uiRefreshTimer.Interval = TimeSpan.FromMilliseconds(100);
+        _uiRefreshTimer.Tick += (_, _) =>
+        {
+            _uiRefreshTimer.Stop();
+            UpdateAccountCards();
+            UpdateControls();
+            UpdateConnectionStatus();
+            UpdateStatusLine();
+        };
         Localizer.Instance.LanguageChanged += OnLanguageChanged;
         ApplyLanguage(effectivePersian);
         UpdateLogLevelButton();
@@ -1180,6 +1190,28 @@ public partial class MainWindow : Window
                 "__all__", 0, true)
         };
 
+        if (_selectedSidebarKey == "__all__")
+        {
+            var globalAllianceItems = _accounts
+                .Where(account => account.InGuild && !string.IsNullOrWhiteSpace(account.GuildName))
+                .GroupBy(account => account.GuildName.Trim(), StringComparer.OrdinalIgnoreCase)
+                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+
+            var noAllianceCount = _accounts.Count(account => account.GuildKnown && !account.InGuild);
+            if (noAllianceCount > 0)
+            {
+                nextRows.Add(new SidebarFilterRow("__none__", "No alliance",
+                    noAllianceCount, "__all__", 1, false, true));
+            }
+
+            foreach (var alliance in globalAllianceItems)
+            {
+                nextRows.Add(new SidebarFilterRow(alliance.Key, alliance.Key,
+                    alliance.Count(), "__all__", 1, false, true));
+            }
+
+        }
+
         var groupNames = _accounts
             .Select(account => string.IsNullOrWhiteSpace(account.AccountGroup)
                 ? "No Group"
@@ -1199,11 +1231,13 @@ public partial class MainWindow : Window
                     : string.Equals(account.AccountGroup, groupKey, StringComparison.OrdinalIgnoreCase)))
                 .ToArray();
 
-            var allianceItems = new ObservableCollection<AllianceFilterItem>
+            var allianceItems = new ObservableCollection<AllianceFilterItem>();
+            var noAllianceCount = groupAccounts.Count(account => account.GuildKnown && !account.InGuild);
+            if (noAllianceCount > 0)
             {
-                new AllianceFilterItem("__none__", "No alliance",
-                    groupAccounts.Count(account => account.GuildKnown && !account.InGuild), groupKey)
-            };
+                allianceItems.Add(new AllianceFilterItem("__none__", "No alliance",
+                    noAllianceCount, groupKey));
+            }
 
             foreach (var alliance in groupAccounts
                          .Where(account => account.InGuild && !string.IsNullOrWhiteSpace(account.GuildName))
@@ -1214,7 +1248,8 @@ public partial class MainWindow : Window
                     alliance.Count(), groupKey));
             }
 
-            var isExpanded = _expandedGroups.Contains(groupKey);
+            var isExpanded = _selectedSidebarKey != "__all__" &&
+                             _expandedGroups.Contains(groupKey);
             nextRows.Add(new SidebarFilterRow(groupKey, groupName,
                 groupAccounts.Length, groupKey, 0, true, false, isExpanded));
 
@@ -1232,11 +1267,6 @@ public partial class MainWindow : Window
             _accountGroups.Clear();
             foreach (var row in nextRows)
                 _accountGroups.Add(row);
-
-            var selectedRow = _accountGroups.FirstOrDefault(row =>
-                row.Key == _selectedSidebarKey &&
-                (row.IsGroup || row.IsAlliance));
-            AccountTree.SelectedItem = selectedRow;
             AccountTree.SelectionChanged += AccountTree_SelectionChanged;
         }
     }
@@ -1250,28 +1280,31 @@ public partial class MainWindow : Window
         {
             if (row.Key == "__all__")
             {
+                _expandedGroups.Clear();
                 _selectedSidebarKey = "__all__";
                 _groupFilter = "__all__";
                 _allianceFilter = "__all__";
+                RefreshAllianceFilters();
             }
             else
             {
-                if (_expandedGroups.Contains(row.Key))
-                    _expandedGroups.Remove(row.Key);
-                else
-                    _expandedGroups.Add(row.Key);
+                _expandedGroups.Clear();
+                _expandedGroups.Add(row.Key);
 
                 _selectedSidebarKey = row.Key;
-                RefreshAllianceFilters();
                 _groupFilter = row.Key;
                 _allianceFilter = "__all__";
+                Dispatcher.UIThread.Post(RefreshAllianceFilters, DispatcherPriority.Background);
             }
         }
         else if (row.IsAlliance)
         {
+            _expandedGroups.Clear();
+            _expandedGroups.Add(row.GroupKey);
             _selectedSidebarKey = row.Key;
             _groupFilter = row.GroupKey;
             _allianceFilter = row.Key;
+            Dispatcher.UIThread.Post(RefreshAllianceFilters, DispatcherPriority.Background);
         }
 
         foreach (var account in _accounts)
@@ -1289,10 +1322,8 @@ public partial class MainWindow : Window
     /// <summary>Repaints every part of the window that depends on account state.</summary>
     internal void RefreshUi()
     {
-        UpdateAccountCards();
-        UpdateControls();
-        UpdateConnectionStatus();
-        UpdateStatusLine();
+        if (!_uiRefreshTimer.IsEnabled)
+            _uiRefreshTimer.Start();
     }
 
     // ---- language ---------------------------------------------------------
@@ -1672,7 +1703,9 @@ public partial class MainWindow : Window
         JoinAlliance.IsEnabled = connectedAccounts.Length > 0
                                         && !busy
                                         && !string.IsNullOrWhiteSpace(AllianceNameTextBox.Text);
-        var hasConnectedSelectedAccount = GetSelectedAccounts()
+        var selectedAccounts = GetSelectedAccounts();
+        SelectionMenuItem.IsEnabled = selectedAccounts.Count > 0;
+        var hasConnectedSelectedAccount = selectedAccounts
             .Any(account => account.IsConnected);
         JoinSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
         LeaveSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
@@ -2073,7 +2106,31 @@ public partial class MainWindow : Window
         UpdateControls();
     }
 
-    private async void NewUserMenu_Click(object? sender, RoutedEventArgs e)
+    private void SelectAllAccountsMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        foreach (var account in _accounts)
+            account.IsSelected = true;
+        UpdateControls();
+        UpdateConnectionStatus();
+    }
+
+    private void DeselectAllAccountsMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        foreach (var account in _accounts)
+            account.IsSelected = false;
+        UpdateControls();
+        UpdateConnectionStatus();
+    }
+
+    private void InvertAccountSelectionMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        foreach (var account in _accounts)
+            account.IsSelected = !account.IsSelected;
+        UpdateControls();
+        UpdateConnectionStatus();
+    }
+
+    private async void NewAccountMenu_Click(object? sender, RoutedEventArgs e)
     {
         var dialog = new NewAccountDialog();
         var result = await dialog.ShowDialog<string>(this);
