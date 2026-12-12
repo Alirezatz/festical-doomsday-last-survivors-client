@@ -59,28 +59,31 @@
             </StackPanel>
 
             <Menu Grid.Column="2" Margin="0,0,10,0">
-                <MenuItem Header="☰" FontSize="18" Padding="10,6"
+                <MenuItem Classes="Hamburger" Header="☰" FontSize="18" Padding="10,6"
                           ToolTip.Tip="Actions">
-                    <MenuItem Header="New User" Click="NewUserMenu_Click" />
-                    <MenuItem Header="Connection">
-                        <MenuItem Header="Connect Selected" Click="Connect_Click" />
-                        <MenuItem Header="Disconnect Selected" Click="DisconnectAll_Click" />
+                    <MenuItem Header="Accounts">
+                        <MenuItem Header="New" Click="NewAccountMenu_Click" />
+                        <MenuItem Header="Select All" Click="SelectAllAccountsMenu_Click" />
+                        <MenuItem Header="Deselect All" Click="DeselectAllAccountsMenu_Click" />
+                        <MenuItem Header="Invert Selection" Click="InvertAccountSelectionMenu_Click" />
                     </MenuItem>
-                    <MenuItem Header="Group">
-                        <MenuItem Header="Assign Selected" Click="AssignSelectedMenu_Click" />
-                        <MenuItem Header="Remove Selected" Click="RemoveSelectedGroupMenu_Click" />
-                    </MenuItem>
-                    <MenuItem Header="Alliance">
-                        <MenuItem x:Name="JoinSelectedMenuItem" Header="Join Selected" Click="JoinSelectedMenu_Click" />
-                        <MenuItem x:Name="LeaveSelectedMenuItem" Header="Leave Selected" Click="LeaveSelectedMenu_Click" />
-                    </MenuItem>
-                    <MenuItem Header="Custom Login Server">
-                        <MenuItem Header="Enable Selected" Click="EnableCustomServerMenu_Click" />
-                        <MenuItem Header="Disable Selected" Click="DisableCustomServerMenu_Click" />
-                    </MenuItem>
-                    <MenuItem Header="Auto Start Bounty Game">
-                        <MenuItem Header="Enable Selected" Click="EnableAutoBountyMenu_Click" />
-                        <MenuItem Header="Disable Selected" Click="DisableAutoBountyMenu_Click" />
+                    <MenuItem x:Name="SelectionMenuItem" Header="Selection">
+                        <MenuItem Header="Connect" Click="Connect_Click" />
+                        <MenuItem Header="Disconnect" Click="DisconnectAll_Click" />
+                        <Separator />
+                        <MenuItem Header="Assign Group" Click="AssignSelectedMenu_Click" />
+                        <MenuItem Header="Remove from Group" Click="RemoveSelectedGroupMenu_Click" />
+                        <Separator />
+                        <MenuItem x:Name="JoinSelectedMenuItem" Header="Join Alliance" 
+                            Click="JoinSelectedMenu_Click" ToolTip.Tip="Requires a connected account" />
+                        <MenuItem x:Name="LeaveSelectedMenuItem" Header="Leave Current Alliance" 
+                            Click="LeaveSelectedMenu_Click" ToolTip.Tip="Requires a connected account" />
+                        <Separator />
+                        <MenuItem Header="Set Custom Server" Click="EnableCustomServerMenu_Click" />
+                        <MenuItem Header="Disable Custom Server" Click="DisableCustomServerMenu_Click" />
+                        <Separator />
+                        <MenuItem Header="Enable Bounty Game" Click="EnableAutoBountyMenu_Click" />
+                        <MenuItem Header="Disable Bounty Game" Click="DisableAutoBountyMenu_Click" />
                     </MenuItem>
                 </MenuItem>
             </Menu>
@@ -686,7 +689,7 @@
                                         HorizontalAlignment="Center" Margin="0,18,0,0">
                                 <Button Content="{loc:Loc Key=BuildCapture}" Classes="secondary"
                                         Click="BuildCapture_Click" />
-                                <Button Content="{loc:Loc Key=ImportAccounts}"
+                                <Button Content="{loc:Loc Key=ImportAccounts}" Classes="secondary"
                                         Click="ImportAccount_Click" />
                                 <Button Content="{loc:Loc Key=DirectLogin}"
                                         Click="DirectLogin_Click" />

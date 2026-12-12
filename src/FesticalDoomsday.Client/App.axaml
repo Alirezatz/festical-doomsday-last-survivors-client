@@ -44,6 +44,7 @@
         <Color x:Key="YouTubeSoft">#280F17</Color>
         <Color x:Key="YouTubeLine">#4A1E28</Color>
         <Color x:Key="YouTubeIcon">#3A121C</Color>
+        <Color x:Key="MenuBackground">#152320</Color>
 
         <SolidColorBrush x:Key="InkBrush" Color="{StaticResource Ink}" />
         <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource Muted}" />
@@ -148,11 +149,14 @@
             <GradientStop Color="#002BE38B" Offset="1" />
         </LinearGradientBrush>
 
-        <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="{StaticResource Card}" />
-        <SolidColorBrush x:Key="MenuFlyoutItemBackground" Color="{StaticResource Card}" />
+        <!-- Menu Flyout Styles -->
+        <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="{StaticResource MenuBackground}" />
+        <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="{StaticResource Line}" />
+
         <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="{StaticResource Accent}" />
         <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="{StaticResource AccentText}" />
-
+        <SolidColorBrush x:Key="MenuFlyoutSubItemChevronPointerOver" Color="{StaticResource AccentText}" />
+        <SolidColorBrush x:Key="MenuFlyoutSubItemChevronSubMenuOpened" Color="{StaticResource AccentText}" />
     </Application.Resources>
 
     <Application.Styles>
@@ -1031,6 +1035,12 @@
         </Style>
         <Style Selector="ScrollBar:pointerover /template/ Thumb">
             <Setter Property="Background" Value="#59A9DCBF" />
+        </Style>
+
+        <!-- Menu Styles -->
+        <Style Selector="MenuItem">
+            <Setter Property="FontFamily" Value="Inter" />
+            <Setter Property="FontSize" Value="14" />
         </Style>
 
     </Application.Styles>
