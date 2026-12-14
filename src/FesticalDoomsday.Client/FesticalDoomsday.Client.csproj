@@ -22,6 +22,7 @@
     <Copyright>Copyright (c) Festical Doomsday Last Survivors Client contributors</Copyright>
     <ApplicationIcon>Assets\ICON.ico</ApplicationIcon>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Win32Manifest>app.manifest</Win32Manifest>
     <Version>4.1.0</Version>
     <FileVersion>4.1.0.0</FileVersion>
     <AssemblyVersion>4.1.0.0</AssemblyVersion>
