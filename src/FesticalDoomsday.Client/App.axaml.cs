@@ -13,7 +13,21 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.MainWindow = new MainWindow();
+        {
+            var mainWindow = new MainWindow();
+            desktop.MainWindow = mainWindow;
+
+            if (OperatingSystem.IsWindows() && !Program.IsWebView2RuntimeInstalled())
+            {
+                mainWindow.Opened += async (_, _) =>
+                {
+                    var forceInstall = Environment.GetCommandLineArgs().Any(arg =>
+                        string.Equals(arg, "--install-webview2", StringComparison.OrdinalIgnoreCase));
+                    var installWindow = new WebView2InstallWindow(forceInstall);
+                    await installWindow.ShowDialog(mainWindow);
+                };
+            }
+        }
         base.OnFrameworkInitializationCompleted();
     }
 }

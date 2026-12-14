@@ -25,12 +25,25 @@ public partial class GpcDirectLoginWindow : Window
         _capturedEmail = context.Email;
         _report = report;
 
+        Program.WriteDiagnostic("DirectLogin", "Creating login window.");
+        if (OperatingSystem.IsWindows() && !Program.IsWebView2RuntimeInstalled())
+            Program.WriteDiagnostic("DirectLogin", "WebView2 runtime missing; native adapter cannot be created.");
+
         LoginWebView.EnvironmentRequested += OnEnvironmentRequested;
-        LoginWebView.AdapterCreated += (_, _) => _ = RestoreCookieJarAsync();
+        LoginWebView.AdapterCreated += (_, _) =>
+        {
+            Program.WriteDiagnostic("DirectLogin", "Native WebView adapter created.");
+            _ = RestoreCookieJarAsync();
+        };
         LoginWebView.NavigationStarted += OnNavigationStarted;
         LoginWebView.NavigationCompleted += OnNavigationCompleted;
         Opened += (_, _) =>
         {
+            if (OperatingSystem.IsWindows() && !Program.IsWebView2RuntimeInstalled())
+            {
+                Report("Microsoft Edge WebView2 Runtime is not installed.", "error");
+                return;
+            }
             NavigateToIgg();
         };
     }
@@ -88,6 +101,7 @@ public partial class GpcDirectLoginWindow : Window
         }
         catch (Exception ex)
         {
+            Program.WriteDiagnostic("DirectLogin", "Navigation failed: " + ex);
             Report("Direct login navigation failed: " + ex.Message, "error");
         }
     }
@@ -95,12 +109,14 @@ public partial class GpcDirectLoginWindow : Window
     private void OnNavigationStarted(object? sender, WebViewNavigationEventArgs e)
     {
         var url = e.Request?.ToString() ?? string.Empty;
+        Program.WriteDiagnostic("DirectLogin", "NavigationStarted: " + url);
         TryCaptureNavigationUrl(url);
     }
 
     private void OnNavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
     {
         var url = e.Request?.ToString() ?? string.Empty;
+        Program.WriteDiagnostic("DirectLogin", "NavigationCompleted: " + url);
         TryCaptureNavigationUrl(url);
         PrefillScript();
     }
