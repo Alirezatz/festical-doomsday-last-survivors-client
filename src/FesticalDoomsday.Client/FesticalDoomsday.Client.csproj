@@ -57,6 +57,7 @@
   <ItemGroup>
     <Compile Remove="Backend\**\*.cs" />
     <Compile Remove="Models\AccountSession.cs" />
+    <Compile Remove="Models\AccountWorkspaceModel.cs" />
     <Compile Remove="Models\SidebarFilterRow.cs" />
     <Compile Remove="Models\AllianceFilterItem.cs" />
     <Compile Remove="Models\AutoFarmPlanSavedEventArgs.cs" />
@@ -70,6 +71,7 @@
     <Compile Remove="Models\GuildActionResult.cs" />
     <Compile Remove="Models\TransportInfo.cs" />
     <Compile Remove="Services\AccountStore.cs" />
+    <Compile Remove="Services\AccountWorkspaceService.cs" />
     <Compile Remove="Services\AllianceTechCatalog.cs" />
     <Compile Remove="Services\AppLog.cs" />
     <Compile Remove="Services\AutoFarmPlanStore.cs" />

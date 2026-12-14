@@ -54,6 +54,8 @@
         <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource Accent}" />
         <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHover}" />
         <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressed}" />
+        <SolidColorBrush x:Key="AccentButtonBrush" Color="{StaticResource Accent}" />
+        <SolidColorBrush x:Key="AccentTextBrush" Color="{StaticResource AccentText}" />
         <SolidColorBrush x:Key="PrimaryForegroundBrush" Color="{StaticResource AccentText}" />
         <Color x:Key="SystemAccentColor">#2BE38B</Color>
         <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush" Color="#2BE38B" />

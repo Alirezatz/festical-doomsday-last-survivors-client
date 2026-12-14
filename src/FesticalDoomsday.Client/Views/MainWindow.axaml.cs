@@ -28,10 +28,12 @@ namespace FesticalDoomsday.Client.Views;
 public partial class MainWindow : Window
 {
     private readonly AvaloniaList<ConsoleEntry> _console = [];
-    private readonly ObservableCollection<AccountSession> _accounts = [];
-    private readonly ObservableCollection<AccountSession> _visibleAccounts = [];
-    private readonly ObservableCollection<SidebarFilterRow> _accountGroups = [];
-    private readonly HashSet<string> _expandedGroups = [];
+    private readonly AccountWorkspaceModel _workspace = new();
+    private readonly AccountWorkspaceService _workspaceService = new();
+    private ObservableCollection<AccountSession> _accounts => _workspace.Accounts;
+    private ObservableCollection<AccountSession> _visibleAccounts => _workspace.VisibleAccounts;
+    private ObservableCollection<SidebarFilterRow> _accountGroups => _workspace.SidebarRows;
+    private HashSet<string> _expandedGroups => _workspace.ExpandedGroups;
     private readonly Queue<ConsoleEntry> _pendingLogs = new();
     private readonly AccountStore _store;
     private readonly AutoFarmPlanStore _planStore;
@@ -79,9 +81,21 @@ public partial class MainWindow : Window
     private DotState _dotState = (DotState)(-1);
     private string _statusMessage = string.Empty;
     private string _statusLevel = "info";
-    private string _allianceFilter = "__all__";
-    private string _groupFilter = "__all__";
-    private string _selectedSidebarKey = "__all__";
+    private string _allianceFilter
+    {
+        get => _workspace.AllianceFilter;
+        set => _workspace.AllianceFilter = value;
+    }
+    private string _groupFilter
+    {
+        get => _workspace.GroupFilter;
+        set => _workspace.GroupFilter = value;
+    }
+    private string _selectedSidebarKey
+    {
+        get => _workspace.SelectedSidebarKey;
+        set => _workspace.SelectedSidebarKey = value;
+    }
 
     private enum DotState
     {
@@ -135,8 +149,6 @@ public partial class MainWindow : Window
         Localizer.Instance.LanguageChanged += OnLanguageChanged;
         ApplyLanguage(effectivePersian);
         UpdateLogLevelButton();
-        AutoCollectRewardsButton.Classes.Set("active", _giftCollectEnabled);
-        AllianceTechnologyButton.Classes.Set("active", _allianceTechEnabled);
         // Logging off means no console at all: the panel goes away instead of
         // sitting there empty.
         _consoleVisible = !AppLog.IsOff;
@@ -629,6 +641,81 @@ public partial class MainWindow : Window
     /// gathered and the building upgrades of this session. The backend
     /// tracks it all and answers <c>account_stats</c> on request.
     /// </summary>
+    private async void AccountSettings_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account })
+            return;
+
+        var window = new AccountSettingsWindow(account, _helpMode,
+            _giftCollectEnabled, _allianceTechEnabled);
+        var result = await window.ShowDialog<AccountSettingsResult>(this);
+        if (result is null)
+            return;
+
+        if (result.HelpMode != _helpMode)
+        {
+            _helpMode = result.HelpMode;
+            TrySendToBackend(account, new
+            {
+                action = "alliance_help_mode",
+                mode = result.HelpMode
+            });
+        }
+
+        if (result.AutoCollectRewards != _giftCollectEnabled)
+        {
+            OnAutoCollectRewardsApply(result.AutoCollectRewards);
+        }
+
+        if (result.AllianceTechnology != _allianceTechEnabled)
+        {
+            OnAllianceTechnologyApply(result.AllianceTechnology);
+        }
+
+        if (account.CustomName != result.CustomName)
+            account.CustomName = result.CustomName;
+
+        if (account.AutoFarm.Enabled != result.AutoFarm)
+        {
+            account.AutoFarm.Enabled = result.AutoFarm;
+            _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
+            if (account.IsConnected)
+                SendAutoFarmPlan(account);
+        }
+
+        if (account.BountyOn != result.Bounty && account.IsConnected)
+        {
+            TrySendToBackend(account, new
+            {
+                action = "bounty_auto",
+                account = account.CapturePath,
+                enabled = result.Bounty
+            });
+        }
+
+        if (result.CustomServer)
+        {
+            if (TryNormalizeServerHost(account.CustomServerHost, out var host))
+            {
+                account.CustomServerHost = host;
+                account.UseCustomServer = true;
+            }
+            else
+            {
+                account.UseCustomServer = false;
+                SetStatus(Localize("Set a valid Custom Server host and port before enabling it.",
+                    "قبل از فعال کردن Custom Server، میزبان و پورت معتبر تنظیم کن."), "warn");
+            }
+        }
+        else
+        {
+            account.UseCustomServer = false;
+        }
+
+        account.PersistCustomServer();
+        UpdateControls();
+    }
+
     private void AccountStats_Click(object? sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: AccountSession account })
@@ -1155,31 +1242,7 @@ public partial class MainWindow : Window
 
     private void UpdateVisibleAccounts()
     {
-        var nextAccounts = new List<AccountSession>();
-        foreach (var account in _accounts)
-        {
-            var groupMatches = _groupFilter switch
-            {
-                "__all__" => true,
-                "__nogroup__" => string.IsNullOrWhiteSpace(account.AccountGroup),
-                _ => string.Equals(account.AccountGroup, _groupFilter, StringComparison.OrdinalIgnoreCase)
-            };
-
-            var allianceMatches = _allianceFilter switch
-            {
-                "__all__" => true,
-                "__none__" => account.GuildKnown && !account.InGuild,
-                _ => account.InGuild &&
-                     string.Equals(account.GuildName, _allianceFilter, StringComparison.OrdinalIgnoreCase)
-            };
-
-            if (groupMatches && allianceMatches)
-                nextAccounts.Add(account);
-        }
-
-        _visibleAccounts.Clear();
-        foreach (var account in nextAccounts)
-            _visibleAccounts.Add(account);
+        _workspaceService.ReconcileVisibleAccounts(_workspace);
     }
 
     private void RefreshAllianceFilters()
@@ -1187,91 +1250,26 @@ public partial class MainWindow : Window
         if (AccountTree is not null)
             AccountTree.SelectionChanged -= AccountTree_SelectionChanged;
 
-        var nextRows = new List<SidebarFilterRow>
-        {
-            new SidebarFilterRow("__all__", "All accounts", _accounts.Count,
-                "__all__", 0, true)
-        };
+        if (AccountTree is not null)
+            AccountTree.ItemsSource = null;
 
-        if (_selectedSidebarKey == "__all__")
-        {
-            var globalAllianceItems = _accounts
-                .Where(account => account.InGuild && !string.IsNullOrWhiteSpace(account.GuildName))
-                .GroupBy(account => account.GuildName.Trim(), StringComparer.OrdinalIgnoreCase)
-                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase);
-
-            var noAllianceCount = _accounts.Count(account => account.GuildKnown && !account.InGuild);
-            if (noAllianceCount > 0)
-            {
-                nextRows.Add(new SidebarFilterRow("__none__", "No alliance",
-                    noAllianceCount, "__all__", 1, false, true));
-            }
-
-            foreach (var alliance in globalAllianceItems)
-            {
-                nextRows.Add(new SidebarFilterRow(alliance.Key, alliance.Key,
-                    alliance.Count(), "__all__", 1, false, true));
-            }
-
-        }
-
-        var groupNames = _accounts
-            .Select(account => string.IsNullOrWhiteSpace(account.AccountGroup)
-                ? "No Group"
-                : account.AccountGroup.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name == "No Group" ? 0 : 1)
-            .ThenBy(name => name, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var groupName in groupNames)
-        {
-            var groupKey = groupName == "No Group"
-                ? "__nogroup__"
-                : groupName;
-            var groupAccounts = _accounts
-                .Where(account => (groupKey == "__nogroup__"
-                    ? string.IsNullOrWhiteSpace(account.AccountGroup)
-                    : string.Equals(account.AccountGroup, groupKey, StringComparison.OrdinalIgnoreCase)))
-                .ToArray();
-
-            var allianceItems = new ObservableCollection<AllianceFilterItem>();
-            var noAllianceCount = groupAccounts.Count(account => account.GuildKnown && !account.InGuild);
-            if (noAllianceCount > 0)
-            {
-                allianceItems.Add(new AllianceFilterItem("__none__", "No alliance",
-                    noAllianceCount, groupKey));
-            }
-
-            foreach (var alliance in groupAccounts
-                         .Where(account => account.InGuild && !string.IsNullOrWhiteSpace(account.GuildName))
-                         .GroupBy(account => account.GuildName.Trim(), StringComparer.OrdinalIgnoreCase)
-                         .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
-            {
-                allianceItems.Add(new AllianceFilterItem(alliance.Key, alliance.Key,
-                    alliance.Count(), groupKey));
-            }
-
-            var isExpanded = _selectedSidebarKey != "__all__" &&
-                             _expandedGroups.Contains(groupKey);
-            nextRows.Add(new SidebarFilterRow(groupKey, groupName,
-                groupAccounts.Length, groupKey, 0, true, false, isExpanded));
-
-            if (isExpanded)
-            {
-                foreach (var alliance in allianceItems)
-                    nextRows.Add(new SidebarFilterRow(alliance.Key, alliance.Name,
-                        alliance.Count, alliance.GroupKey, 1, false, true));
-            }
-        }
+        _workspaceService.ReconcileSidebarRows(_workspace);
 
         if (AccountTree is not null)
         {
-            AccountTree.SelectionChanged -= AccountTree_SelectionChanged;
-            _accountGroups.Clear();
-            foreach (var row in nextRows)
-                _accountGroups.Add(row);
-            AccountTree.SelectionChanged += AccountTree_SelectionChanged;
+            AccountTree.ItemsSource = _accountGroups;
+
+            var selectedRow = _accountGroups.FirstOrDefault(row =>
+                row.IsAlliance
+                    ? string.Equals(row.Key, _selectedSidebarKey, StringComparison.OrdinalIgnoreCase)
+                      && string.Equals(row.GroupKey, _groupFilter, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(row.Key, _selectedSidebarKey, StringComparison.OrdinalIgnoreCase));
+            if (selectedRow is not null)
+                AccountTree.SelectedItem = selectedRow;
         }
+
+        if (AccountTree is not null)
+            AccountTree.SelectionChanged += AccountTree_SelectionChanged;
     }
 
     private void AccountTree_SelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -1279,43 +1277,9 @@ public partial class MainWindow : Window
         if (AccountTree.SelectedItem is not SidebarFilterRow row)
             return;
 
-        if (row.IsGroup)
-        {
-            if (row.Key == "__all__")
-            {
-                _expandedGroups.Clear();
-                _selectedSidebarKey = "__all__";
-                _groupFilter = "__all__";
-                _allianceFilter = "__all__";
-                RefreshAllianceFilters();
-            }
-            else
-            {
-                _expandedGroups.Clear();
-                _expandedGroups.Add(row.Key);
-
-                _selectedSidebarKey = row.Key;
-                _groupFilter = row.Key;
-                _allianceFilter = "__all__";
-                Dispatcher.UIThread.Post(RefreshAllianceFilters, DispatcherPriority.Background);
-            }
-        }
-        else if (row.IsAlliance)
-        {
-            _expandedGroups.Clear();
-            _expandedGroups.Add(row.GroupKey);
-            _selectedSidebarKey = row.Key;
-            _groupFilter = row.GroupKey;
-            _allianceFilter = row.Key;
-            Dispatcher.UIThread.Post(RefreshAllianceFilters, DispatcherPriority.Background);
-        }
-
-        foreach (var account in _accounts)
-            account.IsSelected = false;
-
+        _workspaceService.ApplySidebarSelection(_workspace, row);
+        RefreshAllianceFilters();
         UpdateVisibleAccounts();
-        foreach (var account in _visibleAccounts)
-            account.IsSelected = true;
 
         UpdateControls();
         UpdateConnectionStatus();
@@ -1725,21 +1689,6 @@ public partial class MainWindow : Window
         DisableCustomServerButton.IsEnabled = !hasConnectingAccounts && targets.Count > 0;
         CustomServerButton.Content = Localizer.Instance["UseCustomServer"];
         DisableCustomServerButton.Content = Localizer.Instance["DisableCustomServer"];
-
-        AutoBountyButton.IsEnabled = _accounts.Count > 0;
-        AutoBountyButton.Classes.Set("active", _autoBountyEnabled);
-        AutoBountyButton.Content = Localizer.Instance[
-            _autoBountyEnabled ? "AutoBountyOn" : "AutoBounty"];
-
-        AutoRefineryButton.IsEnabled = _accounts.Count > 0;
-        AutoRefineryButton.Classes.Set("active", _autoRefineryEnabled);
-        AutoRefineryButton.Content = Localizer.Instance[
-            _autoRefineryEnabled ? "AutoRefineryOn" : "AutoRefinery"];
-
-        StartAutoFarmButton.IsEnabled = _accounts.Count > 0;
-        StartAutoFarmButton.Classes.Set("active", _autoFarmEnabled);
-        StartAutoFarmButton.Content = Localizer.Instance[
-            _autoFarmEnabled ? "StartAutoFarmOn" : "StartAutoFarm"];
 
         var total = _accounts.Count;
         var selectedCount = _accounts.Count(account => account.IsSelected);
@@ -2170,6 +2119,69 @@ public partial class MainWindow : Window
         AddLog(Localize($"Direct login completed for {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)}.",
             $"ورود مستقیم برای {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)} تکمیل شد."), "success");
     }
+
+    private void SetSelectedHelpMode(string mode)
+    {
+        _helpMode = mode;
+        var targets = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        foreach (var account in targets)
+        {
+            TrySendToBackend(account, new
+            {
+                action = "alliance_help_mode",
+                account = account.CapturePath,
+                mode
+            });
+        }
+
+        SetStatus(Localize($"Help speed set to {HelpModeLabel(mode).English} for {targets.Length} selected connected account(s).",
+            $"سرعت کمک برای {targets.Length} اکانت متصل انتخاب‌شده روی {HelpModeLabel(mode).Persian} تنظیم شد."), "success");
+    }
+
+    private void HelpHumanSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("human");
+    private void HelpFastSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("fast");
+    private void HelpInstantSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("instant");
+    private void HelpDisabledSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("disabled");
+
+    private void SetSelectedAutoFarm(bool enabled)
+    {
+        var targets = GetSelectedAccounts();
+        foreach (var account in targets)
+        {
+            account.AutoFarm.Enabled = enabled;
+            _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
+            if (account.IsConnected)
+                SendAutoFarmPlan(account);
+        }
+
+        SetStatus(Localize($"Auto Farm {(enabled ? "enabled" : "disabled")} for {targets.Count} selected account(s).",
+            $"فارم خودکار برای {targets.Count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."), enabled ? "success" : "info");
+    }
+
+    private void EnableAutoFarmMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoFarm(true);
+    private void DisableAutoFarmMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoFarm(false);
+
+    private void SetSelectedAutoCollect(bool enabled)
+    {
+        OnAutoCollectRewardsApply(enabled);
+        var count = GetSelectedAccounts().Count;
+        SetStatus(Localize($"Auto Collect Rewards {(enabled ? "enabled" : "disabled")} for {count} selected account(s).",
+            $"جمع‌آوری خودکار جوایز برای {count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."), enabled ? "success" : "info");
+    }
+
+    private void EnableAutoCollectMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoCollect(true);
+    private void DisableAutoCollectMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoCollect(false);
+
+    private void SetSelectedAllianceTechnology(bool enabled)
+    {
+        OnAllianceTechnologyApply(enabled);
+        var count = GetSelectedAccounts().Count;
+        SetStatus(Localize($"Alliance Technology {(enabled ? "enabled" : "disabled")} for {count} selected account(s).",
+            $"تکنولوژی اتحاد برای {count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."), enabled ? "success" : "info");
+    }
+
+    private void EnableAllianceTechMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAllianceTechnology(true);
+    private void DisableAllianceTechMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAllianceTechnology(false);
 
     private async void NewAccountMenu_Click(object? sender, RoutedEventArgs e)
     {
@@ -2834,7 +2846,6 @@ public partial class MainWindow : Window
                     _giftCollectEnabled =
                         message.TryGetProperty("enabled", out var giftCollectEnabled) &&
                         giftCollectEnabled.ValueKind == JsonValueKind.True;
-                    AutoCollectRewardsButton.Classes.Set("active", _giftCollectEnabled);
                     var giftCollectState = GetString(message, "state") ?? string.Empty;
                     if (giftCollectState == "off")
                         AddLog(Localizer.Instance["AutoCollectRewardsOff"]);
@@ -2854,7 +2865,6 @@ public partial class MainWindow : Window
                     _allianceTechEnabled =
                         message.TryGetProperty("enabled", out var allianceTechEnabled) &&
                         allianceTechEnabled.ValueKind == JsonValueKind.True;
-                    AllianceTechnologyButton.Classes.Set("active", _allianceTechEnabled);
                     var allianceTechState = GetString(message, "state") ?? string.Empty;
                     if (allianceTechState == "off")
                         AddLog(Localizer.Instance["AllianceTechnologyOff"]);

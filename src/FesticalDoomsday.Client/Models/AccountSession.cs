@@ -40,6 +40,8 @@ public sealed class AccountSession : INotifyPropertyChanged
     private string _customServerHost = string.Empty;
     private bool _useCustomServer;
     private bool _isSelected = true;
+    private string _customName = string.Empty;
+    private string _accountId = string.Empty;
     private bool _playerKnown;
     private string _playerName = string.Empty;
     private ulong _level;
@@ -73,6 +75,18 @@ public sealed class AccountSession : INotifyPropertyChanged
                 _isInvalid = _loginStatus is "invalid" or "expired";
             }
 
+            if (document.RootElement.TryGetProperty("ls_request", out var loginRequest) &&
+                loginRequest.TryGetProperty("account", out var accountId) &&
+                (accountId.ValueKind == System.Text.Json.JsonValueKind.String ||
+                 accountId.ValueKind == System.Text.Json.JsonValueKind.Number))
+                _accountId = accountId.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? accountId.GetString()?.Trim() ?? string.Empty
+                    : accountId.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            if (document.RootElement.TryGetProperty("custom_name", out var customName) &&
+                customName.ValueKind == System.Text.Json.JsonValueKind.String)
+                _customName = customName.GetString()?.Trim() ?? string.Empty;
+
             _guildKnown = document.RootElement.TryGetProperty("guild_known", out var guildKnown) &&
                           guildKnown.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False &&
                           guildKnown.GetBoolean();
@@ -104,7 +118,28 @@ public sealed class AccountSession : INotifyPropertyChanged
 
     public string CaptureFileName => Path.GetFileName(CapturePath);
 
-    public string Name => Path.GetFileNameWithoutExtension(CapturePath);
+    public string AccountId => _accountId;
+
+    public string Name => string.IsNullOrWhiteSpace(CustomName)
+        ? (string.IsNullOrWhiteSpace(AccountId)
+            ? string.Empty
+            : AccountId)
+        : CustomName;
+
+    public string CustomName
+    {
+        get => _customName;
+        set
+        {
+            var next = value?.Trim() ?? string.Empty;
+            if (Set(ref _customName, next))
+            {
+                Raise(nameof(Name));
+                Raise(nameof(DisplayName));
+                PersistCustomName();
+            }
+        }
+    }
 
     public string DisplayName => Name +
         (IsConnected ? " (" + Localizer.Instance["DisplayConnected"] + ")"
@@ -207,6 +242,25 @@ public sealed class AccountSession : INotifyPropertyChanged
         catch
         {
             // The in-memory setting remains available even if the file cannot be updated.
+        }
+    }
+
+    public void PersistCustomName()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            if (string.IsNullOrEmpty(CustomName))
+                root.Remove("custom_name");
+            else
+                root["custom_name"] = CustomName;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
         }
     }
 

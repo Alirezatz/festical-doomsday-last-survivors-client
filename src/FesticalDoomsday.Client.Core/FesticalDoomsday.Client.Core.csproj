@@ -39,6 +39,7 @@
     <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanPayload.cs" Link="Models\AutoFarmPlanPayload.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmSettings.cs" Link="Models\AutoFarmSettings.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AccountSession.cs" Link="Models\AccountSession.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\AccountWorkspaceModel.cs" Link="Models\AccountWorkspaceModel.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\SidebarFilterRow.cs" Link="Models\SidebarFilterRow.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AllianceFilterItem.cs" Link="Models\AllianceFilterItem.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanSavedEventArgs.cs" Link="Models\AutoFarmPlanSavedEventArgs.cs" />
@@ -50,6 +51,7 @@
     <Compile Include="..\FesticalDoomsday.Client\Models\GuildActionResult.cs" Link="Models\GuildActionResult.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\TransportInfo.cs" Link="Models\TransportInfo.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\AccountStore.cs" Link="Services\AccountStore.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\AccountWorkspaceService.cs" Link="Services\AccountWorkspaceService.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\AllianceTechCatalog.cs" Link="Services\AllianceTechCatalog.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\AppLog.cs" Link="Services\AppLog.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\AutoFarmPlanStore.cs" Link="Services\AutoFarmPlanStore.cs" />

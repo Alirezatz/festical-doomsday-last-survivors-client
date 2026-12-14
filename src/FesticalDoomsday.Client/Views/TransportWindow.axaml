@@ -7,7 +7,7 @@
         Title="{loc:Loc Key=TransportTitle}"
         Width="600" Height="870"
         MinWidth="520" MinHeight="600"
-        SystemDecorations="None"
+        WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         Foreground="{StaticResource InkBrush}"
@@ -104,7 +104,7 @@
                         <TextBlock Classes="groupTitle" Text="{loc:Loc Key=TransportReceiver}" />
                         <Grid ColumnDefinitions="*,8,Auto">
                             <TextBox x:Name="TargetBox"
-                                     Watermark="{loc:Loc Key=TransportReceiverId}"
+                                     PlaceholderText="{loc:Loc Key=TransportReceiverId}"
                                      VerticalAlignment="Center"
                                      TextChanged="TargetBox_TextChanged" />
                             <Button Grid.Column="2" x:Name="CheckButton" Classes="secondary"

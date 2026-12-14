@@ -7,7 +7,7 @@
         Title="{loc:Loc Key=AutoFarmTitle}"
         Width="780" Height="920"
         MinWidth="680" MinHeight="640"
-        SystemDecorations="None"
+        WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         Foreground="{StaticResource InkBrush}"

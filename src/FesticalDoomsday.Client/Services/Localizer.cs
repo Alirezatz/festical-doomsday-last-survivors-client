@@ -52,6 +52,7 @@ public sealed class Localizer : INotifyPropertyChanged
         ["DisconnectAllBusy"] = ("Disconnecting…", "در حال قطع اتصال…"),
 
         ["AllianceGroup"] = ("Alliance", "اتحاد"),
+        ["GroupsLabel"] = ("Groups", "گروه‌ها"),
         ["AccountGroupLabel"] = ("Account group", "گروه اکانت"),
         ["AccountGroupAssign"] = ("Assign group", "اختصاص گروه"),
         ["AccountGroupRemove"] = ("Remove group", "حذف از گروه"),
@@ -308,6 +309,10 @@ public sealed class Localizer : INotifyPropertyChanged
         ["GrowUpTechWorking"] = ("Research: {0} → level {1}", "تحقیق: {0} → سطح {1}"),
         ["GrowUpHeroWorking"] = ("Hero: {0} → level {1}", "قهرمان: {0} → سطح {1}"),
 
+        ["AccountSettingsTitle"] = ("Account Settings", "تنظیمات اکانت"),
+        ["AccountNameLabel"] = ("Account name", "نام اکانت"),
+        ["AccountNamePlaceholder"] = ("Custom account name", "نام سفارشی اکانت"),
+        ["AccountSettingsTip"] = ("Configure automation settings for this account", "تنظیمات اتوماسیون این اکانت را پیکربندی کن"),
         ["HelpSpeedTitle"] = ("Help speed", "سرعت کمک"),
         ["HelpModeHuman"] = ("Human-like", "شبیه‌ساز انسانی"),
         ["HelpModeHumanTip"] = ("Human-like pacing when helping alliance members: about 2 s between assistance-list refreshes and 5 s between help sends",
