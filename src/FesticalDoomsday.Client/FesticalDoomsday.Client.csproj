@@ -57,6 +57,8 @@
   <ItemGroup>
     <Compile Remove="Backend\**\*.cs" />
     <Compile Remove="Models\AccountSession.cs" />
+    <Compile Remove="Models\SidebarFilterRow.cs" />
+    <Compile Remove="Models\AllianceFilterItem.cs" />
     <Compile Remove="Models\AutoFarmPlanSavedEventArgs.cs" />
     <Compile Remove="Models\AutoFarmPlanPayload.cs" />
     <Compile Remove="Models\AutoFarmRoster.cs" />

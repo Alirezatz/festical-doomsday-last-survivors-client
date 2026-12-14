@@ -246,7 +246,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        _ = ConnectAccountAsync(account, GetCustomServerHostForConnection());
+        var customServerHost = account.UseCustomServer && !string.IsNullOrWhiteSpace(account.CustomServerHost)
+            ? account.CustomServerHost
+            : null;
+        _ = ConnectAccountAsync(account, customServerHost);
     }
 
     private void AllianceTechDonateOne_Click(object? sender, RoutedEventArgs e)
@@ -2128,6 +2131,44 @@ public partial class MainWindow : Window
             account.IsSelected = !account.IsSelected;
         UpdateControls();
         UpdateConnectionStatus();
+    }
+
+    private void DirectLogin_Click(object? sender, RoutedEventArgs e) => OpenDirectLogin(null);
+
+    private async void OpenDirectLogin(AccountSession? account)
+    {
+        var context = DirectLogin.CreateContext(account?.CapturePath ?? string.Empty);
+        var window = new GpcDirectLoginWindow(context,
+            (message, level) => AddLog(message, level));
+        await window.ShowDialog(this);
+        if (window.Result is null)
+            return;
+
+        if (account is null)
+        {
+            try
+            {
+                AddAccountFile(window.Result.CapturePath, persist: true, randomizeDeviceId: false);
+                account = _accounts.FirstOrDefault(candidate =>
+                    string.Equals(candidate.CapturePath, window.Result.CapturePath, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception ex)
+            {
+                AddLog(Localize($"Direct login succeeded, but the account could not be added: {ex.Message}",
+                    $"ورود مستقیم موفق بود، اما اکانت اضافه نشد: {ex.Message}"), "error");
+                return;
+            }
+        }
+
+        if (account is not null)
+        {
+            account.MarkLoginValid();
+            account.PersistLoginStatus();
+        }
+
+        RefreshUi();
+        AddLog(Localize($"Direct login completed for {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)}.",
+            $"ورود مستقیم برای {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)} تکمیل شد."), "success");
     }
 
     private async void NewAccountMenu_Click(object? sender, RoutedEventArgs e)

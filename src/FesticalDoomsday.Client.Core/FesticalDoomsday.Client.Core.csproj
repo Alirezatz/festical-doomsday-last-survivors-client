@@ -39,6 +39,8 @@
     <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanPayload.cs" Link="Models\AutoFarmPlanPayload.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmSettings.cs" Link="Models\AutoFarmSettings.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AccountSession.cs" Link="Models\AccountSession.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\SidebarFilterRow.cs" Link="Models\SidebarFilterRow.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Models\AllianceFilterItem.cs" Link="Models\AllianceFilterItem.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanSavedEventArgs.cs" Link="Models\AutoFarmPlanSavedEventArgs.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmRoster.cs" Link="Models\AutoFarmRoster.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Models\BagStack.cs" Link="Models\BagStack.cs" />

@@ -180,7 +180,7 @@ internal sealed class LoginSessionRejectedException : InvalidOperationException
 /// carries an "account" id, which is the account JSON path supplied by the
 /// client. Ported from wpf_backend.py.
 /// </summary>
-internal sealed class BackendService : IDisposable
+public sealed class BackendService : IDisposable
 {
     // The alliance help modes selected by the UI. "human" keeps the
     // game-looking cadence, "fast" randomizes a short delay, and "instant"
@@ -984,7 +984,7 @@ internal sealed class BackendService : IDisposable
         return candidates;
     }
 
-    internal static string NormalizeCustomServerHost(string value)
+    public static string NormalizeCustomServerHost(string value)
     {
         if (string.IsNullOrWhiteSpace(value))
             throw new ArgumentException("Custom server host must be a non-empty hostname or IP address.");
