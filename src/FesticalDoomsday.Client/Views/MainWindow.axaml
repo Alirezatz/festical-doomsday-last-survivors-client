@@ -222,25 +222,25 @@
                     <RadioButton x:Name="HelpModeHumanButton" GroupName="AllianceHelpMode"
                                  Tag="human" IsChecked="True"
                                  Content="{loc:Loc Key=HelpModeHuman}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeHumanTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeHuman}" />
                     <RadioButton x:Name="HelpModeFastButton" GroupName="AllianceHelpMode"
                                  Tag="fast"
                                  Content="{loc:Loc Key=HelpModeFast}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeFastTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeFast}" />
                     <RadioButton x:Name="HelpModeInstantButton" GroupName="AllianceHelpMode"
                                  Tag="instant"
                                  Content="{loc:Loc Key=HelpModeInstant}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeInstantTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeInstant}" />
                     <RadioButton x:Name="HelpModeDisabledButton" GroupName="AllianceHelpMode"
                                  Tag="disabled"
                                  Content="{loc:Loc Key=HelpModeDisabled}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeDisabledTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeDisabled}" />
                 </StackPanel>
