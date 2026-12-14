@@ -1050,6 +1050,7 @@ public static class CatalogExtractors
         var payload = new JsonObject
         {
             ["source"] = "Doomsday: Last Survivors game config (hero, troop, world_resource, city_castle_lv, vip, troopequip_farm_lv, troopequip_farm_seed, workshop_vehicle)",
+            ["max_farm_node_resource_stock"] = 1_320_000,
             ["resource_types"] = resourceTypes,
             ["troops"] = ToArray(troops),
             ["heroes"] = ToArray(heroes),

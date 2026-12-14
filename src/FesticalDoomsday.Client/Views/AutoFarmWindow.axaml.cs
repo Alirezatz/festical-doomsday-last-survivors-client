@@ -225,6 +225,7 @@ public partial class AutoFarmWindow : Window
     private uint SlotCount() => FarmCatalog.MarchSlots(PlannedCastleLevel(), vipBonus: Plan.VipBonus);
 
     /// <summary>The load one march of this castle level can carry.</summary>
+
     private ulong MarchCapacity() => FarmCatalog.MarchCapacity(PlannedCastleLevel());
 
     private uint NodeLevelFor(AutoFarmSlotPlan plan)
@@ -300,13 +301,20 @@ public partial class AutoFarmWindow : Window
             owned, Plan.Slots, SlotCount(), troopId, excludeSlot);
     }
 
-    /// <summary>The most troops one march may take is the remaining amount in the shared army stack.</summary>
+    /// <summary>The approximate troop ceiling for the largest known farm node, never more than the stack still free.</summary>
     private ulong MaximumTroops(int slotIndex)
     {
         var slot = Plan.Slots[slotIndex];
         if (slot.TroopId == 0)
             return 0;
-        return TroopsStillFree(slot.TroopId, slotIndex);
+        var perUnit = FarmCatalog.LoadOf(slot.TroopId);
+        var free = TroopsStillFree(slot.TroopId, slotIndex);
+        if (perUnit == 0)
+            return free;
+        var estimatedStock = FarmCatalog.ApproximateMaxFarmNodeResourceStock;
+        var estimatedTroopLimit = estimatedStock / perUnit
+            + (estimatedStock % perUnit == 0 ? 0UL : 1UL);
+        return Math.Min(estimatedTroopLimit, free);
     }
 
     // ---- building the five slot cards --------------------------------------
@@ -713,11 +721,17 @@ public partial class AutoFarmWindow : Window
         {
             if (_account?.HasFarmRoster != true)
             {
-                // No roster yet: keep the saved count reachable and do not
-                // impose a castle-march capacity ceiling on the slider.
-                maximum = slot.TroopCount > uint.MaxValue
-                    ? (ulong)uint.MaxValue
-                    : Math.Max((ulong)uint.MaxValue, slot.TroopCount);
+                // No roster yet: use the approximate farm-node stock divided
+                // by unit load. The saved count itself must always be reachable.
+                var perUnit = FarmCatalog.LoadOf(slot.TroopId);
+                var estimatedStock = FarmCatalog.ApproximateMaxFarmNodeResourceStock;
+                var capacityLimit = perUnit > 0
+                    ? Math.Min(estimatedStock / perUnit
+                        + (estimatedStock % perUnit == 0 ? 0UL : 1UL), (ulong)uint.MaxValue)
+                    : (ulong)uint.MaxValue;
+                maximum = Math.Min(Math.Max(capacityLimit, slot.TroopCount), (ulong)uint.MaxValue);
+                if (maximum < slot.TroopCount)
+                    maximum = (ulong)uint.MaxValue;
             }
             else
             {
