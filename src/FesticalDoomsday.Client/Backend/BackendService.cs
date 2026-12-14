@@ -1354,6 +1354,18 @@ internal sealed class BackendService : IDisposable
         private const int ArmyBusyMarchErrorCode = 5043;
 
         /// <summary>
+        /// Research ids that gate the steel and oil nodes: the game's
+        /// <c>world_resource.RequestScience</c> column is 5001 for every steel
+        /// node and 5002 for every oil node (verified against the installed
+        /// client's <c>gameconfig_world_resource</c> bundle). The official
+        /// client hides/locks those nodes until the technology is researched;
+        /// the raw farm must filter them out instead of letting the server
+        /// reject the march.
+        /// </summary>
+        private const uint FarmScienceSteelTechId = 5001;
+        private const uint FarmScienceOilTechId = 5002;
+
+        /// <summary>
         /// How long a slot may stay quarantined after a dispatch whose server
         /// outcome is unknown (no create-march reply within 30 s, or no
         /// occupied sighting within the PendingConfirm TTL) while waiting for
@@ -1433,8 +1445,17 @@ internal sealed class BackendService : IDisposable
         /// the home evidence is missed; the evidence releases the slot
         /// immediately. Guarded by _farmLock.
         /// </summary>
-        private readonly Dictionary<int, (ulong MarchEntityId, ulong NodeEntityId, long X, long Y, DateTime SentAtUtc, DateTime BusyUntilUtc, double GatherSeconds)>
+        private readonly Dictionary<int, (ulong MarchEntityId, ulong NodeEntityId, long X, long Y, DateTime SentAtUtc, DateTime BusyUntilUtc, double GatherSeconds, ulong MarchIndex)>
             _farmMarchBusy = new();
+
+        /// <summary>
+        /// Server MarchIndex → farm slot, recorded at dispatch acceptance and
+        /// consumed by MarchRemoveNotice (0x2794). It outlives the busy gate
+        /// (which the home stop may already have released) so the server's
+        /// slot-free signal can still clear the ledger's walk-home hold.
+        /// Guarded by _farmLock.
+        /// </summary>
+        private readonly Dictionary<ulong, int> _farmMarchSlots = new();
 
         // ---- reward collection (alliance gifts / activities / shop) ----------
         private readonly object _giftStateLock = new();
@@ -1739,6 +1760,7 @@ internal sealed class BackendService : IDisposable
                     break;
                 case "farm_state":
                     EmitAutoFarmState();
+                    EmitFarmRoster();
                     break;
                 case "account_stats":
                     EmitAccountStats();
@@ -7029,9 +7051,21 @@ internal sealed class BackendService : IDisposable
                 }
             }
 
+            // Auto Farm and Auto Bounty cannot run together (different maps,
+            // same heroes/troops): starting the farm turns Bounty off first,
+            // releasing its claimed formation back to the farm. The reverse
+            // switch lives in SetBountyAuto.
+            if (plan.Enabled && _bountyAuto)
+            {
+                SetBountyAuto(false);
+                Log("Auto Bounty stopped because Auto Farm was turned on (the two use different maps); " +
+                    "its heroes/troops are released to the farm.", "warn");
+            }
+
+            bool planWasRunning;
             lock (_farmLock)
             {
-                var planWasRunning = _farmPlan is { Enabled: true };
+                planWasRunning = _farmPlan is { Enabled: true };
                 _farmPlan = plan;
                 // Only a fresh Start re-arms recalled slots. The panel re-sends
                 // the whole plan on every edit of a running farm, and that must
@@ -7052,6 +7086,12 @@ internal sealed class BackendService : IDisposable
             _farmWake.Set();
             if (!plan.Enabled)
             {
+                // Stopping a running farm brings every out march home: the
+                // recall is issued for all active slots at once and never
+                // waited on — the troops walk home on the server's time
+                // while the account stays stopped.
+                if (planWasRunning)
+                    RecallAllFarmMarchesOnStop();
                 EmitAutoFarmStatus("stopped");
                 return;
             }
@@ -7321,6 +7361,17 @@ internal sealed class BackendService : IDisposable
             {
                 if (_farmAutoCyclePending)
                     return;
+                // Never disconnect on top of an unknown dispatch outcome:
+                // the evidence that would resolve it (node sighting, home
+                // stop, march-time notice) only arrives while connected,
+                // and disconnecting would strand the slot in quarantine
+                // until the adoption path guesses on the next session.
+                if (plan.Slots.Where(slot => slot.Enabled && slot.Index < plan.SlotLimit)
+                        .Any(slot => IsFarmOutcomeUnknownLocked(slot.Index)))
+                {
+                    LogAutoDisconnectDecision("waiting: a slot's march outcome is unknown.");
+                    return;
+                }
                 foreach (var slot in plan.Slots.Where(slot => slot.Enabled && slot.Index < plan.SlotLimit))
                 {
                     if (!_farmTargets.TryGet(slot.Index, out var machine) || machine is null)
@@ -9290,6 +9341,22 @@ internal sealed class BackendService : IDisposable
             long castleX;
             long castleY;
             ulong regionId;
+            // Snapshot the research state before taking _farmLock (the tech
+            // table lives under _growUpLock; never nest the two). Unknown
+            // state (no AllTechNotice yet this session) must not filter —
+            // only a positively-known missing technology locks a node out.
+            bool techKnown;
+            Dictionary<uint, uint> techSnapshot;
+            lock (_growUpLock)
+            {
+                techKnown = _techKnown;
+                techSnapshot = new Dictionary<uint, uint>(_techLevels);
+            }
+            bool ScienceUnlocked(WorldEntity node) =>
+                !techKnown
+                || node.ResourceConfigId is not uint configId
+                || FarmCatalog.NodeByConfigId(configId) is not { RequestScience: > 0 } definition
+                || techSnapshot.GetValueOrDefault(definition.RequestScience) > 0;
             lock (_farmLock)
             {
                 castleX = _farmCastleX;
@@ -9347,11 +9414,34 @@ internal sealed class BackendService : IDisposable
                         "without home evidence; releasing the slot.", "debug");
                 }
 
+                // Server march-queue gate: the plan's SlotLimit is the
+                // castle/VIP queue the server enforces. Count every slot the
+                // server still holds a march for (busy gate or live target);
+                // dispatching into a full queue only earns a rejection. The
+                // MarchRemoveNotice (0x2794) releases entries the moment the
+                // server frees the slot, so this gate tracks the server
+                // rather than the walk-home estimate.
+                var queueLimit = _farmPlan?.SlotLimit ?? 0;
+                if (queueLimit > 0)
+                {
+                    var occupiedSlots = new HashSet<int>(_farmMarchBusy.Keys);
+                    occupiedSlots.UnionWith(_farmTargets.Targets.Select(active => active.Slot.Index));
+                    if (occupiedSlots.Count >= queueLimit && !occupiedSlots.Contains(slot.Index))
+                    {
+                        if (ShouldReportFarmIssue(slot.Index))
+                            EmitAutoFarmStatus("waiting_march_home", slot,
+                                detail: $"All {queueLimit} march slots are out; this dispatch waits for a server slot to free.");
+                        return;
+                    }
+                }
+
                 var used = _farmTargets.ExcludedIds(now);
                 // Level 0: the nearest node of the chosen resource type wins,
                 // whatever level the game spawned it at (levels 1-7 exist).
+                // Nodes whose RequestScience technology is not researched
+                // are locked by the game itself and never targeted.
                 target = FarmCatalog.NearestFreeNode(
-                    _farmNodes.Values, slot.Resource, level: 0, castleX, castleY, used);
+                    _farmNodes.Values, slot.Resource, level: 0, castleX, castleY, used, ScienceUnlocked);
                 if (target is not null && target.RemainingResource is null)
                     Log($"Auto Farm slot {slot.Index + 1}: no known-stock node matched; " +
                         $"targeting node {target.EntityId} with unknown remaining stock (config {target.ResourceConfigId} level {target.ResourceLevel}).",
@@ -9513,7 +9603,8 @@ internal sealed class BackendService : IDisposable
                 hero2?.Level ?? 0,
                 hero2?.Awakened ?? false,
                 troops,
-                specialVehicleId);
+                specialVehicleId,
+                hero1.SkinId, hero1.BattlePower, hero2?.SkinId ?? 0, hero2?.BattlePower ?? 0);
 
             // The plan no longer pins a node level (nearest node of the chosen
             // resource type wins), so the statuses report the real level of the
@@ -9654,14 +9745,26 @@ internal sealed class BackendService : IDisposable
                         _farmHumanSimDispatchAt.Remove(slot.Index);
                         farmTarget.MarchIndex = reply.MarchIndex;
                         farmTarget.MarchEntityId = reply.MarchEntityId;
+                        if (reply.MarchIndex != 0)
+                            _farmMarchSlots[reply.MarchIndex] = slot.Index;
                         if (reply.MarchEntityId != 0)
                             _farmMarchEntities[reply.MarchEntityId] = (slot.Index, DateTime.UtcNow);
                         var sentAt = DateTime.UtcNow;
+                        // Seed the march-speed prior from the troop table's
+                        // Speed (relative to the marchable median) so the
+                        // first busy bound uses this stack's pace, not a
+                        // fleet-wide guess; measured trips blend over it.
+                        if (_farmMarchSpeed <= 0)
+                        {
+                            var priorSpeed = FarmCatalog.CatalogInitialSpeed(slot.TroopId, FarmDefaultMarchSpeed);
+                            if (priorSpeed > 0)
+                                _farmMarchSpeed = priorSpeed;
+                        }
                         var gatherSeconds = EstimateFarmGatherSeconds(dispatchedSlot, target);
                         _farmMarchBusy[slot.Index] = (
                             reply.MarchEntityId, target.EntityId, target.X, target.Y, sentAt,
                             EstimateMarchBusyUntilLocked(sentAt, gatherSeconds, target.X, target.Y),
-                            gatherSeconds);
+                            gatherSeconds, reply.MarchIndex);
                     }
 
                     EmitAutoFarmStatus("sent", dispatchedSlot, target);
@@ -9800,7 +9903,7 @@ internal sealed class BackendService : IDisposable
                                 DateTime.UtcNow, busyAtNode.GatherSeconds, busyAtNode.X, busyAtNode.Y);
                             if (until > busyAtNode.BusyUntilUtc)
                                 _farmMarchBusy[atSlot] = (busyAtNode.MarchEntityId, busyAtNode.NodeEntityId,
-                                    busyAtNode.X, busyAtNode.Y, busyAtNode.SentAtUtc, until, busyAtNode.GatherSeconds);
+                                    busyAtNode.X, busyAtNode.Y, busyAtNode.SentAtUtc, until, busyAtNode.GatherSeconds, busyAtNode.MarchIndex);
                         }
                         break;
                     }
@@ -9869,12 +9972,7 @@ internal sealed class BackendService : IDisposable
                 return;
             try
             {
-                game.Send(Protocol.Pack(Protocol.Move, Protocol.Concat(
-                    Protocol.FVarint(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "MarchIndex", 1), marchIndex),
-                    Protocol.FMsg(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "Command", 2),
-                        Protocol.FVarint(Protocol.LayoutField("MarchCommand", "TargetType", 3), 3),
-                        Protocol.FVarint(Protocol.LayoutField("MarchCommand", "IsQuarter", 5), 1)),
-                    Protocol.FVarint(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "RegionId", 3), _farmRegionId))));
+                SendFarmMoveBack(game, _farmRegionId, marchIndex);
                 Log($"Auto Farm slot {slotIndex + 1}: the march was recalled; the slot stays paused until resumed.", "info");
                 EmitAutoFarmState();
             }
@@ -9883,6 +9981,86 @@ internal sealed class BackendService : IDisposable
             {
                 Log($"Auto Farm slot {slotIndex + 1}: the recall could not be sent: {exception.Message}", "warn");
             }
+        }
+
+        /// <summary>
+        /// The game's own MoveBack command (<c>0x2790</c>, TargetType 3)
+        /// addressed by the server-assigned march slot. Fire-and-forget: no
+        /// reply is awaited and the caller never waits for the walk home.
+        /// </summary>
+        private static void SendFarmMoveBack(GameClient game, ulong regionId, ulong marchIndex) =>
+            game.Send(Protocol.Pack(Protocol.Move, Protocol.Concat(
+                Protocol.FVarint(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "MarchIndex", 1), marchIndex),
+                Protocol.FMsg(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "Command", 2),
+                    Protocol.FVarint(Protocol.LayoutField("MarchCommand", "TargetType", 3), 3),
+                    Protocol.FVarint(Protocol.LayoutField("MarchCommand", "IsQuarter", 5), 1)),
+                Protocol.FVarint(Protocol.LayoutField("MsgCL2GSMarchCommandRequest", "RegionId", 3), regionId))));
+
+        /// <summary>
+        /// Recall every out march when the farm stops: each slot's
+        /// server-assigned MarchIndex (from its target machine, its busy
+        /// entry or the dispatch-time mapping — whichever survived) gets a
+        /// MoveBack and the slot is parked as recalled. The commands are
+        /// issued back-to-back without awaiting replies or home arrivals;
+        /// the troops come home on the server's schedule, and a fresh Start
+        /// re-arms the slots as usual.
+        /// </summary>
+        private void RecallAllFarmMarchesOnStop()
+        {
+            List<(int SlotIndex, ulong MarchIndex)> recalls;
+            ulong regionId;
+            lock (_farmLock)
+            {
+                var bySlot = new Dictionary<int, ulong>();
+                foreach (var machine in _farmTargets.Targets)
+                {
+                    if (machine.MarchIndex != 0)
+                        bySlot[machine.Slot.Index] = machine.MarchIndex;
+                }
+                foreach (var (slotIndex, busy) in _farmMarchBusy)
+                {
+                    if (busy.MarchIndex != 0 && !bySlot.ContainsKey(slotIndex))
+                        bySlot[slotIndex] = busy.MarchIndex;
+                }
+                foreach (var (marchIndex, slotIndex) in _farmMarchSlots)
+                {
+                    if (!bySlot.ContainsKey(slotIndex))
+                        bySlot[slotIndex] = marchIndex;
+                }
+
+                foreach (var slotIndex in bySlot.Keys)
+                    _farmRecalledSlots.Add(slotIndex);
+                recalls = bySlot
+                    .Select(pair => (pair.Key, pair.Value))
+                    .OrderBy(pair => pair.Key)
+                    .ToList();
+                regionId = _farmRegionId;
+            }
+
+            if (recalls.Count == 0)
+                return;
+
+            var game = _game;
+            var sent = 0;
+            foreach (var (slotIndex, marchIndex) in recalls)
+            {
+                if (game is null || regionId == 0)
+                    break;
+                try
+                {
+                    SendFarmMoveBack(game, regionId, marchIndex);
+                    sent++;
+                }
+                catch (Exception exception) when (exception is IOException or ObjectDisposedException
+                                                   or SocketException or InvalidOperationException)
+                {
+                    Log($"Auto Farm slot {slotIndex + 1}: the stop-recall could not be sent: {exception.Message}", "warn");
+                }
+            }
+
+            Log($"Auto Farm stopped: recall ordered for {sent} of {recalls.Count} marching slot(s); " +
+                "the troops are on their way home (not waited for).", "info");
+            EmitAutoFarmState();
         }
 
         /// <summary>Re-arm a recalled slot so the farm marches it out again.</summary>
@@ -10010,6 +10188,80 @@ internal sealed class BackendService : IDisposable
             });
         }
 
+        /// <summary>
+        /// Answer a <c>farm_state</c> request with the session roster the farm
+        /// panel needs (heroes with level/awaken/skin/power, troop stacks,
+        /// owned special vehicles, castle level and the steel/oil research
+        /// gates). The GUI reads the same state in-process; headless drivers
+        /// (the CLI) otherwise cannot build a valid farm plan blindly.
+        /// </summary>
+        private void EmitFarmRoster()
+        {
+            HeroRecord[] heroes;
+            TroopRecord[] troops;
+            uint[] specialVehicles;
+            bool specialVehiclesKnown;
+            lock (_bountyLock)
+            {
+                heroes = _heroes.ToArray();
+                troops = _troops.ToArray();
+                specialVehicles = _specialVehicles.OrderBy(id => id).ToArray();
+                specialVehiclesKnown = _specialVehiclesKnown;
+            }
+
+            uint castleLevel = 0;
+            lock (_cityGrowthLock)
+            {
+                castleLevel = _citySnapshot?.Buildings
+                    .FirstOrDefault(building => building.Type == CityGrowthPlanner.CastleBuildingType)?.Level ?? 0;
+            }
+
+            bool techKnown;
+            uint steelTech = 0, oilTech = 0;
+            lock (_growUpLock)
+            {
+                techKnown = _techKnown;
+                steelTech = _techLevels.GetValueOrDefault(FarmScienceSteelTechId);
+                oilTech = _techLevels.GetValueOrDefault(FarmScienceOilTechId);
+            }
+
+            var heroData = new JsonArray();
+            foreach (var hero in heroes)
+            {
+                heroData.Add(new JsonObject
+                {
+                    ["id"] = JsonValue.Create(hero.Id),
+                    ["level"] = JsonValue.Create(hero.Level),
+                    ["star"] = JsonValue.Create(hero.Star),
+                    ["awakened"] = hero.Awakened,
+                    ["skin_id"] = JsonValue.Create(hero.SkinId),
+                    ["battle_power"] = JsonValue.Create(hero.BattlePower)
+                });
+            }
+
+            var troopData = new JsonArray();
+            foreach (var troop in troops)
+            {
+                troopData.Add(new JsonObject
+                {
+                    ["id"] = JsonValue.Create(troop.Id),
+                    ["count"] = JsonValue.Create(troop.Count)
+                });
+            }
+
+            _emit("farm_roster", Id, new JsonObject
+            {
+                ["castle_level"] = castleLevel,
+                ["heroes"] = heroData,
+                ["troops"] = troopData,
+                ["special_vehicles"] = new JsonArray(specialVehicles.Select(id => (JsonNode)JsonValue.Create(id)).ToArray()),
+                ["special_vehicles_known"] = specialVehiclesKnown,
+                ["tech_known"] = techKnown,
+                ["tech_5001_steel"] = steelTech,
+                ["tech_5002_oil"] = oilTech
+            });
+        }
+
         private void HandleCreateMarchReply(byte[] body)
         {
             CreateMarchResult reply;
@@ -10024,6 +10276,152 @@ internal sealed class BackendService : IDisposable
             }
 
             _farmReplyGate.Enqueue(reply);
+        }
+
+        /// <summary>
+        /// <c>MsgGS2CLMarchRemoveNotice</c> (0x2794): the server frees the
+        /// march slot with this MarchIndex. That is conclusive home evidence
+        /// for whichever farm slot owns the index — release its busy gate
+        /// (and any unknown-outcome quarantine) immediately instead of
+        /// waiting out the estimated walk-home bound, which is exactly the
+        /// timer that used to keep slots parked for minutes after the army
+        /// was already home (and, when it expired early, fed 5017/5043).
+        /// </summary>
+        private void HandleMarchRemoveNotice(byte[] body)
+        {
+            ulong marchIndex;
+            try
+            {
+                marchIndex = Protocol.ParseMarchRemoveNotice(body);
+            }
+            catch (ProtocolError)
+            {
+                return;
+            }
+
+            if (marchIndex == 0)
+                return;
+
+            bool released = false;
+            lock (_farmLock)
+            {
+                // The dispatch-time mapping survives the busy gate (the home
+                // stop usually releases that first), so consult it before
+                // the busy table; fall back to the busy entry for marches
+                // dispatched before this session recorded a mapping.
+                int? mappedSlot = null;
+                if (_farmMarchSlots.TryGetValue(marchIndex, out var recordedSlot))
+                {
+                    mappedSlot = recordedSlot;
+                    _farmMarchSlots.Remove(marchIndex);
+                }
+                else
+                {
+                    var busySlot = _farmMarchBusy
+                        .FirstOrDefault(pair => pair.Value.MarchIndex == marchIndex).Key;
+                    if (_farmMarchBusy.TryGetValue(busySlot, out var busy) && busy.MarchIndex == marchIndex)
+                        mappedSlot = busySlot;
+                }
+
+                if (mappedSlot is { } slot)
+                {
+                    _farmMarchBusy.Remove(slot);
+                    ClearFarmOutcomeUnknownLocked(slot);
+                    // The ledger's walk-home hold is a separate gate checked
+                    // before the busy gate; a server-freed slot must clear
+                    // that too, or the slot stays parked on the estimate
+                    // long after the army is home. A rejection backoff is
+                    // deliberately left untouched.
+                    if (_farmTargets.CooldownKind(slot) == FarmCooldownKind.WalkHome)
+                        _farmTargets.ClearSlotCooldown(slot);
+                    released = true;
+                    Log($"Auto Farm slot {slot + 1}: server freed march slot {marchIndex}; the army is home.", "debug");
+                }
+            }
+
+            if (released)
+                _farmWake.Set();
+        }
+
+        /// <summary>
+        /// <c>MsgGS2CLStartMarchTimeDataNotice</c> (0x380B): the server's own
+        /// start/end times for a march entity. For a farm march this replaces
+        /// the estimated busy-until bound (gather estimate + travel + 5 min
+        /// margin) with the authoritative end time, and confirms the outcome
+        /// of a dispatch whose create-march reply never arrived.
+        /// </summary>
+        private void HandleStartMarchTimeDataNotice(byte[] body)
+        {
+            Protocol.StartMarchTimeData data;
+            try
+            {
+                data = Protocol.ParseStartMarchTimeDataNotice(body);
+            }
+            catch (ProtocolError)
+            {
+                return;
+            }
+
+            if (data.MarchEntityId == 0)
+                return;
+
+            var endUtc = FarmNoticeTimeToUtc(data.EndTime);
+            bool known = false;
+            lock (_farmLock)
+            {
+                var slot = _farmMarchBusy
+                    .FirstOrDefault(pair => pair.Value.MarchEntityId == data.MarchEntityId).Key;
+                var owned = _farmMarchBusy.TryGetValue(slot, out var busy) && busy.MarchEntityId == data.MarchEntityId;
+                if (!owned && _farmMarchEntities.TryGetValue(data.MarchEntityId, out var tracked))
+                {
+                    slot = tracked.Slot;
+                    owned = true;
+                }
+
+                if (owned)
+                {
+                    known = true;
+                    ClearFarmOutcomeUnknownLocked(slot);
+                    if (endUtc is { } pastEnd && pastEnd <= DateTime.UtcNow
+                        && _farmMarchBusy.ContainsKey(slot))
+                    {
+                        // The server's own end time has already passed: this
+                        // march is home whatever the estimates believed.
+                        _farmMarchBusy.Remove(slot);
+                        if (_farmTargets.CooldownKind(slot) == FarmCooldownKind.WalkHome)
+                            _farmTargets.ClearSlotCooldown(slot);
+                        Log($"Auto Farm slot {slot + 1}: server march end time already passed; the army is home.", "debug");
+                    }
+                    else if (endUtc is { } end && _farmMarchBusy.TryGetValue(slot, out var current)
+                        && end > DateTime.UtcNow && end < DateTime.UtcNow.AddHours(48)
+                        && end != current.BusyUntilUtc)
+                    {
+                        _farmMarchBusy[slot] = (current.MarchEntityId, current.NodeEntityId, current.X, current.Y,
+                            current.SentAtUtc, end, current.GatherSeconds, current.MarchIndex);
+                        Log($"Auto Farm slot {slot + 1}: server march end time {end.ToLocalTime():HH:mm:ss} now bounds the busy gate.", "debug");
+                    }
+                }
+            }
+
+            if (known)
+                _farmWake.Set();
+        }
+
+        /// <summary>Convert a server notice timestamp (unix seconds, or ms when it looks like ms) to UTC; null when implausible.</summary>
+        private static DateTime? FarmNoticeTimeToUtc(ulong value)
+        {
+            try
+            {
+                if (value is >= 1_000_000_000_000UL and < 4_102_444_800_000UL) // milliseconds
+                    return DateTimeOffset.FromUnixTimeMilliseconds((long)value).UtcDateTime;
+                if (value is >= 1_000_000_000UL and < 4_102_444_800UL) // seconds
+                    return DateTimeOffset.FromUnixTimeSeconds((long)value).UtcDateTime;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+            }
+
+            return null;
         }
 
         private void EmitTransportFailure(string reason, ulong targetId, string message)
@@ -10843,6 +11241,17 @@ internal sealed class BackendService : IDisposable
                 return;
             }
 
+            if (enabled.Value)
+            {
+                // Auto Bounty and Auto Farm cannot run together: they drive
+                // the account around two different maps and would fight over
+                // the same heroes, troops and view state. Turning Bounty on
+                // stops the farm first (recalling its marches home), so the
+                // armies are released to Bounty instead of being claimed by
+                // both. The reverse switch lives in SetAutoFarmPlan.
+                StopAutoFarmForBounty();
+            }
+
             _bountyAuto = enabled.Value;
             if (!enabled.Value)
             {
@@ -10871,6 +11280,36 @@ internal sealed class BackendService : IDisposable
             EnsureBountyWorker();
             EmitBountyState("scanning");
             Log("Bounty auto start enabled; scanning this account's Battle Royale state.");
+        }
+
+        /// <summary>
+        /// Stop a running Auto Farm on Bounty's behalf (the two features use
+        /// different maps and must never run at once) by re-entering the
+        /// normal plan-stop path with the current plan disabled: the worker
+        /// stops, every out march is recalled fire-and-forget, and the
+        /// stopped status reaches the panel. No-op when the farm is not running.
+        /// </summary>
+        private void StopAutoFarmForBounty()
+        {
+            AutoFarmPlanPayload? current;
+            lock (_farmLock)
+                current = _farmPlan;
+            if (current is not { Enabled: true })
+                return;
+
+            var stopped = new AutoFarmPlanPayload
+            {
+                Enabled = false,
+                SlotLimit = current.SlotLimit,
+                CastleLevel = current.CastleLevel,
+                HumanSimulate = current.HumanSimulate,
+                DeveloperMode = current.DeveloperMode,
+                AutoDisconnectNextFarm = false,
+                Slots = current.Slots
+            };
+            SetAutoFarmPlan(JsonSerializer.SerializeToElement(stopped));
+            Log("Auto Farm stopped because Auto Bounty was turned on (the two use different maps); " +
+                "its marches were recalled so the troops serve Bounty instead.", "warn");
         }
 
         private void EnsureBountyWorker()
@@ -11483,6 +11922,12 @@ internal sealed class BackendService : IDisposable
                     break;
                 case Protocol.CreateMarchReply:
                     HandleCreateMarchReply(body);
+                    break;
+                case Protocol.MarchRemoveNotice:
+                    HandleMarchRemoveNotice(body);
+                    break;
+                case Protocol.StartMarchTimeDataNotice:
+                    HandleStartMarchTimeDataNotice(body);
                     break;
                 case Protocol.IntoRegionNotice:
                     HandleIntoRegionNotice(body);
@@ -12333,6 +12778,7 @@ internal sealed class BackendService : IDisposable
                 _farmVehicleDisabledSlots.Clear();
                 _farmMarchEntities.Clear();
                 _farmMarchBusy.Clear();
+                _farmMarchSlots.Clear();
                 _farmHumanSimDispatchAt.Clear();
                 _farmHasCastlePosition = false;
                 _farmWaitingMapSinceUtc = DateTime.MinValue;
@@ -12652,6 +13098,7 @@ internal sealed class BackendService : IDisposable
                 _farmTargets.ClearExclusions();
                 _farmOutcomeUnknownSinceUtc.Clear();
                 _farmMarchBusy.Clear();
+                _farmMarchSlots.Clear();
                 _farmHumanSimDispatchAt.Clear();
                 _farmWaitingMapSinceUtc = DateTime.MinValue;
                 _farmMapUnknownReported = false;
@@ -12710,6 +13157,7 @@ internal sealed class BackendService : IDisposable
                 _farmTargets.ClearAll();
                 _farmOutcomeUnknownSinceUtc.Clear();
                 _farmMarchBusy.Clear();
+                _farmMarchSlots.Clear();
             }
 
             Disconnect();

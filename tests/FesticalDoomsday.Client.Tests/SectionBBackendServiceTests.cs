@@ -173,6 +173,115 @@ public class SectionBBackendServiceTests
     }
 
     [Fact]
+    public void StopRunningFarm_RecallsEveryActiveMarchWithoutWaiting()
+    {
+        var account = NewAccount();
+        try
+        {
+            SetField(account, "_farmPlan", EnabledPlan());
+
+            // One march known through its target machine, another only
+            // through the dispatch-time MarchIndex -> slot mapping (its busy
+            // gate already released). Stopping must recall both slots: the
+            // recall is issued fire-and-forget, never waited on, so this
+            // returns with the slots parked as recalled and no connection.
+            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var machine = ledger.Begin(0, 42, new AutoFarmSlotPayload { Index = 0 },
+                new WorldEntity { EntityId = 42, Kind = 103 }, DateTime.UtcNow);
+            machine.MarchIndex = 4;
+            var marchSlots = (Dictionary<ulong, int>)GetField(account, "_farmMarchSlots")!;
+            marchSlots[7] = 1;
+
+            Invoke(account, "SetAutoFarmPlan", PlanElement("""
+                {"enabled":false,"slot_limit":5,"slots":[
+                  {"index":0,"enabled":true,"resource":1,"node_level":1,
+                   "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
+                """));
+
+            Assert.Contains(0, Recalled(account));
+            Assert.Contains(1, Recalled(account));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void StopAlreadyStoppedFarm_DoesNotRecallAnything()
+    {
+        var account = NewAccount();
+        try
+        {
+            // Only the enabled -> disabled transition recalls; re-saving a
+            // stopped plan must not send MoveBack commands (and must not
+            // park slots) on its own.
+            var stopped = EnabledPlan();
+            stopped.Enabled = false;
+            SetField(account, "_farmPlan", stopped);
+            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            var machine = ledger.Begin(0, 42, new AutoFarmSlotPayload { Index = 0 },
+                new WorldEntity { EntityId = 42, Kind = 103 }, DateTime.UtcNow);
+            machine.MarchIndex = 4;
+
+            Invoke(account, "SetAutoFarmPlan", PlanElement("""
+                {"enabled":false,"slot_limit":5,"slots":[
+                  {"index":0,"enabled":true,"resource":1,"node_level":1,
+                   "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
+                """));
+
+            Assert.Empty(Recalled(account));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void StartingAutoFarm_TurnsAutoBountyOff()
+    {
+        var account = NewAccount();
+        try
+        {
+            SetField(account, "_bountyAuto", true);
+
+            Invoke(account, "SetAutoFarmPlan", PlanElement("""
+                {"enabled":true,"slot_limit":5,"slots":[
+                  {"index":0,"enabled":true,"resource":1,"node_level":1,
+                   "hero1":42,"vehicle_id":0,"troop_id":7,"troop_count":20,"target_percent":100}]}
+                """));
+
+            // The two features drive different maps over the same
+            // heroes/troops, so they must never run at once.
+            Assert.False((bool)GetField(account, "_bountyAuto")!);
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void StartingAutoBounty_StopsRunningAutoFarm()
+    {
+        var account = NewAccount();
+        try
+        {
+            SetField(account, "_farmPlan", EnabledPlan());
+
+            Invoke(account, "SetBountyAuto", true);
+
+            var plan = (AutoFarmPlanPayload)GetField(account, "_farmPlan")!;
+            Assert.False(plan.Enabled);
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
     public void SetAutoFarmPlan_NullSlotsIsInvalidPlanNotNullReference()
     {
         var account = NewAccount();

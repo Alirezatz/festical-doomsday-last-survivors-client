@@ -458,6 +458,10 @@ public sealed class HeroRecord
     public ulong Id { get; init; }
     public ulong Level { get; init; }
     public bool Awakened { get; init; }
+    /// <summary>Equipped hero skin id (HeroInfo field 22 in the 1.63 layout).</summary>
+    public ulong SkinId { get; init; }
+    /// <summary>Server-reported hero battle power (HeroInfo field 25 in the 1.63 layout).</summary>
+    public ulong BattlePower { get; init; }
     /// <summary>Total experience the hero has accumulated (HeroInfo field 5).</summary>
     public ulong Exp { get; init; }
     /// <summary>Server-recorded acquisition timestamp (HeroInfo field 9).</summary>
@@ -835,6 +839,10 @@ public static class Protocol
     public const ushort CarportVehicleAccessoriesNotice = 0x3255;
     public const ushort CarportBaseNotice = 0x3256;
     public const ushort Move = 0x2790;
+    /// <summary><c>MsgGS2CLMarchRemoveNotice</c>: the server frees a march slot (field 1 = MarchIndex). Authoritative "this army is home" signal.</summary>
+    public const ushort MarchRemoveNotice = 0x2794;
+    /// <summary><c>MsgGS2CLStartMarchTimeDataNotice</c>: per-march start/end times (field 2 = MarchEntityId, 4 = EndTime).</summary>
+    public const ushort StartMarchTimeDataNotice = 0x380B;
     public const ushort EntityStopMoveNotice = 0x2957;
     public const ushort MoveAck = 0x2791;
     public const ushort Login = 0x279F;
@@ -1863,7 +1871,9 @@ public static class Protocol
             Star = GetVarint(fields, LayoutField("HeroInfo", "Star", 3)),
             Exp = GetVarint(fields, LayoutField("HeroInfo", "Exp", 5)),
             CreateTime = GetVarint(fields, LayoutField("HeroInfo", "CreateTime", 9)),
-            Awakened = GetVarint(fields, LayoutField("HeroInfo", "IsAwaken", 18)) != 0
+            Awakened = GetVarint(fields, LayoutField("HeroInfo", "IsAwaken", 18)) != 0,
+            SkinId = GetVarint(fields, LayoutField("HeroInfo", "HeroSkinId", 22)),
+            BattlePower = GetVarint(fields, LayoutField("HeroInfo", "HeroBattlePower", 25))
         };
     }
 
@@ -3254,7 +3264,8 @@ public static class Protocol
     /// </summary>
     public static byte[] BuildCreateMarchRequest(long x, long y, ulong nodeId, ulong regionId,
         ulong hero1, ulong hero1Level, bool hero1Awakened, ulong hero2, ulong hero2Level,
-        bool hero2Awakened, IReadOnlyList<(uint TroopId, ulong Count)> troops, uint specialVehicleId = 0)
+        bool hero2Awakened, IReadOnlyList<(uint TroopId, ulong Count)> troops, uint specialVehicleId = 0,
+        ulong hero1SkinId = 0, ulong hero1Power = 0, ulong hero2SkinId = 0, ulong hero2Power = 0)
     {
         if (nodeId == 0)
             throw new ArgumentException("Target entity id must not be zero.", nameof(nodeId));
@@ -3271,19 +3282,25 @@ public static class Protocol
         if (troops is null || troops.Count == 0)
             throw new ArgumentException("At least one troop stack is required.", nameof(troops));
 
-        // ArmyData layout as captured from the game client: the awakened
-        // markers ride fields 3 and 5 in these captures.
+        // ArmyData layout (game client 1.63, ProtocolLayoutRegistry): the
+        // awakened markers are fields 5 (Hero1IsAwaken) and 7 (Hero2IsAwaken).
+        // The previous capture-copied mapping wrote them to fields 3 and 5,
+        // i.e. hero1's marker landed on InitTroops and hero2's on hero1's own
+        // awaken flag. Skin ids (23/24) and init battle powers (25/26) ride
+        // the same army the official client sends; zero values are omitted
+        // (proto3 defaults), so single-hero marches stay byte-identical apart
+        // from the corrected awaken fields.
         var army = new List<byte>();
         army.AddRange(FVarint(LayoutField("ArmyData", "Hero1", 1), hero1));
         if (hero2 != 0)
             army.AddRange(FVarint(LayoutField("ArmyData", "Hero2", 2), hero2));
-        if (hero1Awakened)
-            army.AddRange(FVarint(LayoutField("ArmyData", "InitTroops", 3), 1));
         army.AddRange(FVarint(LayoutField("ArmyData", "Hero1Level", 4), hero1Level));
-        if (hero2Awakened)
+        if (hero1Awakened)
             army.AddRange(FVarint(LayoutField("ArmyData", "Hero1IsAwaken", 5), 1));
         if (hero2 != 0)
             army.AddRange(FVarint(LayoutField("ArmyData", "Hero2Level", 6), hero2Level));
+        if (hero2Awakened)
+            army.AddRange(FVarint(LayoutField("ArmyData", "Hero2IsAwaken", 7), 1));
 
         foreach (var (troopId, count) in troops)
         {
@@ -3294,6 +3311,15 @@ public static class Protocol
                 FVarint(LayoutField("TroopData", "TroopId", 1), troopId),
                 FVarint(LayoutField("TroopData", "TroopUints", 2), count)));
         }
+
+        if (hero1SkinId != 0)
+            army.AddRange(FVarint(LayoutField("ArmyData", "Hero1SkinId", 23), hero1SkinId));
+        if (hero2 != 0 && hero2SkinId != 0)
+            army.AddRange(FVarint(LayoutField("ArmyData", "Hero2SkinId", 24), hero2SkinId));
+        if (hero1Power != 0)
+            army.AddRange(FVarint(LayoutField("ArmyData", "Hero1InitBattlePower", 25), hero1Power));
+        if (hero2 != 0 && hero2Power != 0)
+            army.AddRange(FVarint(LayoutField("ArmyData", "Hero2InitBattlePower", 26), hero2Power));
 
         var command = Concat(
             FMsg(LayoutField("MarchCommand", "Position", 2),
@@ -4565,6 +4591,37 @@ public static class Protocol
             EntityId = GetVarint(fields, LayoutField("MsgGS2CLEntityStopMoveNotice", "EntityId", 1)),
             X = x,
             Y = y
+        };
+    }
+
+    /// <summary>
+    /// The march slot freed by <c>MsgGS2CLMarchRemoveNotice</c> (0x2794):
+    /// the server's own "this army is home, the slot is reusable" signal,
+    /// matching the MarchIndex carried by the create-march reply.
+    /// </summary>
+    public static ulong ParseMarchRemoveNotice(byte[] body) =>
+        GetVarint(Parse(body), LayoutField("MsgGS2CLMarchRemoveNotice", "MarchIndex", 1));
+
+    /// <summary>
+    /// Decoded <c>MsgGS2CLStartMarchTimeDataNotice</c> (0x380B): the server's
+    /// own start/end timestamps for one march entity — the authoritative
+    /// busy-until bound the farm otherwise has to estimate.
+    /// </summary>
+    public sealed class StartMarchTimeData
+    {
+        public ulong MarchEntityId { get; init; }
+        public ulong StartTime { get; init; }
+        public ulong EndTime { get; init; }
+    }
+
+    public static StartMarchTimeData ParseStartMarchTimeDataNotice(byte[] body)
+    {
+        var fields = Parse(body);
+        return new StartMarchTimeData
+        {
+            MarchEntityId = GetVarint(fields, LayoutField("MsgGS2CLStartMarchTimeDataNotice", "MarchEntityId", 2)),
+            StartTime = GetVarint(fields, LayoutField("MsgGS2CLStartMarchTimeDataNotice", "StartTime", 3)),
+            EndTime = GetVarint(fields, LayoutField("MsgGS2CLStartMarchTimeDataNotice", "EndTime", 4))
         };
     }
 

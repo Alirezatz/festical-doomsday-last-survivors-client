@@ -21,6 +21,9 @@ public sealed class FarmTroopDefinition
     /// <summary>Seconds the game adds for marching this unit type.</summary>
     public uint Time { get; init; }
 
+    /// <summary>The unit's march speed in the troop table (690–1095 across the marchable rows). Relative speeds order marches; the farm scales them against the measured march speed.</summary>
+    public uint Speed { get; init; }
+
     public uint Power { get; init; }
 }
 
@@ -50,6 +53,13 @@ public sealed class FarmNodeDefinition
 
     /// <summary>Resources one hour of gathering takes out of it.</summary>
     public ulong Hourly { get; init; }
+
+    /// <summary>
+    /// The <c>world_resource.RequestScience</c> technology that unlocks this
+    /// node (5001 steel, 5002 oil; 0 = always available). The official client
+    /// locks such nodes until the technology is researched.
+    /// </summary>
+    public uint RequestScience { get; init; }
 }
 
 /// <summary>One Refinery seed: its config id and the ore item it refines into.</summary>
@@ -237,7 +247,8 @@ public static class FarmCatalog
     /// only narrows the match when it is greater than zero.
     /// </summary>
     public static WorldEntity? NearestFreeNode(IEnumerable<WorldEntity> entities, uint resourceType, uint level,
-        long x, long y, IReadOnlySet<ulong>? excludedEntityIds = null) =>
+        long x, long y, IReadOnlySet<ulong>? excludedEntityIds = null,
+        Func<WorldEntity, bool>? extraFilter = null) =>
         WorldNodeSelector.NearestFreeNode(
             entities,
             x,
@@ -245,8 +256,24 @@ public static class FarmCatalog
             entity => entity.ResourceConfigId is uint configId &&
                       NodeByConfigId(configId) is { } definition &&
                       definition.Type == resourceType &&
-                      (level == 0 || definition.Level == level),
+                      (level == 0 || definition.Level == level) &&
+                      (extraFilter?.Invoke(entity) ?? true),
             excludedEntityIds);
+
+    /// <summary>
+    /// Prior march speed (world units/s, Chebyshev) for a troop stack before
+    /// any trip is measured: the farm's safe default scaled by this stack's
+    /// catalog Speed relative to the marchable median (805). Real trips are
+    /// then learned and blended over this prior. Returns 0 for unknown units.
+    /// </summary>
+    public static double CatalogInitialSpeed(uint troopId, double fallback = 1000.0)
+    {
+        var speed = Troop(troopId)?.Speed ?? 0;
+        if (speed == 0)
+            return 0;
+        var scaled = fallback * speed / 805.0;
+        return Math.Clamp(scaled, 600.0, 1600.0);
+    }
 
     /// <summary>The highest farm level of a resource type; 0 when the type is unknown.</summary>
     public static uint MaxNodeLevel(uint resourceType)

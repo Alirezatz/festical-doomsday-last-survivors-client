@@ -856,11 +856,11 @@ public static class CatalogExtractors
             BundleTableReader.OneBundle(bundleDirectory, "gameconfig_workshop_vehicle_[0-9]*.ab"));
 
         foreach (var row in troopRows)
-            BundleTableReader.RequireFields(row, "troop", "Id", "Type", "Rank", "Series", "Capacity", "TimeCost", "Power");
+            BundleTableReader.RequireFields(row, "troop", "Id", "Type", "Rank", "Series", "Capacity", "TimeCost", "Power", "Speed");
         foreach (var row in heroRows)
             BundleTableReader.RequireFields(row, "hero", "HeroId", "HeroType", "HeroQuality");
         foreach (var row in nodeRows)
-            BundleTableReader.RequireFields(row, "world resource", "Id", "Type", "Level", "ResourceCount", "HourGet");
+            BundleTableReader.RequireFields(row, "world resource", "Id", "Type", "Level", "ResourceCount", "HourGet", "RequestScience");
         foreach (var row in castleRows)
             BundleTableReader.RequireFields(row, "city castle level", "CastleLv", "QueueNum", "TroopCapacity");
         foreach (var row in vipRows)
@@ -898,7 +898,8 @@ public static class CatalogExtractors
                 ["series"] = Int(row, "Series"),
                 ["load"] = Int(row, "Capacity"),
                 ["time"] = Int(row, "TimeCost"),
-                ["power"] = Int(row, "Power")
+                ["power"] = Int(row, "Power"),
+                ["speed"] = Int(row, "Speed")
             });
         }
 
@@ -944,7 +945,8 @@ public static class CatalogExtractors
                 ["type"] = Int(row, "Type"),
                 ["level"] = Int(row, "Level"),
                 ["stock"] = Int(row, "ResourceCount"),
-                ["hourly"] = Int(row, "HourGet")
+                ["hourly"] = Int(row, "HourGet"),
+                ["requestScience"] = Int(row, "RequestScience")
             });
         }
 

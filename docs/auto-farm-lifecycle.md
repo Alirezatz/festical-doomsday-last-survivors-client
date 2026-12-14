@@ -113,6 +113,24 @@ means "bring the troops home". Recalled slots are still reconciled, so the
 return home is detected (the march resolves, the card flips to Resume), and a
 fresh Start/Stop re-arms every recalled slot.
 
+**Stopping the farm recalls everything, without waiting.** When a running
+plan transitions enabled → disabled, every out march (target machine, busy
+entry or dispatch-time MarchIndex mapping) is parked as recalled and issued
+its MoveBack back-to-back, fire-and-forget — no reply is awaited and the
+return walk is never blocked on; the troops come home on the server's
+schedule while the account stays stopped. Re-saving an already-stopped plan
+recalls nothing (only the transition counts).
+
+**Auto Farm and Auto Bounty are mutually exclusive.** The two features drive
+the account around different maps over the same heroes/troops, so they must
+never run together: starting Auto Farm turns Auto Bounty off (its claimed
+formation is released to the farm), and starting Auto Bounty stops a running
+Auto Farm through the normal stop path (worker stop + fire-and-forget recall
+of every march), so the armies serve Bounty instead. The switch is enforced
+in the backend (`SetAutoFarmPlan`/`SetBountyAuto`), covering both frontends
+and the CLI; the panel state follows from the emitted `bounty_state` /
+`farm_status` events.
+
 ## The panel snapshot (`farm_state`)
 
 The Auto Farm window asks the backend for a `farm_state` snapshot when it opens
@@ -265,3 +283,57 @@ march (`0x285e` move path → `0x2957` stop at the node → `0x2bd6` out-station
    slot probes with a fresh dispatch (guarded by the existing 5017/5043
    rejection ladders) and resumes farming on its own. Only a user Stop stops
    a slot now, and the dead fleet-wide `_farmMarchOutcomeUnknown` flag is gone.
+
+## Server-authoritative march lifecycle (2026-12-14, steam account, 5 slots × 5 troops)
+
+Two server notices the farm previously ignored are now first-class signals,
+verified live against the installed client (1.63):
+
+- **`0x2794 MarchRemoveNotice {MarchIndex}`** — the server frees a march
+  slot. The farm records `MarchIndex → slot` at dispatch acceptance (the
+  mapping deliberately outlives the busy gate, which the home stop usually
+  releases first) and, on this notice, clears the slot's busy gate, its
+  unknown-outcome quarantine and its ledger walk-home hold (a rejection
+  backoff is left untouched). Live: 23 server releases consumed in a
+  5.6-minute window, zero server rejections.
+- **`0x380B StartMarchTimeDataNotice {MarchEntityId, StartTime, EndTime}`** —
+  the server's own march end time replaces the estimated busy-until bound
+  when it arrives (seconds or ms); an already-passed end time is treated as
+  conclusive home evidence. (Not observed being pushed for gather marches
+  in the verification sessions; the handler is inert until it appears.)
+
+Dispatch-time changes that landed with the same pass:
+
+- **ArmyData corrected to the 1.63 layout**: awakened markers are fields 5
+  (`Hero1IsAwaken`) and 7 (`Hero2IsAwaken`) — the old builder wrote them to
+  fields 3 and 5. Equipped skin ids (23/24) and init battle powers (25/26)
+  from `HeroInfo` (fields 22/25) are now sent when non-zero.
+- **Science-gated nodes are never targeted when the technology is known to
+  be unresearched**: `world_resource.RequestScience` (steel 5001, oil 5002)
+  is carried in the farm catalog and checked against the session's
+  `AllTechNotice` state; unknown tech state does not filter.
+- **March-speed prior from the troop table**: the first busy bound of a
+  session scales the safe default by the launching stack's catalog `Speed`
+  relative to the marchable median (805); measured trips still blend over it.
+- **Queue gate**: a dispatch is skipped locally (no server rejection spent)
+  while every plan slot is occupied by a live target or a busy march.
+- **Auto-disconnect guard**: the auto-disconnect cycle never fires while a
+  slot's dispatch outcome is unknown — the resolving evidence only arrives
+  while connected.
+- **`farm_roster` event**: `farm_state` now also emits the session roster
+  (heroes/troops/special vehicles/castle/tech gates) so headless drivers
+  can build valid plans.
+
+Live comparison on the steam account (castle 25, both farm technologies
+researched, 5 slots × 5 troops of stack 111, food): baseline (pre-change
+build) 27 accepted / 0 rejected / 5 walk-home blocks in 5.6 min; final
+build 28 accepted / 0 rejected / 4 walk-home blocks in the same window
+with 23 `MarchRemoveNotice` releases consumed, and 48 accepted / 0
+rejected in a 10.4-minute run (≈4.6–5.0 accepted/min throughout — the
+cycle is travel-bound at this scale, and this account's gentle config
+produces no server rejections even unpatched; the structural win is that
+slot release is now server-driven instead of estimate-driven, and the
+5017/5043-prone paths are gated locally). A further 10-minute run was cut
+short at ~3.5 minutes of farming when the account was opened in the GUI
+(single-session login invalidated the test session): 19 accepted /
+0 rejected up to the cut.

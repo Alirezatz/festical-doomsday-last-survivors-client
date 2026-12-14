@@ -1175,6 +1175,89 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void CreateMarchRequest_AwakenedMarkersUseFields5And7Not3()
+    {
+        var troops = new List<(uint TroopId, ulong Count)> { (111, 100) };
+
+        // Both heroes awakened: ArmyData must carry Hero1IsAwaken (5) and
+        // Hero2IsAwaken (7) — never field 3 (InitTroops), which the old
+        // capture-copied builder used for hero1 and field 5 for hero2.
+        var frame = Assert.Single(new Protocol.FrameReader().Feed(
+            Protocol.BuildCreateMarchRequest(1000, 2000, 555, 77, 1001, 10, true, 1002, 9, true, troops)));
+        var armyField = Assert.Single(Protocol.Parse(frame.Body), field => field.Number == 2);
+        var army = Protocol.Parse(armyField.Data);
+        Assert.Contains(army, field => field.Number == 5 && field.Varint == 1);
+        Assert.Contains(army, field => field.Number == 7 && field.Varint == 1);
+        Assert.DoesNotContain(army, field => field.Number == 3);
+
+        // Only hero2 awakened: field 5 (hero1's flag) must stay unset.
+        var hero2Only = Assert.Single(new Protocol.FrameReader().Feed(
+            Protocol.BuildCreateMarchRequest(1000, 2000, 555, 77, 1001, 10, false, 1002, 9, true, troops)));
+        var army2Field = Assert.Single(Protocol.Parse(hero2Only.Body), field => field.Number == 2);
+        var army2 = Protocol.Parse(army2Field.Data);
+        Assert.Contains(army2, field => field.Number == 7 && field.Varint == 1);
+        Assert.DoesNotContain(army2, field => field.Number == 5);
+    }
+
+    [Fact]
+    public void CreateMarchRequest_SkinAndPowerFieldsOnlyWhenPresent()
+    {
+        var troops = new List<(uint TroopId, ulong Count)> { (111, 100) };
+
+        var plain = Assert.Single(new Protocol.FrameReader().Feed(
+            Protocol.BuildCreateMarchRequest(1000, 2000, 555, 77, 1001, 10, false, 1002, 9, false, troops)));
+        var plainArmy = Protocol.Parse(Assert.Single(Protocol.Parse(plain.Body), field => field.Number == 2).Data);
+        Assert.DoesNotContain(plainArmy, field => field.Number is 23 or 24 or 25 or 26);
+
+        var dressed = Assert.Single(new Protocol.FrameReader().Feed(
+            Protocol.BuildCreateMarchRequest(1000, 2000, 555, 77, 1001, 10, false, 1002, 9, false, troops,
+                specialVehicleId: 0, hero1SkinId: 7001, hero1Power: 123456, hero2SkinId: 7002, hero2Power: 654321)));
+        var dressedArmy = Protocol.Parse(Assert.Single(Protocol.Parse(dressed.Body), field => field.Number == 2).Data);
+        Assert.Equal(7001UL, Assert.Single(dressedArmy, field => field.Number == 23).Varint);
+        Assert.Equal(7002UL, Assert.Single(dressedArmy, field => field.Number == 24).Varint);
+        Assert.Equal(123456UL, Assert.Single(dressedArmy, field => field.Number == 25).Varint);
+        Assert.Equal(654321UL, Assert.Single(dressedArmy, field => field.Number == 26).Varint);
+    }
+
+    [Fact]
+    public void ParseMarchLifecycleNotices_DecodeSlotAndTimes()
+    {
+        var removeBody = Protocol.Concat(
+            Protocol.FVarint(1, 4),
+            Protocol.FVarint(2, 77));
+        Assert.Equal(4UL, Protocol.ParseMarchRemoveNotice(removeBody));
+
+        var startBody = Protocol.Concat(
+            Protocol.FVarint(1, 77),
+            Protocol.FVarint(2, 909090),
+            Protocol.FVarint(3, 1_700_000_100),
+            Protocol.FVarint(4, 1_700_000_460));
+        var parsed = Protocol.ParseStartMarchTimeDataNotice(startBody);
+        Assert.Equal(909090UL, parsed.MarchEntityId);
+        Assert.Equal(1_700_000_100UL, parsed.StartTime);
+        Assert.Equal(1_700_000_460UL, parsed.EndTime);
+    }
+
+    [Fact]
+    public void FarmCatalog_CarriesNodeScienceGatesAndTroopSpeeds()
+    {
+        // world_resource.RequestScience: steel needs tech 5001, oil 5002,
+        // food/wood are always available (game client 1.63 tables).
+        Assert.All(FarmCatalog.NodesOf(FarmCatalog.FoodType), node => Assert.Equal(0u, node.RequestScience));
+        Assert.All(FarmCatalog.NodesOf(FarmCatalog.WoodType), node => Assert.Equal(0u, node.RequestScience));
+        Assert.All(FarmCatalog.NodesOf(FarmCatalog.SteelType), node => Assert.Equal(5001u, node.RequestScience));
+        Assert.All(FarmCatalog.NodesOf(FarmCatalog.OilType), node => Assert.Equal(5002u, node.RequestScience));
+
+        // Troop 111 (the common rank-4 infantry) marches at Speed 760 in the
+        // game table; the speed prior scales the safe default by Speed/805.
+        Assert.Equal(760u, FarmCatalog.Troop(111)?.Speed);
+        var prior = FarmCatalog.CatalogInitialSpeed(111);
+        Assert.InRange(prior, 600.0, 1600.0);
+        Assert.True(prior < 1000.0, "a below-median stack must start from a slower prior than the default");
+        Assert.Equal(0.0, FarmCatalog.CatalogInitialSpeed(999999));
+    }
+
+    [Fact]
     public void CreateMarchRequest_SpecialVehicleIsScalarField6OnlyWhenOwned()
     {
         var troops = new List<(uint TroopId, ulong Count)> { (111, 100) };

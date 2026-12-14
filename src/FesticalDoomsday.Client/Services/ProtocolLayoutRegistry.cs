@@ -213,6 +213,14 @@ public static class ProtocolLayoutRegistry
             {
                 ["MarchIndex"] = 1, ["EntityId"] = 3
             },
+            ["MsgGS2CLMarchRemoveNotice"] = new Dictionary<string, int>
+            {
+                ["MarchIndex"] = 1, ["RegionId"] = 2
+            },
+            ["MsgGS2CLStartMarchTimeDataNotice"] = new Dictionary<string, int>
+            {
+                ["RegionId"] = 1, ["MarchEntityId"] = 2, ["StartTime"] = 3, ["EndTime"] = 4
+            },
             ["MsgCL2GSCreateMarchRequest"] = new Dictionary<string, int>
             {
                 ["Command"] = 1, ["Army"] = 2, ["RegionId"] = 3, ["VehicleId"] = 6
@@ -399,7 +407,7 @@ public static class ProtocolLayoutRegistry
             {
                 ["OnlineInfo"] = 1, ["FarmInfo"] = 2, ["GsData"] = 3
             },
-            ["ArmyData"] = new Dictionary<string, int> { ["Hero1"] = 1, ["Hero2"] = 2, ["InitTroops"] = 3, ["Hero1Level"] = 4, ["Hero1IsAwaken"] = 5, ["Hero2Level"] = 6, ["CurrentTroops"] = 8 },
+            ["ArmyData"] = new Dictionary<string, int> { ["Hero1"] = 1, ["Hero2"] = 2, ["InitTroops"] = 3, ["Hero1Level"] = 4, ["Hero1IsAwaken"] = 5, ["Hero2Level"] = 6, ["Hero2IsAwaken"] = 7, ["CurrentTroops"] = 8, ["Hero1SkinId"] = 23, ["Hero2SkinId"] = 24, ["Hero1InitBattlePower"] = 25, ["Hero2InitBattlePower"] = 26 },
             ["ArmyDataClientInitTroops"] = new Dictionary<string, int> { ["InitTroops"] = 1 },
             ["BuildQueueInfo"] = new Dictionary<string, int> { ["Works"] = 1, ["OnceOpenSecond"] = 2 },
             ["BuildWorkInfo"] = new Dictionary<string, int>
@@ -416,7 +424,7 @@ public static class ProtocolLayoutRegistry
             ["GuildBriefData"] = new Dictionary<string, int> { ["GuildId"] = 1, ["Name"] = 2, ["ShortName"] = 3 },
             ["GuildGiftData"] = new Dictionary<string, int> { ["GuildGiftInfos"] = 2, ["NormalGiftInfos"] = 3, ["RareGiftInfos"] = 4 },
             ["GuildSearchCondition"] = new Dictionary<string, int> { ["RangeType"] = 1, ["Name"] = 3 },
-            ["HeroInfo"] = new Dictionary<string, int> { ["HeroId"] = 1, ["HeroLv"] = 2, ["Star"] = 3, ["Exp"] = 5, ["CreateTime"] = 9, ["IsAwaken"] = 18 },
+            ["HeroInfo"] = new Dictionary<string, int> { ["HeroId"] = 1, ["HeroLv"] = 2, ["Star"] = 3, ["Exp"] = 5, ["CreateTime"] = 9, ["IsAwaken"] = 18, ["HeroSkinId"] = 22, ["HeroBattlePower"] = 25 },
             ["TechInfoData"] = new Dictionary<string, int> { ["TechId"] = 1, ["Level"] = 3, ["LastSwitchTime"] = 4 },
             ["ReserchWorkInfo"] = new Dictionary<string, int> { ["TechId"] = 1, ["StartTime"] = 3, ["EndTime"] = 4, ["WorkTimeLength"] = 5, ["Ress"] = 6 },
             ["ItemInfo"] = new Dictionary<string, int> { ["ItemId"] = 1, ["Count"] = 2 },
