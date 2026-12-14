@@ -110,15 +110,17 @@
             </Grid>
         </Grid>
 
-        <!-- ===== start/stop: the one button, under the scrolling cards ===== -->
+        <!-- ===== save: the one button, under the scrolling cards. This panel
+             only edits the army list; starting the farm is the toolbar
+             Start AutoFarm toggle's job. ===== -->
         <Border Grid.Row="4" Background="{StaticResource CardGradientBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                 CornerRadius="14" Padding="14,11">
             <Grid ColumnDefinitions="*,10,Auto">
                 <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap"
                            FontSize="12" Foreground="{StaticResource MutedStrongBrush}" />
-                <Button Grid.Column="2" x:Name="StartButton" MinWidth="140" Click="Start_Click"
-                        AutomationProperties.Name="{loc:Loc Key=AutoFarmStart}" />
+                <Button Grid.Column="2" x:Name="SaveButton" MinWidth="140" Click="Save_Click"
+                        AutomationProperties.Name="{loc:Loc Key=AutoFarmSave}" />
             </Grid>
         </Border>
     </Grid>

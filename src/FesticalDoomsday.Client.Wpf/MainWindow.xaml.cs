@@ -44,6 +44,7 @@ public partial class MainWindow : Window
     private bool _guildAction;
     private bool _autoBounty;
     private bool _autoRefinery;
+    private bool _autoFarmEnabled;
 
     /// <summary>All Refinery steps on — the mode the toolbar Auto Refinery toggle starts.</summary>
     private const string DefaultRefineryMode = "plant=1;harvest=1;levelup=1";
@@ -196,7 +197,15 @@ public partial class MainWindow : Window
             AccountStore.AssignRandomDeviceId(path, AccountStore.CollectAssignedDeviceIds(_accounts));
 
         var account = new AccountSession(path);
-        _planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm);
+        if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
+        {
+            // Legacy plans were stored enabled; under the new model a
+            // stored list is a ready template — running is decided by the
+            // toolbar Start AutoFarm toggle, never by the file alone.
+            account.AutoFarm.Enabled = false;
+            account.FarmPlanSaved = account.FarmHasCompleteSlot;
+            account.RefreshFarmChip();
+        }
         _accounts.Add(account);
         if (persist)
             _store.Save(_accounts);
@@ -239,6 +248,8 @@ public partial class MainWindow : Window
         AutoBountyButton.IsEnabled = _accounts.Count > 0 && !IsBusy;
         AutoRefineryButton.Content = Localizer.Instance[_autoRefinery ? "AutoRefineryOn" : "AutoRefinery"];
         AutoRefineryButton.IsEnabled = _accounts.Count > 0 && !IsBusy;
+        StartAutoFarmButton.Content = Localizer.Instance[_autoFarmEnabled ? "StartAutoFarmOn" : "StartAutoFarm"];
+        StartAutoFarmButton.IsEnabled = _accounts.Count > 0 && !IsBusy;
         AccountCards.IsEnabled = !(_bulkConnect || _disconnecting || _guildAction);
         StatusLine.Text = _statusMessage.Length > 0 ? _statusMessage : _accounts.Count == 0
             ? Text("Add account JSON files to get started.", "برای شروع، فایل JSON اکانت‌ها را اضافه کن.")
@@ -710,12 +721,14 @@ public partial class MainWindow : Window
         Send(account, new { action = "account_stats", account = account.CapturePath });
     }
 
+    private void AutoFarmChip_Click(object sender, System.Windows.Input.MouseButtonEventArgs e) => AutoFarm_Click(sender, e);
+
     private void AutoFarm_Click(object sender, RoutedEventArgs e)
     {
-        if (IsBusy || sender is not Button { Tag: AccountSession account })
+        if (IsBusy || sender is not FrameworkElement { Tag: AccountSession account })
             return;
         var window = new AutoFarmWindow(account);
-        window.PlanSaved += (_, args) => SaveFarmPlan(account, args);
+        window.PlanSaved += (_, args) => SaveFarmPlan(account, args, requireReady: true);
         window.FarmActionRequested += command => Send(account, new
         {
             action = command.Action,
@@ -789,7 +802,7 @@ public partial class MainWindow : Window
         window.Show();
     }
 
-    private void SaveFarmPlan(AccountSession account, AutoFarmPlanSavedEventArgs? result = null)
+    private void SaveFarmPlan(AccountSession account, AutoFarmPlanSavedEventArgs? result = null, bool requireReady = false)
     {
         try
         {
@@ -885,11 +898,13 @@ public partial class MainWindow : Window
                     }
                     configuredSlots++;
                 }
-                if (settings.Enabled && configuredSlots == 0)
+                if (requireReady && configuredSlots == 0)
                     throw new InvalidOperationException("Enable at least one configured Auto Farm slot before starting the farm.");
                 payload = new AutoFarmPlanPayload
                 {
-                    Enabled = settings.Enabled,
+                    // The stored list is a template; only the toolbar Start
+                    // AutoFarm toggle decides whether this send runs it.
+                    Enabled = _autoFarmEnabled && configuredSlots > 0,
                     SlotLimit = slotLimit,
                     CastleLevel = castle,
                     HumanSimulate = settings.HumanSimulate,
@@ -910,7 +925,12 @@ public partial class MainWindow : Window
                     }).ToList()
                 };
             }
+            // Persist the template disabled; FarmPlanSaved is what marks the
+            // card chip ready, and the toggle above decides live sends.
+            account.AutoFarm.Enabled = false;
             _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
+            account.FarmPlanSaved = account.FarmHasCompleteSlot;
+            account.RefreshFarmChip();
             if (payload is not null && !Send(account, new { action = "farm_plan", account = account.CapturePath, plan = payload }))
             {
                 var warning = Text("The plan was saved, but could not be sent to the backend.",
@@ -927,9 +947,11 @@ public partial class MainWindow : Window
             if (result is not null)
             {
                 result.ResultLevel = "success";
-                result.ResultMessage = account.IsConnected
-                    ? Localizer.Instance[account.AutoFarm.Enabled ? "AutoFarmSaved" : "AutoFarmSavedOff"]
-                    : Localizer.Instance["AutoFarmOffline"];
+                result.ResultMessage = !account.IsConnected
+                    ? Localizer.Instance["AutoFarmOffline"]
+                    : _autoFarmEnabled && payload?.Enabled == true
+                        ? Localizer.Instance["AutoFarmSaved"]
+                        : Localizer.Instance["AutoFarmSavedTemplate"];
             }
         }
         catch (Exception ex)
@@ -2049,8 +2071,44 @@ public partial class MainWindow : Window
 
     private void SendFarmPlanIfEnabled(AccountSession account)
     {
-        if (account.AutoFarm.Enabled)
+        // Connect-time pickup for the toolbar toggle: a ready account farms
+        // with its saved list as soon as it connects.
+        if (_autoFarmEnabled && account.FarmReady && account.IsConnected)
             SaveFarmPlan(account);
+    }
+
+    private void StartAutoFarm_Click(object sender, RoutedEventArgs e)
+    {
+        if (_accounts.Count == 0)
+            return;
+        _autoFarmEnabled = !_autoFarmEnabled;
+
+        if (_autoFarmEnabled)
+        {
+            var sent = 0;
+            foreach (var account in _accounts.Where(a => a.IsConnected && a.FarmReady && !a.FarmRunning))
+            {
+                SaveFarmPlan(account);
+                sent++;
+            }
+
+            AddLog(sent == 0
+                ? Text("Start AutoFarm on; no connected account has a saved army list yet — ready accounts start automatically when they connect.",
+                    "شروع فارم خودکار روشن؛ هنوز هیچ اکانت متصلی لیست ارتش ذخیره‌شده ندارد — اکانت‌های آماده پس از اتصال خودکار شروع می‌شوند.")
+                : Text($"Auto Farm started on {sent} connected account(s) with a saved army list.",
+                    $"فارم خودکار روی {sent} اکانت متصل با لیست ارتش ذخیره‌شده شروع شد."),
+                sent == 0 ? "warn" : "info");
+        }
+        else
+        {
+            foreach (var account in _accounts.Where(a => a.IsConnected && a.FarmRunning))
+                SaveFarmPlan(account);
+
+            AddLog(Text("Auto Farm off; running farms were stopped.",
+                "فارم خودکار خاموش شد؛ فارم‌های در حال اجرا متوقف شدند."), "info");
+        }
+
+        RefreshUi();
     }
 
     private static string? ReadString(JsonElement element, string property) =>

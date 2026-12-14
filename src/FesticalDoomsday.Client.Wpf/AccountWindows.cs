@@ -938,7 +938,6 @@ public sealed class AutoFarmWindow : AccountWindow
     private readonly CheckBox _vipBonus;
     private readonly TextBlock _title = new();
     private readonly TextBlock _castleLabel = new();
-    private readonly CheckBox _enabled;
     private readonly CheckBox _human;
     private readonly CheckBox _autoDisconnect;
     private readonly CheckBox _developer;
@@ -959,18 +958,6 @@ public sealed class AutoFarmWindow : AccountWindow
         _title.Foreground = (Brush)Application.Current.FindResource("InkBrush");
         header.Children.Add(_title);
         var toggles = new WrapPanel { Margin = new Thickness(0, 10, 0, 12) };
-        _enabled = new CheckBox { Content = Localizer.Instance[account.AutoFarm.Enabled ? "AutoFarmToggleOn" : "AutoFarmToggleOff"], IsChecked = account.AutoFarm.Enabled, Margin = new Thickness(0, 0, 16, 0) };
-        _enabled.Checked += (_, _) =>
-        {
-            account.AutoFarm.Enabled = true;
-            _enabled.Content = Localizer.Instance["AutoFarmToggleOn"];
-        };
-        _enabled.Unchecked += (_, _) =>
-        {
-            account.AutoFarm.Enabled = false;
-            _enabled.Content = Localizer.Instance["AutoFarmToggleOff"];
-        };
-        toggles.Children.Add(_enabled);
         _human = new CheckBox { Content = Localizer.Instance["AutoFarmHumanSimulate"], IsChecked = account.AutoFarm.HumanSimulate, Margin = new Thickness(0, 0, 16, 0) };
         _human.Checked += (_, _) => account.AutoFarm.HumanSimulate = true;
         _human.Unchecked += (_, _) => account.AutoFarm.HumanSimulate = false;
@@ -1084,7 +1071,6 @@ public sealed class AutoFarmWindow : AccountWindow
     {
         Title = Localizer.Instance.Format("AutoFarmSubtitle", Account.PlayerNameText);
         _title.Text = Localizer.Instance.Format("AutoFarmSubtitle", Account.PlayerNameText);
-        _enabled.Content = Localizer.Instance[Account.AutoFarm.Enabled ? "AutoFarmToggleOn" : "AutoFarmToggleOff"];
         _human.Content = Localizer.Instance["AutoFarmHumanSimulate"];
         _developer.Content = Localizer.Instance["AutoFarmDeveloperMode"];
         _autoDisconnect.Content = Localizer.Instance["AutoFarmAutoDisconnect"];
@@ -1105,6 +1091,9 @@ public sealed class AutoFarmWindow : AccountWindow
             Account.AutoFarm.VipBonus = _vipBonus.IsChecked == true;
             foreach (var editor in _editors)
                 editor.ReadIntoPlan();
+            // Save stores the army list as a template; the toolbar Start
+            // AutoFarm toggle decides whether it runs.
+            Account.AutoFarm.Enabled = false;
             var result = new AutoFarmPlanSavedEventArgs();
             PlanSaved?.Invoke(this, result);
             RefreshState();

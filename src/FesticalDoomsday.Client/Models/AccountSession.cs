@@ -16,6 +16,7 @@ public sealed class AccountSession : INotifyPropertyChanged
     private bool _isConnected;
     private bool _isConnecting;
     private bool _farmRunning;
+    private bool _farmPlanSaved;
     private bool _cityGrowthEnabled;
     private bool _growUpEnabled;
     private bool _refineryEnabled;
@@ -111,8 +112,67 @@ public sealed class AccountSession : INotifyPropertyChanged
         set
         {
             if (Set(ref _farmRunning, value))
+            {
                 Raise(nameof(FarmRunningTip));
+                Raise(nameof(FarmChipText));
+                Raise(nameof(FarmChipTip));
+            }
         }
+    }
+
+    /// <summary>
+    /// True once the user pressed Save in the Auto Farm panel (or a complete
+    /// plan was restored from the plan store): the army list is configured
+    /// and the account's farm chip stands green, ready for the toolbar
+    /// Start AutoFarm toggle. Editing the panel without saving does not set
+    /// this — the saved list is what the toggle runs.
+    /// </summary>
+    public bool FarmPlanSaved
+    {
+        get => _farmPlanSaved;
+        set
+        {
+            if (Set(ref _farmPlanSaved, value))
+            {
+                Raise(nameof(FarmReady));
+                Raise(nameof(FarmNotReady));
+                Raise(nameof(FarmChipText));
+                Raise(nameof(FarmChipTip));
+            }
+        }
+    }
+
+    /// <summary>True when at least one saved slot has a complete march composition.</summary>
+    public bool FarmHasCompleteSlot => AutoFarm.Slots.Any(slot =>
+        slot.Enabled && slot.Hero1 != 0 && slot.TroopId != 0 && slot.TroopCount > 0);
+
+    /// <summary>True when a saved, complete army list is ready for Start AutoFarm.</summary>
+    public bool FarmReady => FarmPlanSaved && FarmHasCompleteSlot;
+
+    /// <summary>True while no saved army list is ready (the card chip stands red).</summary>
+    public bool FarmNotReady => !FarmReady;
+
+    /// <summary>The card chip text: running, ready (green) or not ready (red).</summary>
+    public string FarmChipText => FarmRunning
+        ? Localizer.Instance["AutoFarmChipRunning"]
+        : FarmReady
+            ? Localizer.Instance["AutoFarmReady"]
+            : Localizer.Instance["AutoFarmNotReady"];
+
+    /// <summary>The card chip tooltip.</summary>
+    public string FarmChipTip => FarmRunning
+        ? Localizer.Instance["AutoFarmChipTipRunning"]
+        : FarmReady
+            ? Localizer.Instance["AutoFarmChipTipReady"]
+            : Localizer.Instance["AutoFarmChipTipNotReady"];
+
+    /// <summary>Repaints the chip bindings after slot edits that bypass property notifications.</summary>
+    public void RefreshFarmChip()
+    {
+        Raise(nameof(FarmReady));
+        Raise(nameof(FarmNotReady));
+        Raise(nameof(FarmChipText));
+        Raise(nameof(FarmChipTip));
     }
 
     public bool CityGrowthEnabled
@@ -799,6 +859,8 @@ public sealed class AccountSession : INotifyPropertyChanged
         Raise(nameof(CityGrowthTip));
         Raise(nameof(GrowUpTip));
         Raise(nameof(RefineryTip));
+        Raise(nameof(FarmChipText));
+        Raise(nameof(FarmChipTip));
         Raise(nameof(FarmSlotStatuses));
         foreach (var status in _farmSlotStatuses)
             status.RefreshLocalizedText();

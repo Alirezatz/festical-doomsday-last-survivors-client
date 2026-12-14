@@ -51,12 +51,9 @@ public partial class AutoFarmWindow : Window
     private readonly PropertyChangedEventHandler _accountHandler;
     private readonly List<SlotUi> _slots = [];
     private readonly List<TroopRosterRow> _troopRows = [];
-    private bool _enabled;
     private bool _building;
     private bool _ready;
     private bool _troopsMode;
-    private bool _savePending;
-    private DispatcherTimer? _saveTimer;
 
     public AutoFarmWindow() : this(null)
     {
@@ -122,8 +119,6 @@ public partial class AutoFarmWindow : Window
                 BuildRosterList(); // a newly locked slot frees its claim/highlight
                 break;
             case nameof(AccountSession.FarmRunning):
-                _enabled = _account?.FarmRunning ?? _enabled;
-                RefreshStartButton();
                 break;
             case nameof(AccountSession.FarmSlotStates):
             case nameof(AccountSession.FarmSlotStatuses):
@@ -157,12 +152,6 @@ public partial class AutoFarmWindow : Window
 
     public void ShowFarmStatus(string text, string level) => SetStatus(text, level);
 
-    /// <summary>
-    /// Every edit reaches the backend immediately: the plan is persisted and
-    /// re-sent the moment something changes (toggles at once, slider drags
-    /// after they settle), so a running farm picks the change up on its next
-    /// pass — there is no save button to press.
-    /// </summary>
     /// <summary>Live-plan sanity: no hero planned twice, no stack overcommitted (when the roster is known). Null means OK.</summary>
     private string? ValidateLivePlan()
     {
@@ -204,38 +193,14 @@ public partial class AutoFarmWindow : Window
         return null;
     }
 
-    private void SaveNow()
-    {
-        _savePending = false;
-        _saveTimer?.Stop();
-        if (ValidateLivePlan() is { } error)
-        {
-            SetStatus(error, "error");
-            return;
-        }
-
-        var args = new AutoFarmPlanSavedEventArgs();
-        PlanSaved?.Invoke(this, args);
-        if (args.ResultMessage is { Length: > 0 })
-            SetStatus(args.ResultMessage, args.ResultLevel);
-    }
-
+    /// <summary>
+    /// Edits are draft-only now: this panel just builds the army list, and
+    /// nothing is persisted or sent to the backend until the user presses
+    /// Save. (The old debounced auto-save remains as a no-op so every edit
+    /// site keeps its single call.)
+    /// </summary>
     private void ScheduleSave()
     {
-        _savePending = true;
-        if (_saveTimer is null)
-        {
-            _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-            _saveTimer.Tick += (_, _) =>
-            {
-                _saveTimer.Stop();
-                if (_savePending)
-                    SaveNow();
-            };
-        }
-
-        _saveTimer.Stop();
-        _saveTimer.Start();
     }
 
     /// <summary>Re-renders the per-slot state chips from the account's latest snapshot.</summary>
@@ -1185,21 +1150,12 @@ public partial class AutoFarmWindow : Window
         }
 
         slot.Enabled = !slot.Enabled;
-        // Turning the last participating slot off stops the whole farm: the
-        // backend rejects a plan that marches nothing, so the master switch
-        // follows the slots instead of sending one the backend would refuse.
-        if (!slot.Enabled && _enabled && !AnyParticipatingSlot())
-        {
-            _enabled = false;
-            Plan.Enabled = false;
-        }
 
         RefreshCard(index);
         RefreshAllSlots(); // other cards' ranges/claims changed with this toggle
         RefreshStateLine(index);
         BuildRosterList(); // the freed or claimed heroes/troops change the dimming
-        RefreshStartButton();
-        SaveNow();
+        ScheduleSave(); // draft only — persistence happens on the Save button
     }
 
     /// <summary>Whether at least one slot still takes part in the farm.</summary>
@@ -1348,7 +1304,6 @@ public partial class AutoFarmWindow : Window
     private void LoadPlan()
     {
         var plan = Plan;
-        _enabled = plan.Enabled;
         // Normalize a stored percent into an absolute count once, so the
         // panel and the dispatched plan always agree on the troop count.
         foreach (var slot in plan.Slots)
@@ -1368,7 +1323,7 @@ public partial class AutoFarmWindow : Window
 
     private void RefreshTexts()
     {
-        RefreshStartButton();
+        RefreshSaveButton();
         UpdatePlanCaption();
         HeroesTab!.Content = Localizer.Instance["AutoFarmHeroesTab"];
         TroopsTab!.Content = Localizer.Instance["AutoFarmTroopsTab"];
@@ -1408,12 +1363,10 @@ public partial class AutoFarmWindow : Window
             : new Thickness(0, 0, 14, 0);
     }
 
-    private void RefreshStartButton()
+    private void RefreshSaveButton()
     {
-        StartButton!.Content = _enabled
-            ? Localizer.Instance["AutoFarmStop"]
-            : Localizer.Instance["AutoFarmStart"];
-        StartButton.Classes.Set("active", _enabled);
+        SaveButton!.Content = Localizer.Instance["AutoFarmSave"];
+        SaveButton.Classes.Set("active", false);
     }
 
     // ---- the two corner switches -------------------------------------------
@@ -1454,7 +1407,13 @@ public partial class AutoFarmWindow : Window
 
     // ---- the one button ----------------------------------------------------
 
-    private void Start_Click(object? sender, RoutedEventArgs e)
+    /// <summary>
+    /// Save: validate the drafted army list and persist it as this
+    /// account's saved list (the green card chip). Saving never starts the
+    /// farm by itself — the toolbar Start AutoFarm toggle does that, with
+    /// exactly this saved list, whenever the user flips it.
+    /// </summary>
+    private void Save_Click(object? sender, RoutedEventArgs e)
     {
         if (!FarmCatalog.IsLoaded)
         {
@@ -1462,14 +1421,13 @@ public partial class AutoFarmWindow : Window
             return;
         }
 
-        if (!_enabled && _account is { IsConnected: true } connected &&
+        if (_account is { IsConnected: true } connected &&
             (connected.FarmHeroes.Count == 0 || connected.FarmArmy.Count == 0))
         {
             SetStatus(Localizer.Instance["AutoFarmNeedRoster"], "error");
             return;
         }
 
-        if (!_enabled)
         {
             var ready = 0;
             var heroOwners = new Dictionary<ulong, int>();
@@ -1511,18 +1469,17 @@ public partial class AutoFarmWindow : Window
             }
         }
 
-        _enabled = !_enabled;
-        Plan.Enabled = _enabled;
-        // every Start/Stop saves the current composition to disk and applies it
+        // The saved list is a template: it is stored disabled, and the
+        // host applies it live only while the toolbar toggle is on.
+        Plan.Enabled = false;
         var args = new AutoFarmPlanSavedEventArgs();
         PlanSaved?.Invoke(this, args);
         FarmStateRequested?.Invoke(); // the chips must show the fresh truth
         if (args.ResultMessage is { Length: > 0 })
             SetStatus(args.ResultMessage, args.ResultLevel);
         else
-            SetStatus(Localizer.Instance[_enabled ? "AutoFarmSaved" : "AutoFarmSavedOff"],
-                _enabled ? "success" : "info");
-        RefreshStartButton();
+            SetStatus(Localizer.Instance["AutoFarmSavedTemplate"], "success");
+        RefreshSaveButton();
     }
 
     private static string Duration(double seconds)
@@ -1566,10 +1523,6 @@ public partial class AutoFarmWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        // Flush a debounced save instead of discarding the last edit.
-        if (_savePending)
-            SaveNow();
-        _saveTimer?.Stop();
         Localizer.Instance.LanguageChanged -= _languageHandler;
         if (_account is not null)
             _account.PropertyChanged -= _accountHandler;

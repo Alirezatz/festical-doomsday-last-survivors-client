@@ -628,6 +628,50 @@
             <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
         </Style>
 
+        <!-- ===== the Auto Farm readiness chip of the card =====
+             Same pill language as the Refinery chip: green when a complete
+             army list is saved (ready), red when none is saved yet, filled
+             accent with a glow while the farm is gathering. The chip is
+             the card's way into the army-list panel. -->
+        <Style Selector="Border.farmChip">
+            <Setter Property="CornerRadius" Value="999" />
+            <Setter Property="Padding" Value="9,4" />
+            <Setter Property="Background" Value="#0C1713" />
+            <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.farmChip TextBlock">
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="LetterSpacing" Value="0.7" />
+            <Setter Property="Foreground" Value="{StaticResource MutedStrongBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.farmChip.ready">
+            <Setter Property="Background" Value="{StaticResource AccentLightBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+        <Style Selector="Border.farmChip.ready TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource AccentLightTextBrush}" />
+        </Style>
+        <Style Selector="Border.farmChip.missing">
+            <Setter Property="Background" Value="{StaticResource DangerBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource DangerLineBrush}" />
+        </Style>
+        <Style Selector="Border.farmChip.missing TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource DangerTextBrush}" />
+        </Style>
+        <Style Selector="Border.farmChip.running">
+            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BoxShadow" Value="0 0 10 0 #592BE38B" />
+        </Style>
+        <Style Selector="Border.farmChip.running TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+        </Style>
+
         <!-- ===== the four bag resources of the card ===== -->
         <Style Selector="Border.resCell">
             <Setter Property="Background" Value="#0B1512" />

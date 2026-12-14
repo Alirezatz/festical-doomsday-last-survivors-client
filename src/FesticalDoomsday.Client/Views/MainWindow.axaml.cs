@@ -64,6 +64,7 @@ public partial class MainWindow : Window
     private bool _customServerEnabled;
     private bool _autoBountyEnabled;
     private bool _autoRefineryEnabled;
+    private bool _autoFarmEnabled;
 
     /// <summary>All Refinery steps on — the mode the toolbar Auto Refinery toggle starts.</summary>
     private const string DefaultRefineryMode = "plant=1;harvest=1;levelup=1";
@@ -641,6 +642,9 @@ public partial class MainWindow : Window
         });
     }
 
+    /// <summary>The card's farm chip is the way into the army-list panel.</summary>
+    private void AutoFarmChip_Pressed(object? sender, PointerPressedEventArgs e) => AutoFarm_Click(sender, e);
+
     /// <summary>
     /// Opens the Auto Farm form of one account: the plan of the receiver, the
     /// resources and the rhythm. Each account keeps its own plan, so the form
@@ -648,7 +652,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void AutoFarm_Click(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: AccountSession account })
+        if (sender is not Control { Tag: AccountSession account })
             return;
 
         if (_autoFarmWindow is { } open)
@@ -707,7 +711,15 @@ public partial class MainWindow : Window
     {
         try
         {
+            // The saved list is a template and is stored disabled: whether
+            // it runs is decided solely by the toolbar Start AutoFarm
+            // toggle, re-applied below for this session only.
+            account.AutoFarm.Enabled = false;
             _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
+            account.FarmPlanSaved = account.FarmHasCompleteSlot;
+            account.RefreshFarmChip();
+            if (_autoFarmEnabled && account.FarmReady && account.IsConnected)
+                account.AutoFarm.Enabled = true;
         }
         catch (Exception exception)
         {
@@ -737,7 +749,7 @@ public partial class MainWindow : Window
                 if (account.IsConnected)
                     SendAutoFarmPlan(account);
                 args.ResultLevel = "success";
-                args.ResultMessage = Localizer.Instance["AutoFarmSavedOff"];
+                args.ResultMessage = Localizer.Instance["AutoFarmSavedTemplate"];
                 break;
             case FarmPlanSend.OfflineWillStart:
                 args.ResultLevel = "success";
@@ -1255,9 +1267,15 @@ public partial class MainWindow : Window
         var account = new AccountSession(path);
         if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
         {
+            // Legacy plans were stored enabled; under the new model a
+            // stored list is a ready template — running is decided by the
+            // toolbar Start AutoFarm toggle, never by the file alone.
+            account.AutoFarm.Enabled = false;
+            account.FarmPlanSaved = account.FarmHasCompleteSlot;
+            account.RefreshFarmChip();
             AddLog(Localize(
-                    $"Restored the saved Auto Farm plan for {account.DisplayName} (Auto Farm {(account.AutoFarm.Enabled ? "ON" : "OFF")}).",
-                    $"برنامهٔ ذخیرهٔ فارم خودکار برای {account.DisplayName} بازیابی شد (فارم خودکار {(account.AutoFarm.Enabled ? "روشن" : "خاموش")})."),
+                    $"Restored the saved Auto Farm army list for {account.DisplayName}.",
+                    $"لیست ارتش ذخیرهٔ فارم خودکار برای {account.DisplayName} بازیابی شد."),
                 "info");
         }
 
@@ -1431,6 +1449,11 @@ public partial class MainWindow : Window
         AutoRefineryButton.Classes.Set("active", _autoRefineryEnabled);
         AutoRefineryButton.Content = Localizer.Instance[
             _autoRefineryEnabled ? "AutoRefineryOn" : "AutoRefinery"];
+
+        StartAutoFarmButton.IsEnabled = _accounts.Count > 0;
+        StartAutoFarmButton.Classes.Set("active", _autoFarmEnabled);
+        StartAutoFarmButton.Content = Localizer.Instance[
+            _autoFarmEnabled ? "StartAutoFarmOn" : "StartAutoFarm"];
 
         var total = _accounts.Count;
         ConnectionSummary.Text = total == 0
@@ -1682,6 +1705,54 @@ public partial class MainWindow : Window
 
             var message = Localize("Auto Refinery is off; running Refinery automations were stopped.",
                 "Refinery خودکار خاموش شد؛ اتوماسیون‌های در حال اجرا متوقف شدند.");
+            SetStatus(message);
+            AddLog(message);
+        }
+
+        UpdateControls();
+    }
+
+    /// <summary>Starts this account's saved army list when the toolbar toggle is on and the card chip is green.</summary>
+    private bool StartAutoFarmFor(AccountSession account)
+    {
+        if (!_autoFarmEnabled || !account.IsConnected || !account.FarmReady || account.FarmRunning)
+            return false;
+
+        account.AutoFarm.Enabled = true;
+        SendAutoFarmPlan(account);
+        return true;
+    }
+
+    private void StartAutoFarm_Click(object? sender, RoutedEventArgs e)
+    {
+        _autoFarmEnabled = !_autoFarmEnabled;
+
+        if (_autoFarmEnabled)
+        {
+            var ready = _accounts.Where(account => account.IsConnected && account.FarmReady).ToArray();
+            var sent = ready.Count(StartAutoFarmFor);
+
+            var message = sent == 0
+                ? Localize(
+                    "Start AutoFarm is on; no connected account has a saved army list yet — ready accounts start automatically when they connect.",
+                    "شروع فارم خودکار روشن است؛ هنوز هیچ اکانت متصلی لیست ارتش ذخیره‌شده ندارد — اکانت‌های آماده پس از اتصال خودکار شروع می‌شوند.")
+                : Localize(
+                    $"Auto Farm started on {sent} connected account(s) with a saved army list.",
+                    $"فارم خودکار روی {sent} اکانت متصل با لیست ارتش ذخیره‌شده شروع شد.");
+            SetStatus(message, sent == 0 ? "warn" : "success");
+            AddLog(message, sent == 0 ? "warn" : "success");
+        }
+        else
+        {
+            var targets = _accounts.Where(account => account.IsConnected && account.FarmRunning).ToArray();
+            foreach (var account in targets)
+            {
+                account.AutoFarm.Enabled = false;
+                SendAutoFarmPlan(account);
+            }
+
+            var message = Localize("Auto Farm is off; running farms were stopped.",
+                "فارم خودکار خاموش شد؛ فارم‌های در حال اجرا متوقف شدند.");
             SetStatus(message);
             AddLog(message);
         }
@@ -2243,7 +2314,13 @@ public partial class MainWindow : Window
                     if (GetString(message, "message") is { Length: > 0 } statusMessage)
                         AddLog(prefix + statusMessage, account.IsConnected ? "info" : "warn");
                     if (account.IsConnected)
+                    {
+                        // Start AutoFarm toggle on: a ready account farms
+                        // with its saved list as soon as it connects.
+                        if (_autoFarmEnabled && account.FarmReady)
+                            account.AutoFarm.Enabled = true;
                         SendAutoFarmPlan(account);
+                    }
                     break;
                 case "farm_status":
                     var farmStatus = GetString(message, "status") ?? string.Empty;
