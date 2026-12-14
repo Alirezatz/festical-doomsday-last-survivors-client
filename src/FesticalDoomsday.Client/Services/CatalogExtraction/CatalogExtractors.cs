@@ -224,8 +224,13 @@ public static class CatalogExtractors
             }
 
             var amountText = nameKey[1]!;
-            var amount = long.Parse(amountText.Replace(",", string.Empty),
-                System.Globalization.CultureInfo.InvariantCulture);
+            if (!long.TryParse(amountText.Replace(",", string.Empty),
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var amount))
+            {
+                throw new InvalidOperationException(
+                    $"Resource item {itemId} has an unparsable amount in its NameKey: {amountText}.");
+            }
             if (amount <= 0)
                 throw new InvalidOperationException($"Resource item {itemId} has a non-positive amount in its NameKey: {amountText}.");
             itemRows.Add(new JsonObject
@@ -295,10 +300,13 @@ public static class CatalogExtractors
                 name = name.Replace("{0}", amountText);
             // The pooled text drops the amount parameter, leaving "( EXP)":
             // put the granted amount back inside the parentheses.
+            // Invariant formatting: the generated catalog must not depend on
+            // the locale of the machine that happened to run Update Client.
+            var expText = exp.Value.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
             if (name.Contains("( EXP)"))
-                name = name.Replace("( EXP)", $"({exp.Value:N0} EXP)");
-            else if (!name.Any(char.IsDigit))
-                name = $"{name} (+{exp.Value:N0} EXP)";
+                name = name.Replace("( EXP)", $"({expText} EXP)");
+            else if (!name.Any(char.IsAsciiDigit))
+                name = $"{name} (+{expText} EXP)";
 
             var entry = new JsonObject
             {
@@ -334,9 +342,12 @@ public static class CatalogExtractors
             $"Exported {sorted.Count} usable resource items to {outputPath}");
     }
 
+    // ASCII digits only: char.IsDigit also accepts e.g. Persian/Arabic-Indic
+    // digits, which the invariant parser below then rejects with a bare
+    // FormatException that aborts the whole catalog refresh.
     private static bool IsNumericAmount(string text) =>
-        text.Length > 0 && char.IsDigit(text[0])
-        && text.All(c => char.IsDigit(c) || c == ',');
+        text.Length > 0 && char.IsAsciiDigit(text[0]) && char.IsAsciiDigit(text[^1])
+        && text.All(c => char.IsAsciiDigit(c) || c == ',');
 
     private static string Capitalize(string text) =>
         text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
@@ -965,13 +976,22 @@ public static class CatalogExtractors
             .OrderBy(row => row["level"]!.GetValue<long>())
             .ToList();
 
-        var refineryCosts = refineryLvRows
-            .OrderBy(row => Int(row, "Lv"))
-            .Select(row => Int(row, "Castexp"))
-            .Where(cost => cost > 0)
-            .ToList();
-        if (refineryCosts.Count == 0)
-            throw new InvalidOperationException("No positive refinery level-up costs were found.");
+        // The consumer indexes costs[level - 1] positionally, so the levels
+        // must be a contiguous 1..N sequence with a positive cost each:
+        // silently dropping a zero-cost middle level would charge every
+        // higher level the next level's cost.
+        var refineryLvOrdered = refineryLvRows.OrderBy(row => Int(row, "Lv")).ToList();
+        if (refineryLvOrdered.Count == 0 ||
+            !refineryLvOrdered.Select(row => Int(row, "Lv"))
+                .SequenceEqual(Enumerable.Range(1, refineryLvOrdered.Count).Select(i => (long)i)) ||
+            refineryLvOrdered.Any(row => Int(row, "Castexp") <= 0))
+        {
+            throw new InvalidOperationException(
+                "Refinery level rows are not a contiguous 1..N sequence with positive costs: " +
+                $"[{string.Join(", ", refineryLvOrdered.Select(row => $"{Int(row, "Lv")}={Int(row, "Castexp")}"))}].");
+        }
+
+        var refineryCosts = refineryLvOrdered.Select(row => Int(row, "Castexp")).ToList();
 
         var refinerySeeds = new List<JsonObject>();
         var seenSeedIds = new HashSet<long>();

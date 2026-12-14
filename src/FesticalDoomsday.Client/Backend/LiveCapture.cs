@@ -239,7 +239,10 @@ internal static class LiveCapture
                 return;
             if (!int.TryParse(sidText, out var sid))
                 return;
-            if (!long.TryParse(seqRaw, System.Globalization.NumberStyles.HexNumber,
+            // tcp.seq_raw is a decimal field (FT_UINT32 BASE_DEC in tshark's
+            // field table); parsing it as hex made contiguous segments look
+            // gapped at every decimal carry and split valid runs in two.
+            if (!long.TryParse(seqRaw, System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture, out var sequence))
             {
                 return;

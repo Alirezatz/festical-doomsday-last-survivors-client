@@ -29,6 +29,9 @@ public partial class MainWindow : Window
     private BackendBridge? _bridge;
     private TransportWindow? _transportWindow;
     private GrowUpWindow? _growUpWindow;
+    private BagWindow? _bagWindow;
+    private InventoryWindow? _inventoryWindow;
+    private AutoCollectRewardsWindow? _autoCollectWindow;
     private readonly HashSet<string> _growUpResourcePromptIds = new(StringComparer.Ordinal);
     private RefineryWindow? _refineryWindow;
     private readonly Dictionary<string, AccountStatsWindow> _accountStatsWindows =
@@ -60,6 +63,14 @@ public partial class MainWindow : Window
     private string _helpMode = "human";
     private bool _consoleVisible = true;
     private LogVerbosity _verbosity;
+    private readonly Queue<ConsoleEntry> _pendingLogs = new();
+    private readonly DispatcherTimer _logFlushTimer = new();
+    private readonly StreamWriter? _logFile = OpenConsoleLogFile();
+    private readonly object _logFileLock = new();
+    private const int ConsoleLineLimit = 500;
+    private const int DebugConsoleLineLimit = 2000;
+    private const int ConsoleLinesPerFlush = 120;
+    private const int MaxPendingLogs = 4000;
 
     public MainWindow()
     {
@@ -80,6 +91,8 @@ public partial class MainWindow : Window
         _memoryTimer.Interval = TimeSpan.FromSeconds(1);
         _memoryTimer.Tick += (_, _) => UpdateMemoryUsage();
         _memoryTimer.Start();
+        _logFlushTimer.Interval = TimeSpan.FromMilliseconds(120);
+        _logFlushTimer.Tick += (_, _) => FlushConsoleQueue();
         Closed += (_, _) =>
         {
             _windowClosed = true;
@@ -87,6 +100,8 @@ public partial class MainWindow : Window
                 account.ConnectionAttempt?.TrySetResult(false);
             Localizer.Instance.LanguageChanged -= LanguageChanged;
             _memoryTimer.Stop();
+            _logFlushTimer.Stop();
+            _logFile?.Dispose();
             _bridge?.Dispose();
             _bridge = null;
             _process.Dispose();
@@ -105,6 +120,23 @@ public partial class MainWindow : Window
 
     private static string Text(string english, string persian) =>
         Localizer.Instance.IsPersian ? persian : english;
+
+    // An async-void handler must never crash on a dialog failure (owner
+    // closing mid-prompt): safe default is "cancelled", exactly like
+    // dismissing the dialog.
+    private bool ConfirmGuarded(string title, string message, string confirm, string cancel)
+    {
+        try
+        {
+            return ConfirmDialog.Show(this, title, message, confirm, cancel);
+        }
+        catch (Exception ex)
+        {
+            AddLog(Text($"Could not show the confirmation dialog: {ex.Message}",
+                $"نمایش گفت‌وگوی تأیید ناموفق بود: {ex.Message}"), "error");
+            return false;
+        }
+    }
 
     private void MainWindow_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
@@ -208,7 +240,19 @@ public partial class MainWindow : Window
         }
         _accounts.Add(account);
         if (persist)
-            _store.Save(_accounts);
+        {
+            try
+            {
+                _store.Save(_accounts);
+            }
+            catch
+            {
+                // The caller reports "could not add": the card must not stay
+                // in the list (unsaved, lost on restart) next to that error.
+                _accounts.Remove(account);
+                throw;
+            }
+        }
         AddLog(Text($"Added account {account.DisplayName}. Credentials remain private.",
             $"اکانت {account.DisplayName} اضافه شد؛ اطلاعات ورود محرمانه باقی می‌ماند."), "success");
         RefreshUi();
@@ -344,8 +388,7 @@ public partial class MainWindow : Window
             });
             AddLog($"{account.Name}: {Text("connecting to the game server.", "در حال اتصال به سرور بازی.")}");
             var connected = await attempt.Task.WaitAsync(TimeSpan.FromSeconds(45));
-            if (connected)
-                Send(account, new { action = "bounty_auto", account = account.CapturePath, enabled = _autoBounty });
+            // bounty_auto is sent once, by the connection-event handler.
             return connected;
         }
         catch (TimeoutException)
@@ -401,10 +444,24 @@ public partial class MainWindow : Window
 
     private void CloseAccountWindows(AccountSession account)
     {
+        // Every per-account window goes: Transport, Auto Farm, GrowUP,
+        // Refinery, Bag, Inventory and the statistics window. Leaving any
+        // of them open would keep a removed account's dead session on
+        // screen (and subscribed) forever.
         if (_transportWindow is { } transport && ReferenceEquals(transport.Account, account))
             transport.Close();
         if (_autoFarmWindow is { } farm && ReferenceEquals(farm.Account, account))
             farm.Close();
+        if (_growUpWindow is { } growUp && ReferenceEquals(growUp.Account, account))
+            growUp.Close();
+        if (_refineryWindow is { } refinery && ReferenceEquals(refinery.Account, account))
+            refinery.Close();
+        if (_bagWindow is { } bag && ReferenceEquals(bag.Account, account))
+            bag.Close();
+        if (_inventoryWindow is { } inventory && ReferenceEquals(inventory.Account, account))
+            inventory.Close();
+        if (_accountStatsWindows.TryGetValue(account.CapturePath, out var stats))
+            stats.Close();
     }
 
     private async void Connect_Click(object sender, RoutedEventArgs e)
@@ -533,7 +590,7 @@ public partial class MainWindow : Window
         if (IsBusy)
             return;
         if (sender is Button { Tag: AccountSession account })
-            new InventoryWindow(account) { Owner = this }.Show();
+            ShowAccountWindow(account, new InventoryWindow(account));
     }
 
     private void Bag_Click(object sender, RoutedEventArgs e)
@@ -542,7 +599,7 @@ public partial class MainWindow : Window
             return;
         if (account.IsConnected)
             Send(account, new { action = "bag_items", account = account.CapturePath });
-        new BagWindow(account, UseBagItem) { Owner = this }.Show();
+        ShowAccountWindow(account, new BagWindow(account, UseBagItem));
     }
 
     private void UseBagItem(AccountSession account, BagStack stack, ulong count)
@@ -604,6 +661,7 @@ public partial class MainWindow : Window
             action = "growup_stop",
             account = stoppedAccount.CapturePath
         });
+        window.QueueRefreshRequested += OnGrowUpQueueRefreshRequested;
         ShowAccountWindow(account, window);
         if (account.GrowUpEnabled)
         {
@@ -612,7 +670,11 @@ public partial class MainWindow : Window
         }
 
         RequestAccountStats(account);
+        OnGrowUpQueueRefreshRequested(account);
     }
+
+    private void OnGrowUpQueueRefreshRequested(AccountSession account) =>
+        Send(account, new { action = "city_queue_refresh", account = account.CapturePath });
 
     private void ShowGrowUpResourceConsent(AccountSession account, JsonElement message)
     {
@@ -667,6 +729,80 @@ public partial class MainWindow : Window
     private static ulong ReadUlong(JsonElement element, string property) =>
         element.TryGetProperty(property, out var value) && value.TryGetUInt64(out var number) ? number : 0;
 
+    // Same formation summary as the Avalonia window's "sent" console line.
+    private static string FarmFormation(JsonElement message)
+    {
+        var parts = new List<string>();
+        var hero1 = ReadUlong(message, "hero1_id");
+        var hero2 = ReadUlong(message, "hero2_id");
+        var vehicleId = ReadUlong(message, "vehicle_id");
+        var troopId = ReadUlong(message, "troop_id");
+        var troopCount = ReadUlong(message, "troop_count");
+
+        if (hero1 != 0)
+            parts.Add(FarmNameBook.Hero(hero1) ?? $"Hero {hero1}");
+        if (hero2 != 0)
+            parts.Add(FarmNameBook.Hero(hero2) ?? $"Hero {hero2}");
+        if (vehicleId != 0 && vehicleId != troopId)
+        {
+            var vehicleName = vehicleId <= uint.MaxValue
+                ? FarmNameBook.Troop((uint)vehicleId)
+                : null;
+            var vehicleLabel = vehicleName ?? "Unit " + vehicleId;
+            parts.Add($"{vehicleLabel} x 1");
+        }
+
+        if (troopId != 0)
+        {
+            var troopName = troopId <= uint.MaxValue
+                ? FarmNameBook.Troop((uint)troopId)
+                : null;
+            var troopLabel = troopName ?? "Unit " + troopId;
+            parts.Add($"{troopLabel} x {troopCount.ToString("N0", CultureInfo.InvariantCulture)}");
+        }
+
+        return parts.Count == 0 ? "—" : string.Join(" + ", parts);
+    }
+
+    // Same console lines as the Avalonia window's alliance-help logging.
+    private void LogAllianceHelpState(JsonElement message, string prefix)
+    {
+        switch (ReadString(message, "state"))
+        {
+            case "help_sent":
+                AddLog(prefix + Text("Alliance Auto Help request sent.",
+                    "درخواست کمک خودکار اتحاد ارسال شد."));
+                break;
+            case "help_confirmed":
+                AddLog(prefix + Text("Server confirmed Alliance Auto Help.",
+                    "سرور کمک خودکار اتحاد را تأیید کرد."), "success");
+                break;
+            case "help_rejected":
+                AddLog(prefix + Text(
+                    $"The game server rejected the help request (error {ReadNumber(message, "error_code")}).",
+                    $"سرور بازی درخواست کمک را نپذیرفت (خطای {ReadNumber(message, "error_code")})."), "warn");
+                break;
+            case "error":
+                AddLog(prefix + Text("Alliance Auto Help stopped after an error.",
+                    "کمک خودکار اتحاد پس از خطا متوقف شد."), "error");
+                break;
+        }
+    }
+
+    private static void MarkSlotsGathering(AccountSession account)
+    {
+        var slots = account.AutoFarm.Slots;
+        for (var index = 0; index < slots.Count && index < AutoFarmSettings.MaxSlots; index++)
+        {
+            var slot = slots[index];
+            if (slot.Enabled && slot.TroopId != 0 && slot.TroopCount > 0 && slot.Hero1 != 0)
+            {
+                account.SetFarmSlotStatus(index, Localizer.Instance["AutoFarmStateGathering"], "success",
+                    () => Localizer.Instance["AutoFarmStateGathering"]);
+            }
+        }
+    }
+
     /// <summary>
     /// Starts the Refinery automation (all steps) on one account when the
     /// toolbar Auto Refinery toggle is on, the account is connected, the
@@ -705,6 +841,7 @@ public partial class MainWindow : Window
         }
 
         var window = new AccountStatsWindow(account) { Owner = this };
+        AttachEscapeToClose(window);
         window.RefreshRequested += RequestAccountStats;
         window.Closed += (_, _) =>
         {
@@ -744,8 +881,17 @@ public partial class MainWindow : Window
         }
     }
 
+    // Escape closes child windows (parity with the Avalonia forms).
+    private static void AttachEscapeToClose(Window window) =>
+        window.KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Escape)
+                window.Close();
+        };
+
     private void ShowAccountWindow(AccountSession account, Window window)
     {
+        AttachEscapeToClose(window);
         // Transport and Auto Farm are tracked separately (like Avalonia):
         // opening one must never suppress or leak the other.
         var current = window switch
@@ -754,6 +900,8 @@ public partial class MainWindow : Window
             GrowUpWindow => (Window?)_growUpWindow,
             RefineryWindow => (Window?)_refineryWindow,
             AutoFarmWindow => (Window?)_autoFarmWindow,
+            BagWindow => (Window?)_bagWindow,
+            InventoryWindow => (Window?)_inventoryWindow,
             _ => null
         };
         if (current is { IsVisible: true })
@@ -782,6 +930,10 @@ public partial class MainWindow : Window
                 _refineryWindow = null;
             if (window is AutoFarmWindow farm && ReferenceEquals(_autoFarmWindow, farm))
                 _autoFarmWindow = null;
+            if (window is BagWindow bag && ReferenceEquals(_bagWindow, bag))
+                _bagWindow = null;
+            if (window is InventoryWindow inventory && ReferenceEquals(_inventoryWindow, inventory))
+                _inventoryWindow = null;
         };
         switch (window)
         {
@@ -797,6 +949,12 @@ public partial class MainWindow : Window
             case AutoFarmWindow farmWindow:
                 _autoFarmWindow = farmWindow;
                 break;
+            case BagWindow bagWindow:
+                _bagWindow = bagWindow;
+                break;
+            case InventoryWindow inventoryWindow:
+                _inventoryWindow = inventoryWindow;
+                break;
         }
 
         window.Show();
@@ -807,7 +965,11 @@ public partial class MainWindow : Window
         try
         {
             AutoFarmPlanPayload? payload = null;
-            if (account.IsConnected)
+            // Validate in both states (parity with Avalonia): offline the
+            // roster-dependent checks skip themselves, but structural rules
+            // (hero/troop present, shared heroes, capacity, vehicle kind)
+            // must still reject a broken plan now — not surface as a silent
+            // farm failure at the next connect.
             {
                 var settings = account.AutoFarm;
                 // The server-reported castle level decides the slot count;
@@ -931,7 +1093,7 @@ public partial class MainWindow : Window
             _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
             account.FarmPlanSaved = account.FarmHasCompleteSlot;
             account.RefreshFarmChip();
-            if (payload is not null && !Send(account, new { action = "farm_plan", account = account.CapturePath, plan = payload }))
+            if (payload is not null && account.IsConnected && !Send(account, new { action = "farm_plan", account = account.CapturePath, plan = payload }))
             {
                 var warning = Text("The plan was saved, but could not be sent to the backend.",
                     "برنامه ذخیره شد، اما به بک‌اند ارسال نشد.");
@@ -1010,7 +1172,19 @@ public partial class MainWindow : Window
     {
         if (IsBusy)
             return;
+        if (_autoCollectWindow is { IsVisible: true })
+        {
+            _autoCollectWindow.Activate();
+            return;
+        }
+
         var window = new AutoCollectRewardsWindow(_giftCollectEnabled) { Owner = this };
+        _autoCollectWindow = window;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_autoCollectWindow, window))
+                _autoCollectWindow = null;
+        };
         window.ApplyRequested += enabled =>
         {
             _giftCollectEnabled = enabled;
@@ -1252,7 +1426,7 @@ public partial class MainWindow : Window
             AddLog(Text("Enter an Alliance TAG or name first.", "ابتدا TAG یا نام اتحاد را وارد کن."), "warn");
             return;
         }
-        if (!ConfirmDialog.Show(this,
+        if (!ConfirmGuarded(
                 Text("Confirm alliance action", "تأیید عملیات اتحاد"),
                 action == "guild_leave" ? Text("Send leave requests to all connected accounts?", "درخواست خروج برای همهٔ اکانت‌های متصل ارسال شود؟")
                     : Text($"Send join requests for {guildName} to all connected accounts?", $"درخواست پیوستن به {guildName} برای همهٔ اکانت‌های متصل ارسال شود؟"),
@@ -1306,7 +1480,18 @@ public partial class MainWindow : Window
             Title = Text("Select network capture", "انتخاب فایل ضبط شبکه"),
             Filter = "Wireshark capture (*.pcap;*.pcapng)|*.pcap;*.pcapng"
         };
-        if (dialog.ShowDialog(this) != true)
+        bool capturePicked;
+        try
+        {
+            capturePicked = dialog.ShowDialog(this) == true;
+        }
+        catch (Exception ex)
+        {
+            AddLog(Text($"Could not open the file picker: {ex.Message}", $"باز کردن انتخاب‌گر فایل ناموفق بود: {ex.Message}"), "error");
+            return;
+        }
+
+        if (!capturePicked)
             return;
         var output = Path.ChangeExtension(dialog.FileName, ".json");
         if (_accounts.Any(account =>
@@ -1318,7 +1503,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (File.Exists(output) && !ConfirmDialog.Show(this,
+        if (File.Exists(output) && !ConfirmGuarded(
                 Text("Overwrite account JSON", "جایگزینی فایل JSON"),
                 Text($"Overwrite {output}?", $"فایل {output} جایگزین شود؟"),
                 Localizer.Instance["DialogOverwrite"], Localizer.Instance["DialogCancel"]))
@@ -1351,7 +1536,18 @@ public partial class MainWindow : Window
     private void ImportAccount_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFileDialog { Title = Text("Add account JSON files", "افزودن فایل‌های JSON اکانت"), Filter = "Account JSON (*.json)|*.json", Multiselect = true };
-        if (dialog.ShowDialog(this) != true)
+        bool picked;
+        try
+        {
+            picked = dialog.ShowDialog(this) == true;
+        }
+        catch (Exception ex)
+        {
+            AddLog(Text($"Could not open the file picker: {ex.Message}", $"باز کردن انتخاب‌گر فایل ناموفق بود: {ex.Message}"), "error");
+            return;
+        }
+
+        if (!picked)
             return;
         foreach (var path in dialog.FileNames)
         {
@@ -1437,6 +1633,7 @@ public partial class MainWindow : Window
 
     private void ClearConsole_Click(object sender, RoutedEventArgs e)
     {
+        _pendingLogs.Clear();
         _console.Clear();
         ConsoleSummary.Text = string.Empty;
         ConsoleEmptyHint.Visibility = Visibility.Visible;
@@ -1456,14 +1653,86 @@ public partial class MainWindow : Window
         };
     }
 
+    // Same console pipeline as the Avalonia window: filtering and the
+    // optional on-disk mirror happen here; the visual list is only touched
+    // by FlushConsoleQueue in batches, so a Debug flood costs one layout
+    // pass per tick instead of one per line.
+    private static StreamWriter? OpenConsoleLogFile()
+    {
+        var path = Environment.GetEnvironmentVariable("FTCLIENT_LOG_FILE");
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+            return new StreamWriter(
+                new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read),
+                new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false))
+            { AutoFlush = true };
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private void AddLog(string message, string level = "info")
     {
-        if (_windowClosed || !AppLog.Allows(level))
+        if (_windowClosed || string.IsNullOrWhiteSpace(message) || !AppLog.Allows(level))
             return;
-        _console.Add(new ConsoleEntry(DateTime.Now, level, message.Trim()));
-        var limit = _verbosity == LogVerbosity.Debug ? 2000 : 500;
+
+        var trimmed = message.Trim();
+        if (_logFile is not null)
+        {
+            try
+            {
+                lock (_logFileLock)
+                    _logFile.WriteLine($"{DateTime.Now:HH:mm:ss.fff} [{level}] {trimmed}");
+            }
+            catch (Exception)
+            {
+                // Logging to disk must never take the window down.
+            }
+        }
+
+        _pendingLogs.Enqueue(new ConsoleEntry(DateTime.Now, level, trimmed));
+        while (_pendingLogs.Count > MaxPendingLogs)
+            _pendingLogs.Dequeue();
+        if (!_logFlushTimer.IsEnabled)
+            _logFlushTimer.Start();
+    }
+
+    private void FlushConsoleQueue()
+    {
+        if (AppLog.IsOff)
+        {
+            _pendingLogs.Clear();
+            _logFlushTimer.Stop();
+            return;
+        }
+
+        if (_pendingLogs.Count == 0)
+        {
+            _logFlushTimer.Stop();
+            return;
+        }
+
+        for (var added = 0; added < ConsoleLinesPerFlush && _pendingLogs.Count > 0; added++)
+            _console.Add(_pendingLogs.Dequeue());
+
+        var limit = AppLog.IsDebug ? DebugConsoleLineLimit : ConsoleLineLimit;
         while (_console.Count > limit)
             _console.RemoveAt(0);
+
+        UpdateConsoleSummary();
+        if (_console.Count > 0)
+            ConsoleList.ScrollIntoView(_console[^1]);
+    }
+
+    private void UpdateConsoleSummary()
+    {
         ConsoleEmptyHint.Visibility = _console.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ConsoleSummary.Text = _console.Count switch
         {
@@ -1471,8 +1740,6 @@ public partial class MainWindow : Window
             1 => Text("1 line", "۱ خط"),
             _ => Text($"{_console.Count} lines", $"{_console.Count} خط")
         };
-        if (_console.Count > 0)
-            ConsoleList.ScrollIntoView(_console[^1]);
     }
 
     private void HandleBackendEvent(JsonElement message)
@@ -1594,6 +1861,14 @@ public partial class MainWindow : Window
                         ReferenceEquals(statsGrowUpWindow.Account, account))
                         statsGrowUpWindow.ApplyStats(message);
                     break;
+                case "city_queue_state":
+                    if (_growUpWindow is { } queueGrowUpWindow &&
+                        ReferenceEquals(queueGrowUpWindow.Account, account))
+                    {
+                        queueGrowUpWindow.ApplyQueueState(message);
+                    }
+
+                    break;
                 case "guild_state":
                     account.GuildKnown = !message.TryGetProperty("known", out var guildKnown) || guildKnown.ValueKind != JsonValueKind.False;
                     account.InGuild = message.TryGetProperty("in_guild", out var inGuild) && inGuild.ValueKind == JsonValueKind.True;
@@ -1616,6 +1891,7 @@ public partial class MainWindow : Window
                         totalHelps.ValueKind == JsonValueKind.Number &&
                         totalHelps.TryGetUInt64(out var helpCount))
                         account.SetHelpCount(helpCount);
+                    LogAllianceHelpState(message, prefix);
                     break;
                 case "bag_items":
                     var items = new List<(uint Id, ulong Count)>();
@@ -2007,33 +2283,108 @@ public partial class MainWindow : Window
                 }
                 case "farm_status":
                 {
+                    // Same mapping as the Avalonia window: every status gets
+                    // a localized console line (dispatches with coordinates
+                    // and formation included), per-slot card statuses, and
+                    // the calm-mode panel behavior.
                     var farmStatus = ReadString(message, "status") ?? string.Empty;
-                    if (farmStatus == "started")
-                        account.FarmRunning = true;
-                    else if (farmStatus == "stopped")
-                        account.FarmRunning = false;
-                    if (_autoFarmWindow is AutoFarmWindow statusWindow && ReferenceEquals(statusWindow.Account, account))
-                        statusWindow.ShowFarmStatus(farmStatus, ReadString(message, "detail") ?? string.Empty);
-                    var localizedFarmStatus = farmStatus switch
+                    var slotNumber = message.TryGetProperty("slot_index", out var farmSlot) &&
+                                     farmSlot.ValueKind == JsonValueKind.Number &&
+                                     farmSlot.TryGetInt32(out var farmSlotIndex)
+                        ? farmSlotIndex + 1
+                        : 0;
+                    var resourceName = message.TryGetProperty("resource", out var farmResource) &&
+                                       farmResource.ValueKind == JsonValueKind.Number &&
+                                       farmResource.TryGetUInt32(out var resourceType)
+                        ? resourceType switch
+                        {
+                            FarmCatalog.FoodType => Localizer.Instance["FoodLabel"],
+                            FarmCatalog.WoodType => Localizer.Instance["WoodLabel"],
+                            FarmCatalog.SteelType => Localizer.Instance["SteelLabel"],
+                            FarmCatalog.OilType => Localizer.Instance["OilLabel"],
+                            _ => string.Empty
+                        }
+                        : string.Empty;
+                    var level = message.TryGetProperty("level", out var farmLevel) &&
+                                farmLevel.ValueKind == JsonValueKind.Number &&
+                                farmLevel.TryGetUInt32(out var nodeLevel)
+                        ? nodeLevel
+                        : 0;
+                    var statusDetail = ReadString(message, "detail") ?? string.Empty;
+                    var errorKind = ReadString(message, "error_kind");
+                    var farmMessage = farmStatus switch
                     {
                         "started" => Localizer.Instance["AutoFarmRunning"],
+                        "waiting_map" => Localizer.Instance["AutoFarmWaitingMap"],
                         "stopped" => Localizer.Instance["AutoFarmStopped"],
-                        "marching" => Localizer.Instance["AutoFarmStateMarching"],
-                        "gathering" => Localizer.Instance["AutoFarmStateGathering"],
-                        "returning" => Localizer.Instance["AutoFarmStateReturning"],
-                        "blocked" => Localizer.Instance["AutoFarmStateBlocked"],
-                        "cooldown" => Localizer.Instance["AutoFarmStateCooldown"],
-                        "paused" => Localizer.Instance["AutoFarmStatePaused"],
-                        "empty" => Localizer.Instance["AutoFarmStateEmpty"],
-                        "off" => Localizer.Instance["AutoFarmStateOff"],
-                        _ => farmStatus
+                        "active" => Localizer.Instance.Format("AutoFarmAlreadyActive", slotNumber),
+                        "sent" when message.TryGetProperty("x", out var farmX) &&
+                                    farmX.TryGetInt64(out var serverX) &&
+                                    message.TryGetProperty("y", out var farmY) &&
+                                    farmY.TryGetInt64(out var serverY) =>
+                            Localizer.Instance.Format("AutoFarmDispatchSent", slotNumber, resourceName, level,
+                                ((double)serverX / 6000).ToString("0.##", CultureInfo.InvariantCulture),
+                                ((double)serverY / 6000).ToString("0.##", CultureInfo.InvariantCulture),
+                                FarmFormation(message)),
+                        "no_free_node" => Localizer.Instance.Format("AutoFarmNoNode", slotNumber, resourceName),
+                        "waiting_formation" => Localizer.Instance.Format("AutoFarmWaitingFormation", slotNumber),
+                        "waiting_march_home" => Localizer.Instance.Format("AutoFarmWaitingMarchHome", slotNumber),
+                        "returned" => Localizer.Instance.Format("AutoFarmReturned", slotNumber),
+                        "pending_confirm" => Localizer.Instance.Format("AutoFarmDispatchPending", slotNumber),
+                        "returning" => Localizer.Instance.Format("AutoFarmSlotReturning", slotNumber),
+                        "home" when slotNumber > 0 => Localizer.Instance.Format("AutoFarmMarchHome", slotNumber),
+                        "human_wait" when slotNumber > 0 =>
+                            Localizer.Instance.Format("AutoFarmHumanWait", slotNumber, statusDetail),
+                        "lost" => Localizer.Instance.Format("AutoFarmDispatchError", slotNumber, statusDetail),
+                        "blocked" when errorKind == "hero_busy" && slotNumber > 0 =>
+                            Localizer.Instance.Format("AutoFarmHeroBusy", slotNumber),
+                        "blocked" => slotNumber > 0
+                            ? Localizer.Instance.Format("AutoFarmDispatchError", slotNumber, statusDetail)
+                            : statusDetail,
+                        "error" => slotNumber > 0
+                            ? Localizer.Instance.Format("AutoFarmDispatchError", slotNumber, statusDetail)
+                            : statusDetail,
+                        _ => string.Empty
                     };
-                    if (localizedFarmStatus.Length > 0 &&
-                        farmStatus is "started" or "stopped" or "error" or "blocked" or "marching" or "gathering" or "returning" or "cooldown" or "paused")
+                    var calmMode = account.AutoFarm.Enabled && !account.AutoFarm.DeveloperMode;
+                    if (farmStatus == "started")
+                        account.FarmRunning = true;
+                    if (farmStatus == "stopped")
+                        account.FarmRunning = false;
+                    if (farmStatus is "stopped" or "started")
+                        account.ClearFarmSlotStatuses();
+                    if (farmStatus is "started" && calmMode)
+                        MarkSlotsGathering(account);
+                    else if (!calmMode && slotNumber > 0 && farmMessage.Length > 0)
                     {
-                        AddLog(prefix + localizedFarmStatus +
-                               (ReadString(message, "detail") is { Length: > 0 } farmDetail ? $": {farmDetail}" : string.Empty),
-                            farmStatus is "error" or "blocked" ? "warn" : "info");
+                        account.SetFarmSlotStatus(slotNumber - 1, farmMessage,
+                            farmStatus switch
+                            {
+                                "sent" or "active" or "home" => "success",
+                                "error" or "blocked" or "lost" => "warn",
+                                _ => "info"
+                            });
+                    }
+
+                    if (farmMessage.Length > 0)
+                    {
+                        var statusLevel = farmStatus switch
+                        {
+                            "sent" => "success",
+                            "active" => "success",
+                            "home" => "success",
+                            "error" => "warn",
+                            "blocked" => "warn",
+                            "lost" => "warn",
+                            _ => "info"
+                        };
+                        AddLog(prefix + farmMessage, statusLevel);
+                        if ((!calmMode || farmStatus is "started" or "stopped") &&
+                            _autoFarmWindow is AutoFarmWindow farmWindow &&
+                            ReferenceEquals(farmWindow.Account, account))
+                        {
+                            farmWindow.ShowFarmStatus(farmMessage, statusLevel);
+                        }
                     }
 
                     break;

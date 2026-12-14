@@ -51,6 +51,9 @@
                           Checked="AutoDisconnectChanged" Unchecked="AutoDisconnectChanged"
                           AutomationProperties.Name="{loc:Loc Key=AutoFarmAutoDisconnect}"
                           ToolTip.Tip="{loc:Loc Key=AutoFarmAutoDisconnectTip}" />
+                <CheckBox x:Name="VipBonusCheck" FontSize="10.5" Padding="4,0,0,0"
+                          Checked="VipChanged" Unchecked="VipChanged"
+                          AutomationProperties.Name="{loc:Loc Key=AutoFarmVip}" />
                 <Button Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
                         FontSize="12" Click="Close_Click"
                         AutomationProperties.Name="{loc:Loc Key=CloseWindow}"

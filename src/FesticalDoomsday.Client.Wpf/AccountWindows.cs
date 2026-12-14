@@ -800,7 +800,7 @@ public sealed class TransportWindow : AccountWindow
         _capacity = null;
         _capacityTargetId = 0;
         _requestedTargetId = targetId;
-        _targetStatus.Text = Localizer.Instance["TransportSending"];
+        _targetStatus.Text = Localizer.Instance["TransportChecking"];
         UpdateSendState();
         if (!_requestCapacity(targetId))
         {
@@ -836,12 +836,14 @@ public sealed class TransportWindow : AccountWindow
     private void UpdateSendState()
     {
         var hasBuilding = _snapshot is null || !_snapshot.Known || _snapshot.Level > 0;
-        var targetKnown = _capacity is not null && _capacityTargetId == _requestedTargetId && _capacity.Target is { Level: > 0 };
-        var targetMatchesCapacity = TryTarget(out var inputTarget) && inputTarget == _capacityTargetId &&
-                                    inputTarget == _requestedTargetId;
+        // Same rule as the Avalonia window: Send needs a receiver and an
+        // amount, nothing more. The server is the authority on the
+        // receiver's level and the daily limits, and its answer lands in
+        // the status line — a receiver outside the nearby-castle list (or
+        // a lost capacity reply) must not make a valid send impossible.
         var amountIsValid = TryReadAmount(out var enteredAmount) && enteredAmount == _amount && enteredAmount > 0;
-        _sendButton.IsEnabled = !_sending && Account.IsConnected && hasBuilding && targetKnown &&
-                                targetMatchesCapacity && amountIsValid;
+        _sendButton.IsEnabled = !_sending && Account.IsConnected && hasBuilding &&
+                                TryTarget(out _) && amountIsValid;
     }
 
     private static TransportLimit ParseLimit(System.Text.Json.JsonElement entry) => new()
@@ -1045,26 +1047,13 @@ public sealed class AutoFarmWindow : AccountWindow
             : Localizer.Instance["AutoFarmOffline"];
     }
 
-    public void ShowFarmStatus(string state, string detail)
+    public void ShowFarmStatus(string text, string level)
     {
-        var localizedState = state switch
-        {
-            "started" => Localizer.Instance["AutoFarmRunning"],
-            "stopped" => Localizer.Instance["AutoFarmStopped"],
-            "marching" => Localizer.Instance["AutoFarmStateMarching"],
-            "gathering" => Localizer.Instance["AutoFarmStateGathering"],
-            "returning" => Localizer.Instance["AutoFarmStateReturning"],
-            "blocked" => Localizer.Instance["AutoFarmStateBlocked"],
-            "cooldown" => Localizer.Instance["AutoFarmStateCooldown"],
-            "paused" => Localizer.Instance["AutoFarmStatePaused"],
-            "empty" => Localizer.Instance["AutoFarmStateEmpty"],
-            "off" => Localizer.Instance["AutoFarmStateOff"],
-            "active" => Localizer.Instance["AutoFarmStateGathering"],
-            _ => state
-        };
-        _status.Text = detail.Length > 0 ? $"{localizedState}: {detail}" : localizedState;
+        // Same contract as the Avalonia window: the main window hands over
+        // the already-localized message and its severity level.
+        _status.Text = text;
         _status.Foreground = (Brush)Application.Current.FindResource(
-            state is "error" or "blocked" ? "WarnBrush" : "AccentLightTextBrush");
+            level is "error" or "warn" ? "WarnBrush" : "AccentLightTextBrush");
     }
 
     protected override void RefreshLocalization()
@@ -1277,7 +1266,7 @@ public sealed class AutoFarmWindow : AccountWindow
             var choices = new List<SelectionOption> { new(Localizer.Instance["AutoFarmNone"], 0) };
             choices.AddRange(options);
             if (selected > 0 && choices.All(choice => choice.Value != selected))
-                choices.Add(new SelectionOption($"ID {selected} (not in current roster)", selected));
+                choices.Add(new SelectionOption(Localizer.Instance.Format("FarmSlotNotInRoster", selected), selected));
             combo.ItemsSource = choices;
             combo.SelectedValue = current is { } currentValue && choices.Any(choice => choice.Value == currentValue)
                 ? currentValue

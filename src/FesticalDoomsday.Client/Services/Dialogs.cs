@@ -10,7 +10,17 @@ public static class Dialogs
     public static async Task<bool> ConfirmAsync(Window owner, string title, string message,
         string confirmText, string cancelText)
     {
-        var dialog = ConfirmDialog.Create(title, message, confirmText, cancelText);
-        return await dialog.ShowDialog<bool>(owner);
+        try
+        {
+            var dialog = ConfirmDialog.Create(title, message, confirmText, cancelText);
+            return await dialog.ShowDialog<bool>(owner);
+        }
+        catch (Exception)
+        {
+            // The owner window is closing (or the platform dialog failed):
+            // an async-void handler must never crash on this. Safe default:
+            // treat as "cancelled", exactly like dismissing the dialog.
+            return false;
+        }
     }
 }

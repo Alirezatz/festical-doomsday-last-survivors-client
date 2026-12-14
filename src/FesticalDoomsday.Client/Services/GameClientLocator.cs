@@ -59,6 +59,11 @@ public sealed class GameClientLocator : IGameClientLocator
             // .so on Linux, .dylib inside the .app bundle on macOS.
             var searchRoots = new List<string> { gameDirectory };
             var isAppBundle = gameDirectory.EndsWith(".app", StringComparison.OrdinalIgnoreCase);
+            // Selecting the bundle's inner "Contents" folder directly is the
+            // same layout: its "Data" directory holds the metadata.
+            var folderName = Path.GetFileName(gameDirectory.TrimEnd(
+                Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            var isContentsFolder = string.Equals(folderName, "Contents", StringComparison.OrdinalIgnoreCase);
             if (isAppBundle)
                 searchRoots.Add(Path.Combine(gameDirectory, "Contents"));
             string[] assemblyNames = OperatingSystem.IsWindows()
@@ -90,7 +95,8 @@ public sealed class GameClientLocator : IGameClientLocator
                 var rootName = Path.GetFileName(root.TrimEnd(
                     Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 expectedNames.Add(rootName + "_Data");
-                if (isAppBundle && root.EndsWith("Contents", StringComparison.OrdinalIgnoreCase))
+                if ((isAppBundle || isContentsFolder) &&
+                    root.EndsWith("Contents", StringComparison.OrdinalIgnoreCase))
                     expectedNames.Add("Data");
             }
 

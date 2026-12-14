@@ -87,6 +87,17 @@ jobs:
           -p:PublishTrimmed=false
           --output artifacts/${{ matrix.folder }}
 
+      - name: Bundle Il2CppDumper loose next to the app
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="src/FesticalDoomsday.Client/App Data/Il2CppDumper"
+          dst="artifacts/${{ matrix.folder }}/App Data/Il2CppDumper"
+          mkdir -p "$dst"
+          cp -R "$src"/. "$dst"/
+          test -f "$dst/Il2CppDumper.exe"
+          test -f "$dst/Il2CppDumper.dll"
+
       - name: Publish CLI (self contained, single file)
         run: >
           dotnet publish tools/FesticalDoomsday.Cli/FesticalDoomsday.Cli.csproj
@@ -98,6 +109,17 @@ jobs:
           -p:DebugType=none
           -p:PublishTrimmed=false
           --output artifacts/${{ matrix.folder }}-cli
+
+      - name: Bundle Il2CppDumper loose next to the CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="src/FesticalDoomsday.Client/App Data/Il2CppDumper"
+          dst="artifacts/${{ matrix.folder }}-cli/App Data/Il2CppDumper"
+          mkdir -p "$dst"
+          cp -R "$src"/. "$dst"/
+          test -f "$dst/Il2CppDumper.exe"
+          test -f "$dst/Il2CppDumper.dll"
 
       - name: Package
         shell: bash
@@ -111,10 +133,10 @@ jobs:
             CLI_BINARY="${CLI_BINARY}.exe"
           fi
           cd artifacts/${{ matrix.folder }}
-          test -d "App Data/Il2CppDumper"
+          test -f "App Data/Il2CppDumper/Il2CppDumper.exe"
           "$SEVENZIP" a -t7z "../${{ matrix.archive }}" "$APP_BINARY" "App Data"
           cd ../${{ matrix.folder }}-cli
-          test -d "App Data/Il2CppDumper"
+          test -f "App Data/Il2CppDumper/Il2CppDumper.exe"
           "$SEVENZIP" a -t7z "../${{ matrix.cli_archive }}" "$CLI_BINARY" "App Data"
 
       - name: Upload artifact
@@ -149,12 +171,26 @@ jobs:
           -p:PublishTrimmed=false
           --output artifacts/windows-x64-wpf
 
+      - name: Bundle Il2CppDumper loose next to the WPF client
+        shell: pwsh
+        run: |
+          $src = "src/FesticalDoomsday.Client/App Data/Il2CppDumper"
+          $dst = "artifacts/windows-x64-wpf/App Data/Il2CppDumper"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item -Recurse -Force (Join-Path $src "*") $dst
+          if (-not (Test-Path (Join-Path $dst "Il2CppDumper.exe"))) {
+            throw "Il2CppDumper.exe is missing from the WPF publish output."
+          }
+          if (-not (Test-Path (Join-Path $dst "Il2CppDumper.dll"))) {
+            throw "Il2CppDumper.dll is missing from the WPF publish output."
+          }
+
       - name: Package WPF client
         shell: pwsh
         run: |
           Push-Location "artifacts/windows-x64-wpf"
-          if (-not (Test-Path "App Data/Il2CppDumper")) {
-            throw "App Data/Il2CppDumper is missing from the WPF publish output."
+          if (-not (Test-Path "App Data/Il2CppDumper/Il2CppDumper.exe")) {
+            throw "App Data/Il2CppDumper/Il2CppDumper.exe is missing from the WPF publish output."
           }
           7z a -t7z "../FesticalDoomsdayClient.Wpf-windows-x64.7z" "FesticalDoomsdayClient.Wpf.exe" "App Data"
           if ($LASTEXITCODE -ne 0) {

@@ -117,13 +117,20 @@ public static class OpcodeTable
 
     private static bool IsOlder(string candidate, string compiled)
     {
-        if (!Version.TryParse(candidate, out var candidateVersion) ||
-            !Version.TryParse(compiled, out var compiledVersion))
-        {
+        if (string.Equals(candidate, compiled, StringComparison.Ordinal))
             return false;
-        }
 
-        return candidateVersion < compiledVersion;
+        var candidateParses = Version.TryParse(candidate, out var candidateVersion);
+        var compiledParses = Version.TryParse(compiled, out var compiledVersion);
+        if (candidateParses && compiledParses)
+            return candidateVersion! < compiledVersion!;
+
+        // A fingerprint candidate ("fingerprint:<sha256>") has no ordering
+        // against a real compiled version: it cannot be proven newer, so the
+        // compiled snapshot wins. Against an unversioned compiled default
+        // ("unknown", both unparseable) the runtime table is the only update
+        // source there is, so it is accepted.
+        return !candidateParses && compiledParses;
     }
 
     private sealed record OpcodeDataDocument(

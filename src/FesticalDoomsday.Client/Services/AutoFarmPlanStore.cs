@@ -47,6 +47,35 @@ public sealed class AutoFarmPlanStore
     /// <summary>Full path of one account, used as the plan's key.</summary>
     public static string KeyFor(string capturePath) => Path.GetFullPath(capturePath);
 
+    private static bool IsSameAccountKey(string left, string right) =>
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? string.Equals(left, right, StringComparison.OrdinalIgnoreCase)
+            : string.Equals(left, right, StringComparison.Ordinal);
+
+    private static JsonNode? FindPlan(JsonObject plans, string accountKey)
+    {
+        if (plans.TryGetPropertyValue(accountKey, out var exact))
+            return exact;
+        foreach (var entry in plans)
+        {
+            if (IsSameAccountKey(entry.Key, accountKey))
+                return entry.Value;
+        }
+
+        return null;
+    }
+
+    private static void RemoveCaseVariant(JsonObject plans, string accountKey)
+    {
+        foreach (var key in plans.Select(entry => entry.Key)
+                     .Where(key => !string.Equals(key, accountKey, StringComparison.Ordinal) &&
+                                   IsSameAccountKey(key, accountKey))
+                     .ToList())
+        {
+            plans.Remove(key);
+        }
+    }
+
     /// <summary>
     /// Save the plan of one account. Throws on storage failure so the caller can
     /// tell the user the save did not happen instead of claiming it did.
@@ -63,6 +92,10 @@ public sealed class AutoFarmPlanStore
             var root = ReadDocument();
             var plans = root["plans"] as JsonObject ?? new JsonObject();
             root["plans"] = plans;
+            // Remove a case-variant of the same path (Windows/macOS file
+            // systems are case-insensitive; the registry and drag-drop can
+            // hand us different casing for the same account file).
+            RemoveCaseVariant(plans, accountKey);
             plans[accountKey] = SerializePlan(settings);
             WriteDocument(root);
         }
@@ -85,7 +118,8 @@ public sealed class AutoFarmPlanStore
                 var root = File.Exists(_path)
                     ? JsonNode.Parse(File.ReadAllText(_path)) as JsonObject
                     : null;
-                node = (root?["plans"] as JsonObject)?[accountKey];
+                var plans = root?["plans"] as JsonObject;
+                node = plans is null ? null : FindPlan(plans, accountKey);
             }
             catch (Exception)
             {

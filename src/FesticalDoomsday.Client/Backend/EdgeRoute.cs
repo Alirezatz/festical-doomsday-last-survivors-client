@@ -274,8 +274,9 @@ internal static class EdgeRoute
             : throw new InvalidDataException($"Edge table port {value} is outside 1-65535.");
 
     private static long GetInt64(IReadOnlyDictionary<string, JsonElement> item, string key) =>
-        item.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.Number
-            ? value.GetInt64()
+        item.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt64(out var number)
+            ? number
             : 0;
 
     private static string GetString(IReadOnlyDictionary<string, JsonElement> item, string key) =>
@@ -444,7 +445,22 @@ internal static class EdgeRoute
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
         using var response = await client.SendAsync(request, cancellation.Token);
         response.EnsureSuccessStatusCode();
-        var payload = await response.Content.ReadAsStringAsync(cancellation.Token);
+        // A dns-json answer for one host is a few hundred bytes; cap the body
+        // so a hostile/compromised endpoint cannot stream unbounded memory
+        // into the process inside the timeout window.
+        const int maxDohBodyBytes = 256 * 1024;
+        await using var bodyStream = await response.Content.ReadAsStreamAsync(cancellation.Token);
+        using var body = new MemoryStream();
+        var chunk = new byte[8192];
+        int read;
+        while ((read = await bodyStream.ReadAsync(chunk, cancellation.Token)) > 0)
+        {
+            if (body.Length + read > maxDohBodyBytes)
+                throw new InvalidDataException("DoH response exceeds the size limit.");
+            body.Write(chunk, 0, read);
+        }
+
+        var payload = Encoding.UTF8.GetString(body.ToArray());
         using var document = JsonDocument.Parse(payload);
         var root = document.RootElement;
         if (!root.TryGetProperty("Status", out var status) || status.ValueKind != JsonValueKind.Number ||

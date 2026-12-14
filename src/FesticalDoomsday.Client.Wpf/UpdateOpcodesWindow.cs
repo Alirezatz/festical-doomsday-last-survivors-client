@@ -154,18 +154,20 @@ public sealed class UpdateOpcodesWindow : Window
     private async Task<bool> ConfirmDumperDownloadAsync(string message, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var answer = MessageBoxResult.No;
+        var answer = false;
         await Dispatcher.InvokeAsync(() =>
         {
-            answer = MessageBox.Show(
+            // Localized confirm dialog (the OS MessageBox buttons are always
+            // English Yes/No, which breaks the Persian UI).
+            answer = ConfirmDialog.Show(
                 this,
-                message,
                 Text("Il2CppDumper not found", "Il2CppDumper پیدا نشد"),
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question);
+                message,
+                Text("Download", "دانلود"),
+                Text("Cancel", "لغو"));
         });
         cancellationToken.ThrowIfCancellationRequested();
-        return answer == MessageBoxResult.Yes;
+        return answer;
     }
 
     private void LanguageChanged(object? sender, EventArgs e)
@@ -264,6 +266,14 @@ public sealed class UpdateOpcodesWindow : Window
                         $"تمام شد: {result.Added} افزوده، {result.Removed} حذف، {result.Renamed} تغییر نام؛ ساختار پروتکل ({result.LayoutMessageCount} پیام) تازه شد. برای استفاده از داده‌های جدید برنامه را دوباره اجرا کن.");
                     if (!string.IsNullOrWhiteSpace(result.CatalogRefresh))
                         _status.Text += " " + result.CatalogRefresh;
+                    break;
+                case OpcodeUpdateStatus.ExtractionNotImplemented:
+                    _status.Text = Text("Extraction not implemented yet.", "استخراج هنوز پیاده‌سازی نشده است.");
+                    ShowError(result.Error?.Message);
+                    break;
+                case OpcodeUpdateStatus.OutOfDate:
+                    _status.Text = Text("The opcode table is out of date.", "جدول کدهای پیام قدیمی است.");
+                    ShowError(result.Error?.Message);
                     break;
                 case OpcodeUpdateStatus.Cancelled:
                     _status.Text = Text("Update cancelled.", "به‌روزرسانی لغو شد.");

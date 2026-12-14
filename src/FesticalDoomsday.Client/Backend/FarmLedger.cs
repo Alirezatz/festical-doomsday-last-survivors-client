@@ -797,20 +797,54 @@ public sealed class FarmReplyGate
 {
     private readonly BlockingCollection<CreateMarchResult> _replies = new();
 
+    // Replies still owed by timed-out dispatches. The create-march reply
+    // carries no target/hero correlation, so a reply that lands after its
+    // dispatch timed out is indistinguishable from the next dispatch's
+    // reply by payload — only FIFO order separates them. The worker marks
+    // each timeout here, and the next await discards that many leading
+    // replies instead of attributing the stale one to the new slot (which
+    // would register the wrong march entity under the wrong slot). Only
+    // the serialized farm worker touches this counter.
+    private int _staleExpected;
+
+    /// <summary>Record that one timed-out dispatch may still produce a late reply to discard.</summary>
+    public void ExpectStale() => _staleExpected++;
+
     /// <summary>Drop every queued reply; returns how many were discarded.</summary>
     public int DiscardStale()
     {
         var discarded = 0;
         while (_replies.TryTake(out _))
             discarded++;
+        if (discarded > 0)
+            _staleExpected = Math.Max(0, _staleExpected - discarded);
         return discarded;
     }
 
     public void Enqueue(CreateMarchResult reply) => _replies.TryAdd(reply);
 
-    /// <summary>Dequeue a reply within <paramref name="timeout"/>; null means the outcome is unknown.</summary>
-    public CreateMarchResult? AwaitNext(TimeSpan timeout) =>
-        _replies.TryTake(out var reply, timeout) ? reply : null;
+    /// <summary>
+    /// Dequeue the next genuine reply within <paramref name="timeout"/>,
+    /// discarding any replies still owed by timed-out dispatches first;
+    /// null means the outcome is unknown.
+    /// </summary>
+    public CreateMarchResult? AwaitNext(TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero || !_replies.TryTake(out var reply, remaining))
+                return null;
+            if (_staleExpected > 0)
+            {
+                _staleExpected--;
+                continue;
+            }
+
+            return reply;
+        }
+    }
 
     public int Count => _replies.Count;
 }

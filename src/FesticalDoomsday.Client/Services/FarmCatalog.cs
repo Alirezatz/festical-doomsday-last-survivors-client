@@ -139,18 +139,24 @@ public static class FarmCatalog
     static FarmCatalog()
     {
         var catalog = Load();
-        TroopRows = catalog?.Troops ?? [];
-        HeroRows = catalog?.Heroes ?? [];
-        NodeRows = catalog?.Nodes ?? [];
-        CastleRows = catalog?.Castles ?? [];
-        VipRows = catalog?.Vip ?? [];
+        // Null rows deserialize fine from a corrupt/hand-edited runtime file;
+        // filter them here so a bad row can never turn into a permanent
+        // TypeInitializationException from this static constructor.
+        TroopRows = (catalog?.Troops ?? []).Where(row => row is not null).ToList();
+        HeroRows = (catalog?.Heroes ?? []).Where(row => row is not null).ToList();
+        NodeRows = (catalog?.Nodes ?? []).Where(row => row is not null).ToList();
+        CastleRows = (catalog?.Castles ?? []).Where(row => row is not null).ToList();
+        VipRows = (catalog?.Vip ?? []).Where(row => row is not null).ToList();
         RefineryLevelExpCosts = catalog?.RefineryLevelExpCosts ?? [];
         RefineryOreBySeedId = (catalog?.RefinerySeeds ?? [])
+            .Where(seed => seed is not null)
             .GroupBy(seed => seed.SeedId)
             .ToDictionary(group => group.Key, group => (ulong)group.First().ItemId);
-        SpecialVehiclesFromCatalog = catalog?.SpecialVehicles is { Count: > 0 };
+        SpecialVehiclesFromCatalog = catalog?.SpecialVehicles?.Any(vehicle => vehicle is not null) == true;
         LoadedSpecialVehicleNames = SpecialVehiclesFromCatalog
-            ? catalog!.SpecialVehicles!.GroupBy(vehicle => vehicle.Id)
+            ? catalog!.SpecialVehicles!
+                .Where(vehicle => vehicle is not null)
+                .GroupBy(vehicle => vehicle.Id)
                 .ToDictionary(group => group.Key, group => group.First().Name)
             : new Dictionary<uint, string>(FallbackSpecialVehicleNames);
         // First row wins on a duplicate id: a regenerated catalog with one

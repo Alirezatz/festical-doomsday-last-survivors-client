@@ -1171,10 +1171,10 @@ public static class Protocol
     }
 
     public static byte[] FVarint(int num, ulong val) =>
-        Concat(EncVarint((ulong)(num << 3)), EncVarint(val));
+        Concat(EncVarint((ulong)(uint)num << 3), EncVarint(val));
 
     public static byte[] FBytes(int num, byte[] data) =>
-        Concat(EncVarint((ulong)((num << 3) | 2)), EncVarint((ulong)data.Length), data);
+        Concat(EncVarint(((ulong)(uint)num << 3) | 2), EncVarint((ulong)data.Length), data);
 
     public static byte[] FBytes(int num, string data) => FBytes(num, Encoding.UTF8.GetBytes(data));
 
@@ -1931,7 +1931,7 @@ public static class Protocol
             try
             {
                 var info = Parse(outer.Data);
-                var id = (uint)GetVarint(info, LayoutField("ItemInfo", "ItemId", 1));
+                var id = CheckedUInt32(GetVarint(info, LayoutField("ItemInfo", "ItemId", 1)));
                 if (id != 0)
                     items.Add(new ItemRecord { Id = id, Count = GetVarint(info, LayoutField("ItemInfo", "Count", 2)) });
             }
@@ -1951,7 +1951,7 @@ public static class Protocol
         try
         {
             var fields = Parse(info);
-            var id = (uint)GetVarint(fields, LayoutField("ItemInfo", "ItemId", 1));
+            var id = CheckedUInt32(GetVarint(fields, LayoutField("ItemInfo", "ItemId", 1)));
             return id == 0 ? null : new ItemRecord { Id = id, Count = GetVarint(fields, LayoutField("ItemInfo", "Count", 2)) };
         }
         catch (ProtocolError)
@@ -1981,8 +1981,8 @@ public static class Protocol
                         var resource = Parse(field.Data);
                         rewards.Add(new ResourceGrant
                         {
-                            ResType = (uint)GetVarint(resource, LayoutField("Resource", "ResType", 1)),
-                            SubType = (uint)GetVarint(resource, LayoutField("Resource", "SubType", 2)),
+                            ResType = CheckedUInt32(GetVarint(resource, LayoutField("Resource", "ResType", 1))),
+                            SubType = CheckedUInt32(GetVarint(resource, LayoutField("Resource", "SubType", 2))),
                             Value = GetVarint(resource, LayoutField("Resource", "Value", 3))
                         });
                     }
@@ -1999,8 +1999,8 @@ public static class Protocol
 
         return new ItemUseResult
         {
-            Id = (uint)GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "Id", 1)),
-            Count = (uint)GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "Count", 2)),
+            Id = CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "Id", 1))),
+            Count = CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "Count", 2))),
             ErrorCode = CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLItemUseReply", "ErrorCode", 99))),
             Rewards = rewards
         };
@@ -2302,8 +2302,8 @@ public static class Protocol
         var inner = Parse(info);
         return new BountyTurntableInfo
         {
-            ActivityId = (uint)GetVarint(inner, LayoutField("PlayerActivityChickenTurntableInfo", "ActivityId", 1)),
-            RefreshCount = (uint)GetVarint(inner, LayoutField("PlayerActivityChickenTurntableInfo", "RefreshCount", 3))
+            ActivityId = CheckedUInt32(GetVarint(inner, LayoutField("PlayerActivityChickenTurntableInfo", "ActivityId", 1))),
+            RefreshCount = CheckedUInt32(GetVarint(inner, LayoutField("PlayerActivityChickenTurntableInfo", "RefreshCount", 3)))
         };
     }
 
@@ -2321,8 +2321,8 @@ public static class Protocol
                 var inner = Parse(field.Data);
                 rewards.Add(new BountyTurntableReward
                 {
-                    ResType = (uint)GetVarint(inner, LayoutField("Resource", "ResType", 1)),
-                    SubType = (uint)GetVarint(inner, LayoutField("Resource", "SubType", 2)),
+                    ResType = CheckedUInt32(GetVarint(inner, LayoutField("Resource", "ResType", 1))),
+                    SubType = CheckedUInt32(GetVarint(inner, LayoutField("Resource", "SubType", 2))),
                     Value = GetVarint(inner, LayoutField("Resource", "Value", 3))
                 });
             }
@@ -2356,8 +2356,8 @@ public static class Protocol
 
         return new BountyTurntableReply
         {
-            ActivityId = (uint)GetVarint(fields, LayoutField("MsgCL2GSActivityChickenTurntableReply", "ActivityId", 1)),
-            Count = (uint)GetVarint(fields, LayoutField("MsgCL2GSActivityChickenTurntableReply", "Count", 2)),
+            ActivityId = CheckedUInt32(GetVarint(fields, LayoutField("MsgCL2GSActivityChickenTurntableReply", "ActivityId", 1))),
+            Count = CheckedUInt32(GetVarint(fields, LayoutField("MsgCL2GSActivityChickenTurntableReply", "Count", 2))),
             ErrorCode = CheckedInt32(GetVarint(fields, LayoutField("MsgCL2GSActivityChickenTurntableReply", "ErrorCode", 99))),
             Rewards = rewards,
             RewardIds = rewardIds
@@ -2628,7 +2628,7 @@ public static class Protocol
         return new GuildGiftClaimAllResult(
             CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLGuildGiftClaimAllReply", "Type", 2))),
             claimed,
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLGuildGiftClaimAllReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLGuildGiftClaimAllReply", "ErrorCode", 99))));
     }
 
     /// <summary>Decode a single-gift claim reply: field 1 unique id, 2 type, 99 error code.</summary>
@@ -2638,7 +2638,7 @@ public static class Protocol
         return new GuildGiftClaimResult(
             CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLGuildGiftClaimReply", "Type", 2))),
             GetVarint(fields, LayoutField("MsgGS2CLGuildGiftClaimReply", "UniqueId", 1)),
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLGuildGiftClaimReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLGuildGiftClaimReply", "ErrorCode", 99))));
     }
 
     /// <summary>Decode the Alliance Fort claim payout and server error code.</summary>
@@ -2660,7 +2660,7 @@ public static class Protocol
 
         return new AllianceFortClaimResult(
             resources,
-            unchecked((int)GetVarint(fields, LayoutField(message, "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 99))));
     }
 
     private static GuildTechInfoData ParseGuildTechInfoData(byte[] bytes)
@@ -2894,7 +2894,7 @@ public static class Protocol
             CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLActivityAllTaskRewardReply", "ActivityId", 1))),
             CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLActivityAllTaskRewardReply", "SubId", 2))),
             CountVarints(fields, LayoutField("MsgGS2CLActivityAllTaskRewardReply", "TaskId", 10)),
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLActivityAllTaskRewardReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLActivityAllTaskRewardReply", "ErrorCode", 99))));
     }
 
     private static (uint ActivityId, IReadOnlyList<ActivityTaskEntry> Tasks)? ParseMallTaskData(byte[] data)
@@ -2950,7 +2950,7 @@ public static class Protocol
         var fields = Parse(body);
         return new NewMallFetchAllResult(
             CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLNewMallFetchAllTaskRewardReply", "ActivityId", 1))),
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLNewMallFetchAllTaskRewardReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLNewMallFetchAllTaskRewardReply", "ErrorCode", 99))));
     }
 
     /// <summary>Decode a single NewMall task-reward reply (same shape: activity id at 1, error at 99).</summary>
@@ -3524,7 +3524,7 @@ public static class Protocol
                         PlayerId = GetVarint(entry, LayoutField("CarriageCapacityData", "PlayerId", 4)),
                         SentToday = GetVarint(entry, LayoutField("CarriageCapacityData", "CarriageSendCount", 2)),
                         ReceivedToday = GetVarint(entry, LayoutField("CarriageCapacityData", "CarriageReceiveCount", 3)),
-                        TradingPostLevel = (uint)GetVarint(entry, LayoutField("CarriageCapacityData", "TradingPostLevel", 5))
+                        TradingPostLevel = CheckedUInt32(GetVarint(entry, LayoutField("CarriageCapacityData", "TradingPostLevel", 5)))
                     });
                 }
                 catch (ProtocolError)
@@ -3799,7 +3799,7 @@ public static class Protocol
                 var building = Parse(field.Data);
                 if (GetVarint(building, LayoutField("BuildingInfo", "Type", 2)) != TradingPostBuildingType)
                     continue;
-                var value = (uint)GetVarint(building, LayoutField("BuildingInfo", "Level", 3));
+                var value = CheckedUInt32(GetVarint(building, LayoutField("BuildingInfo", "Level", 3)));
                 if (value != 0 && (level is null || value > level))
                     level = value;
             }
@@ -3896,7 +3896,7 @@ public static class Protocol
         var fields = Parse(body);
         return new CityUpgradeReply(
             CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLCityUpgradeBuidlingReply", "BuildingId", 1))),
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLCityUpgradeBuidlingReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLCityUpgradeBuidlingReply", "ErrorCode", 99))));
     }
 
     /// <summary>
@@ -3909,14 +3909,14 @@ public static class Protocol
         var fields = Parse(body);
         return new CityCreateBuildingReply(
             CheckedUInt32(GetVarint(fields, LayoutField("MsgGS2CLCityCreateBuildingReply", "ConstructionType", 1))),
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLCityCreateBuildingReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLCityCreateBuildingReply", "ErrorCode", 99))));
     }
 
     /// <summary>Decodes MsgGS2CLResearchnReply: only the server error code (field 99).</summary>
     public static int ParseResearchReply(byte[] body)
     {
         var fields = Parse(body);
-        return unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLResearchnReply", "ErrorCode", 99)));
+        return CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLResearchnReply", "ErrorCode", 99)));
     }
 
     private static TechInfoData? ParseTechInfoData(List<PbField> fields)
@@ -3950,7 +3950,7 @@ public static class Protocol
         }
 
         return new DealResearchReply(
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLDealResearchReply", "ErrorCode", 99))),
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLDealResearchReply", "ErrorCode", 99))),
             info);
     }
 
@@ -4013,7 +4013,7 @@ public static class Protocol
             CheckedUInt32(GetVarint(fields, LayoutField(message, "CurBuffId", 2))),
             GetVarint(fields, LayoutField(message, "ExpireTime", 3)),
             GetVarint(fields, LayoutField(message, "CdTime", 4)),
-            unchecked((int)GetVarint(fields, LayoutField(message, "ErrorCode", 1))));
+            CheckedInt32(GetVarint(fields, LayoutField(message, "ErrorCode", 1))));
     }
 
     // ---- Refinery (TroopEquipFarm) replies -----------------------------------
@@ -4025,7 +4025,7 @@ public static class Protocol
         RefineryInfo? info = null;
         if (GetBytes(fields, LayoutField("MsgGS2CLTroopEquipFarmQueryReply", "OnlineInfo", 1)) is { } onlineBytes)
             info = ParseRefineryOnlineInfo(onlineBytes);
-        return new RefineryQueryReply(info, unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmQueryReply", "ErrorCode", 99))));
+        return new RefineryQueryReply(info, CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmQueryReply", "ErrorCode", 99))));
     }
 
     /// <summary>Decode <c>MsgGS2CLTroopEquipFarmPlantReply</c>: the lands planted and the fresh farm info.</summary>
@@ -4054,7 +4054,7 @@ public static class Protocol
             lands,
             GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmPlantReply", "IsAuto", 2)) != 0,
             ParseRefineryInfo(GetBytes(fields, LayoutField("MsgGS2CLTroopEquipFarmPlantReply", "FarmInfo", 3))),
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmPlantReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmPlantReply", "ErrorCode", 99))));
     }
 
     /// <summary>Decode <c>MsgGS2CLTroopEquipFarmHarvestReply</c>: fresh farm info plus what the harvest paid out.</summary>
@@ -4066,7 +4066,7 @@ public static class Protocol
             ParseRefineryResourceSet(GetBytes(fields, LayoutField("MsgGS2CLTroopEquipFarmHarvestReply", "Awards", 2))),
             GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmHarvestReply", "AutoHarvest", 4)) != 0,
             GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmHarvestReply", "ToBag", 5)) != 0,
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmHarvestReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmHarvestReply", "ErrorCode", 99))));
     }
 
     /// <summary>Decode the GetBagRes and Uplev replies: fresh farm info, any awards, field 99 error code.</summary>
@@ -4076,7 +4076,7 @@ public static class Protocol
         return new RefineryActionReply(
             ParseRefineryInfo(GetBytes(fields, LayoutField("MsgGS2CLTroopEquipFarmGetBagResReply", "FarmInfo", 1))),
             ParseRefineryResourceSet(GetBytes(fields, LayoutField("MsgGS2CLTroopEquipFarmGetBagResReply", "Awards", 2))),
-            unchecked((int)GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmGetBagResReply", "ErrorCode", 99))));
+            CheckedInt32(GetVarint(fields, LayoutField("MsgGS2CLTroopEquipFarmGetBagResReply", "ErrorCode", 99))));
     }
 
     /// <summary>
@@ -4322,8 +4322,8 @@ public static class Protocol
         try
         {
             var coord = Parse(data);
-            return (unchecked((int)GetVarint(coord, LayoutField("CityCoord", "X", 1))),
-                    unchecked((int)GetVarint(coord, LayoutField("CityCoord", "Y", 2))),
+            return (CheckedInt32(GetVarint(coord, LayoutField("CityCoord", "X", 1))),
+                    CheckedInt32(GetVarint(coord, LayoutField("CityCoord", "Y", 2))),
                     true);
         }
         catch (ProtocolError)
@@ -4439,8 +4439,14 @@ public static class Protocol
     private static uint CheckedUInt32(ulong value) =>
         value <= uint.MaxValue ? (uint)value : throw new ProtocolError("uint32 field is out of range");
 
+    // A protobuf int32 is sign-extended on the wire: -1 arrives as ulong.MaxValue,
+    // so the accepted range is [0, int.MaxValue] plus the sign-extended negatives
+    // [0xFFFFFFFF80000000, ulong.MaxValue]. Anything between (e.g. 2^32, which
+    // would truncate to a false-success 0) is a protocol error.
     private static int CheckedInt32(ulong value) =>
-        value <= int.MaxValue ? (int)value : throw new ProtocolError("int32 field is out of range");
+        value <= int.MaxValue || value >= 0xFFFFFFFF80000000UL
+            ? unchecked((int)value)
+            : throw new ProtocolError("int32 field is out of range");
 
     /// <summary>The game's <c>BuildType</c> of the Trading Post.</summary>
     public const uint TradingPostBuildingType = 1031;
@@ -4479,9 +4485,9 @@ public static class Protocol
             return new CarriageCreateResult
             {
                 ErrorCode = result.ErrorCode,
-                MarchIndex = (uint)GetVarint(carriage, LayoutField("CarriageDetailedData", "MarchIndex", 1)),
+                MarchIndex = CheckedUInt32(GetVarint(carriage, LayoutField("CarriageDetailedData", "MarchIndex", 1))),
                 EntityId = GetVarint(carriage, LayoutField("CarriageDetailedData", "EntityId", 3)),
-                Tax = (uint)GetVarint(carriage, LayoutField("CarriageDetailedData", "Tax", 5)),
+                Tax = CheckedUInt32(GetVarint(carriage, LayoutField("CarriageDetailedData", "Tax", 5))),
                 Value = value
             };
         }

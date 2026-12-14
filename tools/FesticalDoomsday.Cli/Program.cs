@@ -3,20 +3,21 @@ using System.Text.Json;
 using FesticalDoomsday.Client.Services;
 using FesticalDoomsday.Client.Updates;
 
-if (args.Length > 0
-    && (string.Equals(args[0], "update-client", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(args[0], "opcodes-update", StringComparison.OrdinalIgnoreCase)))
-{
-    return await RunUpdateClientAsync(args[1..]);
-}
-
 // Optional log-level override for diagnostics (the GUI persists its level in
-// settings.json; the CLI stays at Normal unless asked explicitly).
+// settings.json; the CLI stays at Normal unless asked explicitly). Applied
+// before the update-client branch too, so both modes honor it.
 if (Enum.TryParse<FesticalDoomsday.Client.Services.LogVerbosity>(
         Environment.GetEnvironmentVariable("FESTICALDOOMSDAY_LOG_LEVEL"),
         ignoreCase: true, out var cliLogLevel))
 {
     FesticalDoomsday.Client.Services.AppLog.Level = cliLogLevel;
+}
+
+if (args.Length > 0
+    && (string.Equals(args[0], "update-client", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(args[0], "opcodes-update", StringComparison.OrdinalIgnoreCase)))
+{
+    return await RunUpdateClientAsync(args[1..]);
 }
 
 if (args.Length > 0)
@@ -297,7 +298,7 @@ static async Task<int> RunUpdateClientAsync(string[] arguments)
                     dumpPath = arguments[++index];
                 break;
             default:
-                Console.Error.WriteLine($"Unknown opcodes-update option: {arguments[index]}.");
+                Console.Error.WriteLine($"Unknown update-client option: {arguments[index]}.");
                 return 2;
         }
     }

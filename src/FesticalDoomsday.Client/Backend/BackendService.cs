@@ -474,6 +474,27 @@ internal sealed class BackendService : IDisposable
         }
     }
 
+    // Turning a fleet feature off must also stop the pass that is in flight
+    // on the current account, not just skip the next accounts: the account
+    // command thread checks its cancel flag between steps/donations.
+    private void CancelGiftCollectPasses()
+    {
+        List<Account> accounts;
+        lock (_accountsLock)
+            accounts = _accounts.Values.ToList();
+        foreach (var account in accounts)
+            account.CancelGiftCollectPass();
+    }
+
+    private void CancelAllianceTechPasses()
+    {
+        List<Account> accounts;
+        lock (_accountsLock)
+            accounts = _accounts.Values.ToList();
+        foreach (var account in accounts)
+            account.CancelAllianceTechPass();
+    }
+
     private bool RemoveAccount(string accountId)
     {
         Account? account;
@@ -499,6 +520,9 @@ internal sealed class BackendService : IDisposable
             if (enabled)
                 _giftCollectNextRunAt = Monotonic.Now + 10;
         }
+
+        if (!enabled)
+            CancelGiftCollectPasses();
 
         AppLog.SaveGiftCollect(enabled);
         EnsureGiftCollectWorker();
@@ -702,6 +726,9 @@ internal sealed class BackendService : IDisposable
             if (enabled)
                 _allianceTechNextRunAt = Monotonic.Now + 10;
         }
+
+        if (!enabled)
+            CancelAllianceTechPasses();
 
         AppLog.SaveAllianceTech(enabled);
         EnsureAllianceTechWorker();
@@ -1417,6 +1444,8 @@ internal sealed class BackendService : IDisposable
         private TaskCompletionSource<GiftCollectOutcome>? _giftCollectTcs;
         private readonly object _giftStepLock = new();
         private TaskCompletionSource<GiftStepReply>? _giftStepPending;
+        private Func<GiftStepReply, bool>? _giftStepMatches;
+        private volatile bool _giftCollectCancelRequested;
         private readonly object _allianceFortClaimLock = new();
         private TaskCompletionSource<AllianceFortClaimResult>? _allianceFortClaimPending;
 
@@ -1434,6 +1463,8 @@ internal sealed class BackendService : IDisposable
         private TaskCompletionSource<AllianceTechOutcome>? _allianceTechTcs;
         private readonly object _techStepLock = new();
         private TaskCompletionSource<AllianceTechStepReply>? _techStepPending;
+        private Func<AllianceTechStepReply, bool>? _techStepMatches;
+        private volatile bool _allianceTechCancelRequested;
 
         private sealed record AllianceTechStepReply(
             int ErrorCode, GuildTechDonateReplyResult? Donate, GuildTechInfoReplyResult? Info);
@@ -1459,7 +1490,17 @@ internal sealed class BackendService : IDisposable
             long SkillEndTime,
             GuildTechDonateInfoData DonateInfo);
 
-        private sealed record GiftStepReply(int ErrorCode, int ClaimedCount, uint ActivityId, uint SubId, uint Type);
+        private enum GiftStepKind
+        {
+            GiftClaim,
+            GiftClaimAll,
+            ActivityAll,
+            MallFetch
+        }
+
+        private sealed record GiftStepReply(
+            int ErrorCode, int ClaimedCount, uint ActivityId, uint SubId, uint Type,
+            GiftStepKind Kind = GiftStepKind.GiftClaim);
 
         internal sealed class GiftCollectOutcome
         {
@@ -4040,6 +4081,12 @@ internal sealed class BackendService : IDisposable
 
         private void EnsureRefineryWorker()
         {
+            if (_shutdown)
+            {
+                _refineryWorkerStop = true;
+                return;
+            }
+
             _refineryWorkerStop = false;
             if (_refineryWorker is { IsAlive: true })
                 return;
@@ -4510,6 +4557,12 @@ internal sealed class BackendService : IDisposable
 
         private void EnsureGrowUpWorker()
         {
+            if (_shutdown)
+            {
+                _growUpWorkerStop = true;
+                return;
+            }
+
             _growUpWorkerStop = false;
             if (_growUpWorker is { IsAlive: true })
                 return;
@@ -7014,6 +7067,12 @@ internal sealed class BackendService : IDisposable
         /// </summary>
         private void EnsureFarmWorker()
         {
+            if (_shutdown)
+            {
+                _farmWorkerStop = true;
+                return;
+            }
+
             _farmWorkerStop = false;
             if (_farmWorker is { IsAlive: true } existingWorker)
             {
@@ -7547,12 +7606,25 @@ internal sealed class BackendService : IDisposable
         /// thread and wait for it to finish. Called by the fleet scheduler,
         /// which walks the accounts one by one — never in a burst.
         /// </summary>
+        /// <summary>Ask an in-flight gift-collect pass to stop between steps.</summary>
+        internal void CancelGiftCollectPass() => _giftCollectCancelRequested = true;
+
         internal GiftCollectOutcome? EnqueueGiftCollect(int generation)
         {
             var completion = new TaskCompletionSource<GiftCollectOutcome>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
+            _giftCollectCancelRequested = false;
             lock (_giftStateLock)
             {
+                if (_giftCollectTcs is not null)
+                {
+                    // A previous pass is still running on the command thread
+                    // (its fleet wait already timed out). Overwriting its TCS
+                    // would orphan it and hand its result to this pass, so
+                    // report failure instead of queueing a duplicate pass.
+                    return null;
+                }
+
                 _giftCollectTcs = completion;
                 if (_shutdown)
                 {
@@ -7571,7 +7643,18 @@ internal sealed class BackendService : IDisposable
                 Account = Id,
                 GiftCollectGeneration = generation
             });
-            return completion.Task.Wait(TimeSpan.FromSeconds(300)) ? completion.Task.Result : null;
+            if (!completion.Task.Wait(TimeSpan.FromSeconds(300)))
+            {
+                lock (_giftStateLock)
+                {
+                    if (ReferenceEquals(_giftCollectTcs, completion))
+                        _giftCollectTcs = null;
+                }
+
+                return null;
+            }
+
+            return completion.Task.Result;
         }
 
         private void HandleGiftCollect(int generation)
@@ -7588,11 +7671,11 @@ internal sealed class BackendService : IDisposable
             try
             {
                 CollectAllianceGifts(game, outcome);
-                if (!_shutdown && _game is not null)
+                if (!_shutdown && _game is not null && !_giftCollectCancelRequested)
                     CollectAllianceFortRewards(game, outcome);
-                if (!_shutdown && _game is not null)
+                if (!_shutdown && _game is not null && !_giftCollectCancelRequested)
                     CollectActivityRewards(game, outcome);
-                if (!_shutdown && _game is not null)
+                if (!_shutdown && _game is not null && !_giftCollectCancelRequested)
                     CollectMallRewards(game, outcome);
             }
             catch (Exception exception) when (exception is IOException or SocketException
@@ -7654,7 +7737,7 @@ internal sealed class BackendService : IDisposable
         }
 
         /// <summary>Send one request and wait for its reply (15 s). Null = timeout or broken connection.</summary>
-        private GiftStepReply? AwaitGiftStep(Func<byte[]> buildRequest)
+        private GiftStepReply? AwaitGiftStep(Func<byte[]> buildRequest, Func<GiftStepReply, bool>? matches = null)
         {
             var game = _game;
             if (game is null)
@@ -7662,41 +7745,56 @@ internal sealed class BackendService : IDisposable
             var completion = new TaskCompletionSource<GiftStepReply>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_giftStepLock)
+            {
                 _giftStepPending = completion;
+                _giftStepMatches = matches;
+            }
             try
             {
                 game.Send(buildRequest());
             }
             catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
             {
-                lock (_giftStepLock)
-                {
-                    if (ReferenceEquals(_giftStepPending, completion))
-                        _giftStepPending = null;
-                }
+                ClearGiftStepPending(completion);
                 return null;
             }
 
             if (!completion.Task.Wait(TimeSpan.FromSeconds(15)))
             {
-                lock (_giftStepLock)
-                {
-                    if (ReferenceEquals(_giftStepPending, completion))
-                        _giftStepPending = null;
-                }
+                ClearGiftStepPending(completion);
                 return null;
             }
 
             return completion.Task.Result;
         }
 
-        private void CompleteGiftStep(GiftStepReply reply)
+        private void ClearGiftStepPending(TaskCompletionSource<GiftStepReply> completion)
+        {
+            lock (_giftStepLock)
+            {
+                if (ReferenceEquals(_giftStepPending, completion))
+                {
+                    _giftStepPending = null;
+                    _giftStepMatches = null;
+                }
+            }
+        }
+
+        private void CompleteGiftStep(GiftStepReply reply, bool force = false)
         {
             TaskCompletionSource<GiftStepReply>? pending;
             lock (_giftStepLock)
             {
+                if (_giftStepPending is null)
+                    return;
+                // A late reply to a timed-out step must not complete the next
+                // step's await: every caller supplies an identity predicate
+                // (kind + type/activity), and a mismatch drops the stale reply.
+                if (!force && _giftStepMatches is not null && !_giftStepMatches(reply))
+                    return;
                 pending = _giftStepPending;
                 _giftStepPending = null;
+                _giftStepMatches = null;
             }
             pending?.TrySetResult(reply);
         }
@@ -7778,9 +7876,10 @@ internal sealed class BackendService : IDisposable
         {
             foreach (var type in new[] { GuildGiftTypes.Normal, GuildGiftTypes.Rare })
             {
-                if (_shutdown || _game is null)
+                if (_shutdown || _game is null || _giftCollectCancelRequested)
                     return;
-                var reply = AwaitGiftStep(() => Protocol.BuildGuildGiftClaimAllRequest(type));
+                var reply = AwaitGiftStep(() => Protocol.BuildGuildGiftClaimAllRequest(type),
+                    reply => reply.Kind == GiftStepKind.GiftClaimAll && reply.Type == type);
                 if (reply is { ErrorCode: 0 })
                 {
                     outcome.GiftsClaimed += reply.ClaimedCount;
@@ -7811,9 +7910,10 @@ internal sealed class BackendService : IDisposable
 
             foreach (var entry in pending)
             {
-                if (_shutdown || _game is null)
+                if (_shutdown || _game is null || _giftCollectCancelRequested)
                     return;
-                var reply = AwaitGiftStep(() => Protocol.BuildGuildGiftClaimRequest(type, entry.UniqueId));
+                var reply = AwaitGiftStep(() => Protocol.BuildGuildGiftClaimRequest(type, entry.UniqueId),
+                    reply => reply.Kind == GiftStepKind.GiftClaim && reply.Type == type);
                 if (reply is { ErrorCode: 0 })
                 {
                     outcome.GiftsClaimed++;
@@ -7846,10 +7946,12 @@ internal sealed class BackendService : IDisposable
 
             foreach (var (activityId, subId, taskIds) in groups)
             {
-                if (_shutdown || _game is null)
+                if (_shutdown || _game is null || _giftCollectCancelRequested)
                     return;
                 var reply = AwaitGiftStep(
-                    () => Protocol.BuildActivityAllTaskRewardRequest(activityId, subId, taskIds));
+                    () => Protocol.BuildActivityAllTaskRewardRequest(activityId, subId, taskIds),
+                    reply => reply.Kind == GiftStepKind.ActivityAll &&
+                             reply.ActivityId == activityId && reply.SubId == subId);
                 if (reply is { ErrorCode: 0 })
                 {
                     outcome.ActivitiesClaimed += reply.ClaimedCount > 0 ? reply.ClaimedCount : taskIds.Count;
@@ -7877,9 +7979,10 @@ internal sealed class BackendService : IDisposable
 
             foreach (var activityId in activityIds)
             {
-                if (_shutdown || _game is null)
+                if (_shutdown || _game is null || _giftCollectCancelRequested)
                     return;
-                var reply = AwaitGiftStep(() => Protocol.BuildNewMallFetchAllTaskRewardRequest(activityId));
+                var reply = AwaitGiftStep(() => Protocol.BuildNewMallFetchAllTaskRewardRequest(activityId),
+                    reply => reply.Kind == GiftStepKind.MallFetch && reply.ActivityId == activityId);
                 if (reply is { ErrorCode: 0 })
                 {
                     outcome.MallClaimed++;
@@ -7897,10 +8000,11 @@ internal sealed class BackendService : IDisposable
 
                 foreach (var taskId in claimable)
                 {
-                    if (_shutdown || _game is null)
+                    if (_shutdown || _game is null || _giftCollectCancelRequested)
                         return;
                     var single = AwaitGiftStep(
-                        () => Protocol.BuildNewMallFetchTaskRewardRequest(activityId, taskId));
+                        () => Protocol.BuildNewMallFetchTaskRewardRequest(activityId, taskId),
+                        reply => reply.Kind == GiftStepKind.MallFetch && reply.ActivityId == activityId);
                     if (single is { ErrorCode: 0 })
                         outcome.MallClaimed++;
                     else
@@ -7914,12 +8018,23 @@ internal sealed class BackendService : IDisposable
         /// wait for it to finish. Called by the fleet scheduler, which walks
         /// the accounts one by one — never in a burst.
         /// </summary>
+        /// <summary>Ask an in-flight donation pass to stop between donations.</summary>
+        internal void CancelAllianceTechPass() => _allianceTechCancelRequested = true;
+
         internal AllianceTechOutcome? EnqueueAllianceTechDonate(int generation)
         {
             var completion = new TaskCompletionSource<AllianceTechOutcome>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
+            _allianceTechCancelRequested = false;
             lock (_guildTechLock)
             {
+                if (_allianceTechTcs is not null)
+                {
+                    // Previous pass still running: never overwrite its TCS
+                    // (see EnqueueGiftCollect).
+                    return null;
+                }
+
                 _allianceTechTcs = completion;
                 if (_shutdown)
                 {
@@ -7933,7 +8048,18 @@ internal sealed class BackendService : IDisposable
                 Account = Id,
                 AllianceTechGeneration = generation
             });
-            return completion.Task.Wait(TimeSpan.FromSeconds(300)) ? completion.Task.Result : null;
+            if (!completion.Task.Wait(TimeSpan.FromSeconds(300)))
+            {
+                lock (_guildTechLock)
+                {
+                    if (ReferenceEquals(_allianceTechTcs, completion))
+                        _allianceTechTcs = null;
+                }
+
+                return null;
+            }
+
+            return completion.Task.Result;
         }
 
         private void HandleAllianceTechDonate(int generation, uint? maxDonations = null)
@@ -8001,7 +8127,8 @@ internal sealed class BackendService : IDisposable
         }
 
         /// <summary>Send one request and wait for its reply (15 s). Null = timeout or broken connection.</summary>
-        private AllianceTechStepReply? AwaitAllianceTechStep(Func<byte[]> buildRequest)
+        private AllianceTechStepReply? AwaitAllianceTechStep(
+            Func<byte[]> buildRequest, Func<AllianceTechStepReply, bool>? matches = null)
         {
             var game = _game;
             if (game is null)
@@ -8009,41 +8136,55 @@ internal sealed class BackendService : IDisposable
             var completion = new TaskCompletionSource<AllianceTechStepReply>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             lock (_techStepLock)
+            {
                 _techStepPending = completion;
+                _techStepMatches = matches;
+            }
             try
             {
                 game.Send(buildRequest());
             }
             catch (Exception exception) when (exception is IOException or SocketException or ObjectDisposedException)
             {
-                lock (_techStepLock)
-                {
-                    if (ReferenceEquals(_techStepPending, completion))
-                        _techStepPending = null;
-                }
+                ClearAllianceTechStepPending(completion);
                 return null;
             }
 
             if (!completion.Task.Wait(TimeSpan.FromSeconds(15)))
             {
-                lock (_techStepLock)
-                {
-                    if (ReferenceEquals(_techStepPending, completion))
-                        _techStepPending = null;
-                }
+                ClearAllianceTechStepPending(completion);
                 return null;
             }
 
             return completion.Task.Result;
         }
 
-        private void CompleteAllianceTechStep(AllianceTechStepReply reply)
+        private void ClearAllianceTechStepPending(TaskCompletionSource<AllianceTechStepReply> completion)
+        {
+            lock (_techStepLock)
+            {
+                if (ReferenceEquals(_techStepPending, completion))
+                {
+                    _techStepPending = null;
+                    _techStepMatches = null;
+                }
+            }
+        }
+
+        private void CompleteAllianceTechStep(AllianceTechStepReply reply, bool force = false)
         {
             TaskCompletionSource<AllianceTechStepReply>? pending;
             lock (_techStepLock)
             {
+                if (_techStepPending is null)
+                    return;
+                // Same stale-reply guard as CompleteGiftStep: a late reply to
+                // a timed-out step must not complete the next step's await.
+                if (!force && _techStepMatches is not null && !_techStepMatches(reply))
+                    return;
                 pending = _techStepPending;
                 _techStepPending = null;
+                _techStepMatches = null;
             }
             pending?.TrySetResult(reply);
         }
@@ -8064,7 +8205,7 @@ internal sealed class BackendService : IDisposable
                         return true;
                 }
 
-                if (_shutdown || _game is null)
+                if (_shutdown || _game is null || _allianceTechCancelRequested)
                     return false;
                 Thread.Sleep(250);
             }
@@ -8098,8 +8239,11 @@ internal sealed class BackendService : IDisposable
             if (refreshMarked && snapshot is not null && snapshot.RecommendedId != 0 &&
                 !snapshot.Techs.ContainsKey(snapshot.RecommendedId))
             {
-                AwaitAllianceTechStep(() =>
-                    Protocol.BuildGuildTechInfoRequest(snapshot.RecommendedId));
+                var recommendedId = snapshot.RecommendedId;
+                AwaitAllianceTechStep(
+                    () => Protocol.BuildGuildTechInfoRequest(recommendedId),
+                    reply => reply.Donate is null &&
+                               (reply.Info is null || reply.Info.TechId == recommendedId));
                 snapshot = SnapshotGuildTech();
             }
 
@@ -8424,7 +8568,7 @@ internal sealed class BackendService : IDisposable
             var skillFlipped = new HashSet<uint>();
             var attempts = 0;
 
-            while (!_shutdown && _game is not null && attempts < 80 &&
+            while (!_shutdown && _game is not null && !_allianceTechCancelRequested && attempts < 80 &&
                    (!remainingDonations.HasValue || remainingDonations.Value > 0))
             {
                 var snapshot = SnapshotGuildTech();
@@ -8452,7 +8596,9 @@ internal sealed class BackendService : IDisposable
 
                     Log($"Alliance Technology: requesting current level for marked {AllianceTechCatalog.NameOf(markedId)} (#{markedId}) before selecting a donation target.", "debug");
                     var markedInfoReply = AwaitAllianceTechStep(
-                        () => Protocol.BuildGuildTechInfoRequest(markedId));
+                        () => Protocol.BuildGuildTechInfoRequest(markedId),
+                        reply => reply.Donate is null &&
+                                 (reply.Info is null || reply.Info.TechId == markedId));
                     if (markedInfoReply?.Info?.Info is null)
                     {
                         outcome.Note = $"could not read marked technology {AllianceTechCatalog.NameOf(markedId)}";
@@ -8513,7 +8659,9 @@ internal sealed class BackendService : IDisposable
 
                 attempts++;
                 var reply = AwaitAllianceTechStep(
-                    () => Protocol.BuildGuildTechDonateRequest(target, nextLevel, isSkill, count));
+                    () => Protocol.BuildGuildTechDonateRequest(target, nextLevel, isSkill, count),
+                    reply => reply.Info is null &&
+                             (reply.Donate is null || reply.Donate.TechId == target || reply.Donate.TechId == 0));
                 if (reply?.Donate is not { } result)
                 {
                     outcome.Errors++;
@@ -8550,7 +8698,10 @@ internal sealed class BackendService : IDisposable
                 {
                     // Our level view is stale: ask the server for this
                     // technology's real level and retry it next round.
-                    var infoReply = AwaitAllianceTechStep(() => Protocol.BuildGuildTechInfoRequest(target));
+                    var infoReply = AwaitAllianceTechStep(
+                        () => Protocol.BuildGuildTechInfoRequest(target),
+                        reply => reply.Donate is null &&
+                                 (reply.Info is null || reply.Info.TechId == target));
                     if (infoReply?.Info is null)
                         unavailable.Add(target);
                 }
@@ -8916,6 +9067,16 @@ internal sealed class BackendService : IDisposable
             string? returnedDetail = null;
             string? lostDetail = null;
             string? blockedDetail = null;
+            // Emits/logs are deferred until _farmLock is released: _emit runs
+            // the UI subscriber synchronously, and a slow subscriber must not
+            // stall the reader thread (which needs _farmLock) behind it.
+            string? deferredStatus = null;
+            AutoFarmSlotPayload? deferredSlot = null;
+            WorldEntity? deferredTarget = null;
+            string? deferredDetail = null;
+            bool deferredIncludeFormation = true;
+            bool deferredHandled = false;
+            var deferredLogs = new List<(string Message, string Level)>();
             lock (_farmLock)
             {
                 if (_farmTargets.TryGet(slot.Index, out var current) && current is not null)
@@ -8932,27 +9093,45 @@ internal sealed class BackendService : IDisposable
                             current.ActiveReported = true;
                             if (currentNode is not null)
                                 LearnFarmMarchSpeedLocked(current, currentNode);
-                            EmitAutoFarmStatus("active", current.Slot, current.Target, includeFormation: false);
-                            return true;
+                            deferredStatus = "active";
+                            deferredSlot = current.Slot;
+                            deferredTarget = current.Target;
+                            deferredIncludeFormation = false;
+                            deferredHandled = true;
+                            break;
                         case FarmTargetVerdict.StillActive:
                             if (!current.ActiveReported)
                             {
                                 current.ActiveReported = true;
-                                EmitAutoFarmStatus("active", current.Slot, current.Target, includeFormation: false);
+                                deferredStatus = "active";
+                                deferredSlot = current.Slot;
+                                deferredTarget = current.Target;
+                                deferredIncludeFormation = false;
                             }
 
-                            return true;
+                            deferredHandled = true;
+                            break;
                         case FarmTargetVerdict.AwaitingArrival:
                             if (ShouldReportFarmIssue(slot.Index))
-                                EmitAutoFarmStatus("pending_confirm", current.Slot, current.Target,
-                                    detail: "March acknowledged by the server; waiting for it to reach the node.");
-                            return true;
+                            {
+                                deferredStatus = "pending_confirm";
+                                deferredSlot = current.Slot;
+                                deferredTarget = current.Target;
+                                deferredDetail = "March acknowledged by the server; waiting for it to reach the node.";
+                            }
+
+                            deferredHandled = true;
+                            break;
                         case FarmTargetVerdict.EnteredReturning:
-                            EmitAutoFarmStatus("returning", current.Slot, current.Target,
-                                detail: "The node is depleted; the march is on its way back.");
-                            return true;
+                            deferredStatus = "returning";
+                            deferredSlot = current.Slot;
+                            deferredTarget = current.Target;
+                            deferredDetail = "The node is depleted; the march is on its way back.";
+                            deferredHandled = true;
+                            break;
                         case FarmTargetVerdict.StillReturning:
-                            return true;
+                            deferredHandled = true;
+                            break;
                         case FarmTargetVerdict.Returned:
                             _farmTargets.Resolve(slot.Index, returned: true, now, EstimateFarmTravelLocked(current));
                             ArmHumanSimWait(slot.Index, now);
@@ -8983,7 +9162,8 @@ internal sealed class BackendService : IDisposable
                                 "No occupied sighting of the march within 15 minutes; this slot will re-check the map and resume farming on its own.";
                             break;
                         default:
-                            return true;
+                            deferredHandled = true;
+                            break;
                     }
                 }
 
@@ -9018,12 +9198,15 @@ internal sealed class BackendService : IDisposable
                         if (IsFarmOutcomeUnknownLocked(slot.Index))
                         {
                             ClearFarmOutcomeUnknownLocked(slot.Index);
-                            Log($"Auto Farm slot {slot.Index + 1}: found its own march gathering; " +
-                                "the unknown outcome is resolved and the slot resumes farming without a reconnect.", "warn");
+                            deferredLogs.Add(($"Auto Farm slot {slot.Index + 1}: found its own march gathering; " +
+                                "the unknown outcome is resolved and the slot resumes farming without a reconnect.", "warn"));
                         }
 
-                        EmitAutoFarmStatus("active", slot, activeNode, includeFormation: false);
-                        return true;
+                        deferredStatus = "active";
+                        deferredSlot = slot;
+                        deferredTarget = activeNode;
+                        deferredIncludeFormation = false;
+                        deferredHandled = true;
                     }
                 }
 
@@ -9043,9 +9226,9 @@ internal sealed class BackendService : IDisposable
                     if (recoveryAt is { } at && now >= at)
                     {
                         ClearFarmOutcomeUnknownLocked(slot.Index);
-                        Log($"Auto Farm slot {slot.Index + 1}: no conclusive march sighting within the " +
+                        deferredLogs.Add(($"Auto Farm slot {slot.Index + 1}: no conclusive march sighting within the " +
                             $"{(int)FarmOutcomeUnknownRecoveryWindow.TotalMinutes}-minute recovery window; " +
-                            "resuming automatically with a fresh dispatch (no reconnect needed).", "warn");
+                            "resuming automatically with a fresh dispatch (no reconnect needed).", "warn"));
                     }
                     else
                     {
@@ -9055,6 +9238,14 @@ internal sealed class BackendService : IDisposable
                     }
                 }
             }
+
+            foreach (var (message, level) in deferredLogs)
+                Log(message, level);
+            if (deferredStatus is not null)
+                EmitAutoFarmStatus(deferredStatus, deferredSlot, deferredTarget,
+                    detail: deferredDetail, includeFormation: deferredIncludeFormation);
+            if (deferredHandled)
+                return true;
 
             if (returnedDetail is not null)
             {
@@ -9374,6 +9565,10 @@ internal sealed class BackendService : IDisposable
                     var reply = _farmReplyGate.AwaitNext(TimeSpan.FromSeconds(30));
                     if (reply is null)
                     {
+                        // This dispatch may still answer late; the gate discards
+                        // that stale reply ahead of the next dispatch's genuine
+                        // one instead of letting it confirm the wrong slot.
+                        _farmReplyGate.ExpectStale();
                         // D4: no fresh reply attributable to this request — the outcome is UNKNOWN, never a success.
                         // Unknown for THIS slot only (the other slots keep
                         // farming); a late reply is discarded by the next
@@ -9553,6 +9748,8 @@ internal sealed class BackendService : IDisposable
 
             if (stop.EntityId == 0)
                 return;
+            string? homeLog = null;
+            AutoFarmSlotPayload? homeSlot = null;
             lock (_farmLock)
             {
                 // Purge stale entries lazily, on the ledger's own march-entity
@@ -9628,14 +9825,20 @@ internal sealed class BackendService : IDisposable
                             ArmHumanSimWait(machine.Slot.Index, DateTime.UtcNow);
                         }
                         _farmTargets.ClearSlotCooldown(slotIndex);
-                        Log($"Auto Farm slot {slotIndex + 1}: the march is back home; the slot can march again.", "debug");
-                        if (machine is not null)
-                            EmitAutoFarmStatus("home", machine.Slot);
+                        // Deferred past the lock: _emit runs the UI subscriber
+                        // synchronously and must not stall _farmLock holders.
+                        homeLog = $"Auto Farm slot {slotIndex + 1}: the march is back home; the slot can march again.";
+                        homeSlot = machine?.Slot;
                         _farmWake.Set();
                         break;
                     }
                 }
             }
+
+            if (homeLog is not null)
+                Log(homeLog, "debug");
+            if (homeSlot is not null)
+                EmitAutoFarmStatus("home", homeSlot);
         }
 
         /// <summary>
@@ -10008,6 +10211,12 @@ internal sealed class BackendService : IDisposable
 
         private void EnsureSpinWorker()
         {
+            if (_shutdown)
+            {
+                _spinWorkerStop = true;
+                return;
+            }
+
             // Clear the stop flag BEFORE the alive check: a worker sleeping
             // between ticks is alive but about to exit on the old stop flag;
             // clearing it first lets that same worker carry on.
@@ -11337,7 +11546,7 @@ internal sealed class BackendService : IDisposable
                     {
                         var claim = Protocol.ParseGuildGiftClaimReply(body);
                         CompleteGiftStep(new GiftStepReply(
-                            claim.ErrorCode, claim.ErrorCode == 0 ? 1 : 0, 0, 0, claim.Type));
+                            claim.ErrorCode, claim.ErrorCode == 0 ? 1 : 0, 0, 0, claim.Type, GiftStepKind.GiftClaim));
                     }
                     catch (ProtocolError)
                     {
@@ -11348,7 +11557,7 @@ internal sealed class BackendService : IDisposable
                     {
                         var claimAll = Protocol.ParseGuildGiftClaimAllReply(body);
                         CompleteGiftStep(new GiftStepReply(
-                            claimAll.ErrorCode, claimAll.ClaimedCount, 0, 0, claimAll.Type));
+                            claimAll.ErrorCode, claimAll.ClaimedCount, 0, 0, claimAll.Type, GiftStepKind.GiftClaimAll));
                     }
                     catch (ProtocolError)
                     {
@@ -11375,7 +11584,7 @@ internal sealed class BackendService : IDisposable
                     {
                         var batch = Protocol.ParseActivityAllTaskRewardReply(body);
                         CompleteGiftStep(new GiftStepReply(
-                            batch.ErrorCode, batch.ClaimedCount, batch.ActivityId, batch.SubId, 0));
+                            batch.ErrorCode, batch.ClaimedCount, batch.ActivityId, batch.SubId, 0, GiftStepKind.ActivityAll));
                     }
                     catch (ProtocolError)
                     {
@@ -11393,7 +11602,7 @@ internal sealed class BackendService : IDisposable
                     {
                         var mall = Protocol.ParseNewMallFetchAllTaskRewardReply(body);
                         CompleteGiftStep(new GiftStepReply(
-                            mall.ErrorCode, mall.ErrorCode == 0 ? 1 : 0, mall.ActivityId, 0, 0));
+                            mall.ErrorCode, mall.ErrorCode == 0 ? 1 : 0, mall.ActivityId, 0, 0, GiftStepKind.MallFetch));
                     }
                     catch (ProtocolError)
                     {
@@ -11919,6 +12128,14 @@ internal sealed class BackendService : IDisposable
                 {
                     if (ReferenceEquals(_game, game))
                         _game = null;
+                    // The server dropped us (not a user disconnect): clear the
+                    // in-flight request state so a reconnect cannot misread a
+                    // stale pending GrowUP/spin/gift step from the dead session
+                    // (e.g. a GrowUP upgrade sent just before the drop would
+                    // otherwise "pause" city upgrades forever on reconnect).
+                    // Enabled flags stay as the user set them, so features
+                    // resume from the fresh snapshots of the new session.
+                    ClearInFlightAfterServerDrop();
                     EmitCityQueueState();
                     game.Close();
                     DisableAllianceAutoHelp("off");
@@ -12275,6 +12492,40 @@ internal sealed class BackendService : IDisposable
             }
         }
 
+        /// <summary>
+        /// Drop request state that belongs to the dead session after a
+        /// server-side disconnect. Mirrors the pending-clearing half of
+        /// <see cref="StopGrowUp"/> (without disabling GrowUP) so reconnecting
+        /// re-plans from fresh server snapshots instead of pausing on the
+        /// stale "no confirmation" timer of an upgrade sent before the drop.
+        /// </summary>
+        private void ClearInFlightAfterServerDrop()
+        {
+            lock (_growUpLock)
+            {
+                _growUpProbePending = false;
+                _growUpSent = null;
+                _growUpSentCreate = null;
+                if (_growUpHeroPending is not null)
+                {
+                    _growUpHeroStateUnknown = true;
+                    _growUpHeroBagRefreshSeen = false;
+                    _growUpHeroRosterRefreshSeen = false;
+                }
+                _growUpHeroPending = null;
+                _growUpResourceOperation = null;
+                _techWork = null;
+                _growUpDealSent = false;
+                _growUpResearchSentTech = 0;
+                _manualHeroExpUsesPending.Clear();
+            }
+
+            CancelSpinPending();
+            CompleteGiftStep(new GiftStepReply(-1, 0, 0, 0, 0), force: true);
+            CompleteAllianceTechStep(new AllianceTechStepReply(-1, null, null), force: true);
+            CompleteAllianceFortClaim(new AllianceFortClaimResult(Array.Empty<ResourceGrant>(), -1));
+        }
+
         private void Disconnect(string message = "Disconnected by user.")
         {
             // Invalidate any in-flight Connect/reader from the old session.
@@ -12305,7 +12556,7 @@ internal sealed class BackendService : IDisposable
             if (hadHeroes)
                 _emit("heroes", Id, new JsonObject { ["heroes"] = new JsonArray() });
 
-            CompleteGiftStep(new GiftStepReply(-1, 0, 0, 0, 0));
+            CompleteGiftStep(new GiftStepReply(-1, 0, 0, 0, 0), force: true);
             CompleteAllianceFortClaim(new AllianceFortClaimResult(Array.Empty<ResourceGrant>(), -1));
             lock (_giftStateLock)
             {
@@ -12326,7 +12577,7 @@ internal sealed class BackendService : IDisposable
                 _allianceTechTcs?.TrySetResult(new AllianceTechOutcome { Error = "disconnected" });
                 _allianceTechTcs = null;
             }
-            CompleteAllianceTechStep(new AllianceTechStepReply(-1, null, null));
+            CompleteAllianceTechStep(new AllianceTechStepReply(-1, null, null), force: true);
             lock (_cityGrowthLock)
             {
                 _citySnapshot = null;
@@ -12474,6 +12725,8 @@ internal sealed class BackendService : IDisposable
             JoinQuietly(_farmWorker, 500);
             JoinQuietly(_spinWorker, 500);
             JoinQuietly(_bountyWorker, 500);
+            JoinQuietly(_growUpWorker, 500);
+            JoinQuietly(_refineryWorker, 500);
             if (!ReferenceEquals(Thread.CurrentThread, _worker))
                 JoinQuietly(_worker, 2000);
         }

@@ -125,6 +125,31 @@ public sealed class Il2CppDumperRunner : IIl2CppDumperRunner
                 client,
                 workspacePath,
                 cancellationToken);
+
+            if (!processResult.Succeeded &&
+                string.Equals(processResult.Error?.Code, "DumperRuntimeMissing", StringComparison.Ordinal) &&
+                executable.Value.StartsWith(_bundledDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                // The bundled framework-dependent build cannot start without
+                // a shared .NET runtime. Fall back (with the usual download
+                // confirmation) to the verified self-contained build instead
+                // of failing a machine that has no runtime installed.
+                var fallback = await EnsureExecutableAsync(progress, cancellationToken, skipBundled: true);
+                if (fallback.Succeeded && fallback.Value is not null &&
+                    !string.Equals(fallback.Value, executable.Value, StringComparison.OrdinalIgnoreCase))
+                {
+                    CleanupDump(new Il2CppDumpWorkspace(
+                        workspacePath, Path.Combine(workspacePath, "dump.cs")));
+                    workspacePath = Path.Combine(tempRoot, $"il2cpp-dump-{Guid.NewGuid():N}");
+                    Directory.CreateDirectory(workspacePath);
+                    processResult = await RunDumperAsync(
+                        fallback.Value,
+                        client,
+                        workspacePath,
+                        cancellationToken);
+                }
+            }
+
             if (!processResult.Succeeded)
             {
                 result = OperationResult<Il2CppDumpWorkspace>.Failure(
@@ -227,7 +252,8 @@ public sealed class Il2CppDumperRunner : IIl2CppDumperRunner
 
     private async Task<OperationResult<string>> EnsureExecutableAsync(
         IProgress<OpcodeUpdateProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipBundled = false)
     {
         try
         {
@@ -241,7 +267,7 @@ public sealed class Il2CppDumperRunner : IIl2CppDumperRunner
 
         try
         {
-            return await EnsureExecutableCoreAsync(progress, cancellationToken);
+            return await EnsureExecutableCoreAsync(progress, cancellationToken, skipBundled);
         }
         finally
         {
@@ -251,14 +277,18 @@ public sealed class Il2CppDumperRunner : IIl2CppDumperRunner
 
     private async Task<OperationResult<string>> EnsureExecutableCoreAsync(
         IProgress<OpcodeUpdateProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipBundled)
     {
         var bundledDirectory = _bundledDirectory;
         var bundledExecutablePath = Path.Combine(bundledDirectory, "Il2CppDumper.exe");
 
         // 1) The copy shipped with the app, in the "App Data" folder next to
         //    the executable. This is the normal path for build/publish output.
-        if (File.Exists(bundledExecutablePath))
+        //    Skipped on the runtime-missing retry: the bundled build is
+        //    framework-dependent, so without a shared .NET runtime it can
+        //    never start and the verified self-contained download must be used.
+        if (!skipBundled && File.Exists(bundledExecutablePath))
         {
             try
             {
@@ -742,6 +772,14 @@ public sealed class Il2CppDumperRunner : IIl2CppDumperRunner
 
     private static UpdateError DetectDumperError(string output, int exitCode)
     {
+        if (output.Contains("Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase) &&
+            output.Contains("was not found", StringComparison.OrdinalIgnoreCase))
+        {
+            return new UpdateError(
+                "DumperRuntimeMissing",
+                "The bundled Il2CppDumper needs a .NET runtime that is not installed on this computer.");
+        }
+
         if (output.Contains("metadata file supplied is not valid metadata file",
                 StringComparison.OrdinalIgnoreCase))
         {

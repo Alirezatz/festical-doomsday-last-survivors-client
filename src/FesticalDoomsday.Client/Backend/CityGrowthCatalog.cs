@@ -201,8 +201,11 @@ public static class CityGrowthPlanner
             // recommend it as ready on a guess.
             var focus = city.Buildings.FirstOrDefault(building => building.Type == CastleBuildingType)
                         ?? city.Buildings[0];
-            return Blocked(focus.Type, focus.Level, focus.Level + 1,
-                focus.Type, focus.Level + 1, "queue_unknown", null, null);
+            // Saturate instead of wrapping: a (pathological) uint.MaxValue level
+            // must not recommend "level 0" as the next target.
+            var nextLevel = focus.Level == uint.MaxValue ? focus.Level : focus.Level + 1;
+            return Blocked(focus.Type, focus.Level, nextLevel,
+                focus.Type, nextLevel, "queue_unknown", null, null);
         }
 
         var buildings = city.Buildings

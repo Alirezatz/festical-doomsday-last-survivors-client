@@ -319,10 +319,27 @@ public partial class TransportWindow : Window
 
     // ---- the receiver ------------------------------------------------------
 
+    // Persian/Arabic-Indic digits map to ASCII so a Persian-mode user can
+    // type ids and amounts natively (same helper as the WPF window).
+    internal static string NormalizeDigits(string text)
+    {
+        var chars = text.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            var c = chars[i];
+            if (c is >= '۰' and <= '۹')
+                chars[i] = (char)('0' + c - '۰');
+            else if (c is >= '٠' and <= '٩')
+                chars[i] = (char)('0' + c - '٠');
+        }
+
+        return new string(chars);
+    }
+
     private bool TryReadTargetId(out ulong targetId)
     {
         targetId = 0;
-        var text = (TargetBox.Text ?? string.Empty)
+        var text = NormalizeDigits(TargetBox.Text ?? string.Empty)
             .Replace(",", string.Empty)
             .Replace(" ", string.Empty)
             .Replace("_", string.Empty)
@@ -548,7 +565,7 @@ public partial class TransportWindow : Window
         _capacity = null;
         _capacityTargetId = 0;
         _requestedTargetId = targetId;
-        TargetStatus.Text = Localizer.Instance["TransportSending"];
+        TargetStatus.Text = Localizer.Instance["TransportChecking"];
         TargetBar.Value = 0;
         RecomputeAmount();
         UpdateSendState();
@@ -622,7 +639,7 @@ public partial class TransportWindow : Window
 
     private bool TryReadAmount(out ulong amount)
     {
-        var text = (AmountBox.Text ?? string.Empty)
+        var text = NormalizeDigits(AmountBox.Text ?? string.Empty)
             .Replace(",", string.Empty)
             .Replace(" ", string.Empty)
             .Trim();

@@ -42,8 +42,31 @@ public sealed class ScienceCatalog
         LabBuildingId = labBuildingId;
         Technologies = technologies ?? throw new InvalidDataException("The science catalog has no technologies.");
         Levels = levels ?? throw new InvalidDataException("The science catalog has no levels.");
-        _technologies = Technologies.ToDictionary(technology => technology.Id);
-        _levels = Levels.ToDictionary(rule => (rule.TechId, rule.Level));
+        // Duplicates (including the id 0 that Load manufactures for malformed
+        // entries) and null entries must surface as InvalidDataException:
+        // every GrowUP caller catches only that type (plus IOException /
+        // JsonException) and pauses; ArgumentException from ToDictionary or a
+        // NullReferenceException would spin the 500 ms retry loop forever.
+        _technologies = new Dictionary<uint, ScienceTechnology>();
+        foreach (var technology in Technologies)
+        {
+            if (technology is null || technology.Name is null ||
+                !_technologies.TryAdd(technology.Id, technology))
+            {
+                throw new InvalidDataException("The science catalog has a duplicate or malformed technology entry.");
+            }
+        }
+
+        _levels = new Dictionary<(uint TechId, uint Level), ScienceLevelRule>();
+        foreach (var rule in Levels)
+        {
+            if (rule is null || rule.Requires is null || rule.Resources is null ||
+                rule.Resources.Any(requirement => requirement is null) ||
+                !_levels.TryAdd((rule.TechId, rule.Level), rule))
+            {
+                throw new InvalidDataException("The science catalog has a duplicate or malformed level entry.");
+            }
+        }
     }
 
     public uint LabBuildingId { get; }
@@ -87,7 +110,9 @@ public sealed class ScienceCatalog
         using var document = System.Text.Json.JsonDocument.Parse(stream);
         var root = document.RootElement;
         static uint UInt(System.Text.Json.JsonElement element, string name) =>
-            element.TryGetProperty(name, out var value) && value.TryGetUInt32(out var number) ? number : 0;
+            element.TryGetProperty(name, out var value) &&
+            value.ValueKind == System.Text.Json.JsonValueKind.Number &&
+            value.TryGetUInt32(out var number) ? number : 0;
         static string Text(System.Text.Json.JsonElement element, string name) =>
             element.TryGetProperty(name, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
                 ? value.GetString() ?? string.Empty
@@ -123,8 +148,17 @@ public sealed class ScienceCatalog
             {
                 foreach (var pair in requiresValue.EnumerateArray())
                 {
-                    if (pair.ValueKind == System.Text.Json.JsonValueKind.Array && pair.GetArrayLength() == 2)
-                        requires.Add((pair[0].GetUInt32(), pair[1].GetUInt32()));
+                    if (pair.ValueKind == System.Text.Json.JsonValueKind.Array && pair.GetArrayLength() == 2 &&
+                        pair[0].ValueKind == System.Text.Json.JsonValueKind.Number &&
+                        pair[1].ValueKind == System.Text.Json.JsonValueKind.Number &&
+                        pair[0].TryGetUInt32(out var requiredTech) && pair[1].TryGetUInt32(out var requiredLevel))
+                    {
+                        requires.Add((requiredTech, requiredLevel));
+                    }
+                    else
+                    {
+                        throw new InvalidDataException("The science catalog has a malformed prerequisite entry.");
+                    }
                 }
             }
 

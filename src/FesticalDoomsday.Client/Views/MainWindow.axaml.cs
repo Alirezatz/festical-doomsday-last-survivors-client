@@ -950,6 +950,9 @@ public partial class MainWindow : Window
         account.ResetBountyTickets();
         account.ResetPlayerBase();
         account.ResetBag();
+        account.ResetTradingPost();
+        account.ResetFarmRoster();
+        account.ClearFarmSlotStatuses();
         account.BountyMode = "off";
         account.SetAutoSpin(false, "off");
         account.ConnectionAttempt?.TrySetResult(false);
@@ -1281,7 +1284,20 @@ public partial class MainWindow : Window
 
         _accounts.Add(account);
         if (persist)
-            PersistAccounts();
+        {
+            try
+            {
+                PersistAccounts();
+            }
+            catch
+            {
+                // The caller reports "could not add": the card must not stay
+                // in the list (unsaved, lost on restart) next to that error.
+                _accounts.Remove(account);
+                throw;
+            }
+        }
+
         RefreshUi();
         AddLog(Localize($"Added account {account.DisplayName}. Credentials remain private.",
             $"اکانت {account.DisplayName} اضافه شد؛ اطلاعات ورود محرمانه باقی می‌ماند."), "success");
@@ -1893,7 +1909,22 @@ public partial class MainWindow : Window
     private void EnableAllianceHelpForConnectedAccounts()
     {
         if (_helpMode == "disabled")
+        {
+            // Still propagate the disabled choice: the backend account object
+            // survives disconnects, so a mode picked while offline must reach
+            // it on the next connect instead of leaving a stale pacing mode.
+            foreach (var account in _accounts.Where(account => account.IsConnected).ToArray())
+            {
+                TrySendToBackend(account, new
+                {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode = _helpMode
+                });
+            }
+
             return;
+        }
 
         // An account does not have to wait for every other account: as soon as
         // it is in the world, its own alliance help can run. The backend keeps

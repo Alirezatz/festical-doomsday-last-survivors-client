@@ -362,7 +362,7 @@ public partial class AutoFarmWindow : Window
 
         ui.EnableText = new TextBlock
         {
-            Text = "OFF",
+            Text = Localizer.Instance["SlotEnabledOff"],
             FontSize = 10.5,
             FontWeight = FontWeight.Bold,
             VerticalAlignment = VerticalAlignment.Center
@@ -766,7 +766,7 @@ public partial class AutoFarmWindow : Window
             : string.Empty;
         ui.Enable!.IsEnabled = !locked;
         ui.Body!.IsEnabled = slot.Enabled && !locked;
-        ui.EnableText!.Text = slot.Enabled ? "ON" : "OFF";
+        ui.EnableText!.Text = Localizer.Instance[slot.Enabled ? "SlotEnabledOn" : "SlotEnabledOff"];
         ui.Enable.Classes.Set("active", slot.Enabled);
         ui.Card!.Opacity = slot.Enabled && !locked ? 1.0 : 0.6;
 
@@ -1333,9 +1333,11 @@ public partial class AutoFarmWindow : Window
         HumanSimCheck!.Content = Localizer.Instance["AutoFarmHumanSimulate"];
         DevModeCheck!.Content = Localizer.Instance["AutoFarmDeveloperMode"];
         AutoDisconnectCheck!.Content = Localizer.Instance["AutoFarmAutoDisconnect"];
+        VipBonusCheck!.Content = Localizer.Instance["AutoFarmVip"];
         HumanSimCheck.IsChecked = Plan.HumanSimulate;
         DevModeCheck.IsChecked = Plan.DeveloperMode;
         AutoDisconnectCheck.IsChecked = Plan.AutoDisconnectNextFarm;
+        VipBonusCheck.IsChecked = Plan.VipBonus;
         _building = false;
         for (var index = 0; index < _slots.Count; index++)
         {
@@ -1389,6 +1391,16 @@ public partial class AutoFarmWindow : Window
         if (_building)
             return;
         Plan.DeveloperMode = DevModeCheck.IsChecked == true;
+        RefreshAllSlots();
+        ScheduleSave();
+    }
+
+    /// <summary>VIP 6+ bonus march slot: counts one extra march slot (parity with the WPF window).</summary>
+    private void VipChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_building)
+            return;
+        Plan.VipBonus = VipBonusCheck.IsChecked == true;
         RefreshAllSlots();
         ScheduleSave();
     }

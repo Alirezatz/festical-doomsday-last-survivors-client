@@ -39,8 +39,7 @@ New-Item -ItemType Directory -Force -Path $root | Out-Null
 function Copy-AppData([string] $OutDir) {
     $src = Join-Path $PSScriptRoot "../src/FesticalDoomsday.Client/App Data"
     if (-not (Test-Path $src)) {
-        Write-Warning "App Data folder not found at $src; publishing without the bundled Il2CppDumper."
-        return
+        throw "App Data folder not found at $src; refusing to publish without the bundled Il2CppDumper."
     }
     $dest = Join-Path $OutDir "App Data"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
@@ -51,6 +50,8 @@ function Copy-AppData([string] $OutDir) {
 function Assert-PublishedBinary([string] $OutDir, [string] $BinaryName) {
     $expected = Join-Path $OutDir $BinaryName
     if (-not (Test-Path $expected)) { throw "publish produced no executable: $expected" }
+    $dumper = Join-Path $OutDir "App Data/Il2CppDumper/Il2CppDumper.exe"
+    if (-not (Test-Path $dumper)) { throw "publish produced no bundled Il2CppDumper: $dumper" }
 }
 
 Write-Host "==> Build solution" -ForegroundColor Cyan

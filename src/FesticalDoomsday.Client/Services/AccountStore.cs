@@ -77,6 +77,7 @@ public sealed class AccountStore
                 return [];
             }
 
+            _registryUnreadable = false;
             return files.Where(path => !string.IsNullOrWhiteSpace(path)).ToList();
         }
         catch (JsonException)
@@ -114,8 +115,16 @@ public sealed class AccountStore
     {
         if (_registryUnreadable)
         {
-            throw new InvalidDataException(
-                "The saved account list could not be read and could not be set aside; refusing to overwrite it.");
+            // A transient read failure at startup (AV scan, momentary lock)
+            // must not poison saves for the whole process lifetime: retry
+            // the read now. Load clears the flag on success and quarantines
+            // corrupt content; only a still-unreadable registry blocks Save.
+            Load();
+            if (_registryUnreadable)
+            {
+                throw new InvalidDataException(
+                    "The saved account list could not be read and could not be set aside; refusing to overwrite it.");
+            }
         }
         var directory = Path.GetDirectoryName(_registryPath);
         if (!string.IsNullOrEmpty(directory))

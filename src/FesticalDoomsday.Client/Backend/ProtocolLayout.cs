@@ -71,8 +71,10 @@ public static class ProtocolLayout
             var json = reader.ReadToEnd();
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            if (!root.TryGetProperty("schemaVersion", out var schema) ||
-                schema.ValueKind != JsonValueKind.Number || schema.GetInt32() != CurrentSchemaVersion)
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("schemaVersion", out var schema) ||
+                schema.ValueKind != JsonValueKind.Number ||
+                !schema.TryGetInt32(out var schemaVersion) || schemaVersion != CurrentSchemaVersion)
                 return false;
             if (!root.TryGetProperty("clientVersion", out var versionElement) ||
                 versionElement.ValueKind != JsonValueKind.String)
@@ -94,7 +96,8 @@ public static class ProtocolLayout
         }
         catch (Exception exception) when (exception is IOException or
                                           UnauthorizedAccessException or
-                                          JsonException or NotSupportedException)
+                                          JsonException or NotSupportedException or
+                                          InvalidOperationException or FormatException or OverflowException)
         {
             Trace.TraceWarning("Protocol layout data could not be loaded; compiled defaults will be used.");
             return false;
