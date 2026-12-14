@@ -100,16 +100,12 @@
                         </Border>
                     </Grid>
                     <Grid Margin="0,0,0,9">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="4" /><ColumnDefinition Width="*" /><ColumnDefinition Width="4" /><ColumnDefinition Width="*" /><ColumnDefinition Width="4" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="5" /><ColumnDefinition Width="*" /><ColumnDefinition Width="5" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                         <Button Tag="{Binding}" Content="{loc:Loc Key=TransportTitle}" ToolTip="{Binding TransportTip}" Click="Transport_Click" Padding="8,7" />
                         <Button x:Name="GrowUpButton" Grid.Column="2" Tag="{Binding}" Content="{loc:Loc Key=GrowUpButton}"
                                 ToolTip="{Binding GrowUpTip}" Click="GrowUp_Click" Padding="7,7"
                                 FontSize="10.5" />
-                        <Button x:Name="RefineryButton" Grid.Column="4" Tag="{Binding}" Content="{loc:Loc Key=RefineryButton}"
-                                ToolTip="{Binding RefineryTip}" Click="Refinery_Click" Padding="7,7"
-                                IsEnabled="{Binding RefineryUsable}"
-                                FontSize="10.5" />
-                        <Button x:Name="FarmButton" Grid.Column="6" Tag="{Binding}" Content="{loc:Loc Key=AutoFarmButton}"
+                        <Button x:Name="FarmButton" Grid.Column="4" Tag="{Binding}" Content="{loc:Loc Key=AutoFarmButton}"
                                 ToolTip="{Binding FarmRunningTip}" Click="AutoFarm_Click" Padding="8,7" />
                     </Grid>
                     <Grid Margin="0,0,0,9">
@@ -133,11 +129,18 @@
                             </Grid>
                         </Border>
                     </Grid>
-                    <Border x:Name="BountyChip" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
-                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="7"
-                            Padding="8,5" Margin="0,0,0,9">
-                        <TextBlock Text="{Binding BountyChipText}" ToolTip="{Binding BountyChipTip}" FontSize="11" />
-                    </Border>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,9">
+                        <Border x:Name="BountyChip" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
+                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
+                                Padding="9,4" Margin="0,0,6,0">
+                            <TextBlock Text="{Binding BountyChipText}" ToolTip="{Binding BountyChipTip}" FontSize="10" FontWeight="Bold" />
+                        </Border>
+                        <Border x:Name="RefineryChip" Background="#0C1713"
+                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
+                                Padding="9,4" ToolTip="{Binding RefineryTip}">
+                            <TextBlock x:Name="RefineryChipText" Text="{loc:Loc Key=RefineryButton}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedStrongBrush}" />
+                        </Border>
+                    </StackPanel>
                     <Button Tag="{Binding}" Content="{Binding ActionText}" Click="AccountConnection_Click"
                             Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" />
                     <Button Tag="{Binding}" Content="{loc:Loc Key=AllianceTechDonateOne}"
@@ -169,14 +172,20 @@
                     <Setter TargetName="GrowUpButton" Property="Background" Value="{StaticResource AccentLightBrush}" />
                     <Setter TargetName="GrowUpButton" Property="Foreground" Value="{StaticResource AccentLightTextBrush}" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding RefineryEnabled}" Value="True">
-                    <Setter TargetName="RefineryButton" Property="Background" Value="{StaticResource AccentLightBrush}" />
-                    <Setter TargetName="RefineryButton" Property="Foreground" Value="{StaticResource AccentLightTextBrush}" />
+                <DataTrigger Binding="{Binding HasRefinery}" Value="True">
+                    <Setter TargetName="RefineryChip" Property="Background" Value="{StaticResource AccentLightBrush}" />
+                    <Setter TargetName="RefineryChip" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                    <Setter TargetName="RefineryChipText" Property="Foreground" Value="{StaticResource AccentLightTextBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding RefineryMissing}" Value="True">
-                    <Setter TargetName="RefineryButton" Property="Background" Value="{StaticResource DangerBrush}" />
-                    <Setter TargetName="RefineryButton" Property="Foreground" Value="{StaticResource DangerTextBrush}" />
-                    <Setter TargetName="RefineryButton" Property="BorderBrush" Value="{StaticResource DangerTextBrush}" />
+                    <Setter TargetName="RefineryChip" Property="Background" Value="{StaticResource DangerBrush}" />
+                    <Setter TargetName="RefineryChip" Property="BorderBrush" Value="{StaticResource DangerTextBrush}" />
+                    <Setter TargetName="RefineryChipText" Property="Foreground" Value="{StaticResource DangerTextBrush}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding RefineryEnabled}" Value="True">
+                    <Setter TargetName="RefineryChip" Property="Background" Value="{StaticResource AccentBrush}" />
+                    <Setter TargetName="RefineryChip" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                    <Setter TargetName="RefineryChipText" Property="Foreground" Value="{StaticResource AccentTextBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding AutoSpinOn}" Value="True">
                     <Setter TargetName="SpinButton" Property="Background" Value="{StaticResource AccentLightBrush}" />
@@ -302,7 +311,7 @@
             <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
             <Grid Grid.Row="0" Margin="0,0,0,10">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                 <TextBlock Text="{loc:Loc Key=AccountsTitle}" FontSize="13" FontWeight="Bold" Foreground="{StaticResource InkBrush}" />
                 <TextBlock x:Name="AccountsSummary" Grid.Column="1" Margin="12,1,0,0" />
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
@@ -313,9 +322,10 @@
                     <RadioButton x:Name="HelpModeDisabledButton" GroupName="Help" Tag="disabled" Content="{loc:Loc Key=HelpModeDisabled}" ToolTip="{loc:Loc Key=HelpModeDisabledTip}" Checked="HelpMode_Checked" Margin="3" />
                 </StackPanel>
                 <Button x:Name="AutoBountyButton" Grid.Column="3" Content="{loc:Loc Key=AutoBounty}" Click="AutoBounty_Click" Margin="0,0,7,0" />
-                <Button x:Name="AutoCollectRewardsButton" Grid.Column="4" Content="{loc:Loc Key=AutoCollectRewards}" Click="AutoCollectRewards_Click" Margin="0,0,7,0" ToolTip="{loc:Loc Key=AutoCollectRewardsTip}" />
-                <Button x:Name="AllianceTechnologyButton" Grid.Column="5" Content="{loc:Loc Key=AllianceTechnology}" Click="AllianceTechnology_Click" Margin="0,0,7,0" ToolTip="{loc:Loc Key=AllianceTechnologyTip}" />
-                <StackPanel Grid.Column="6" Orientation="Horizontal">
+                <Button x:Name="AutoRefineryButton" Grid.Column="4" Content="{loc:Loc Key=AutoRefinery}" Click="AutoRefinery_Click" Margin="0,0,7,0" ToolTip="{loc:Loc Key=AutoRefineryTip}" />
+                <Button x:Name="AutoCollectRewardsButton" Grid.Column="5" Content="{loc:Loc Key=AutoCollectRewards}" Click="AutoCollectRewards_Click" Margin="0,0,7,0" ToolTip="{loc:Loc Key=AutoCollectRewardsTip}" />
+                <Button x:Name="AllianceTechnologyButton" Grid.Column="6" Content="{loc:Loc Key=AllianceTechnology}" Click="AllianceTechnology_Click" Margin="0,0,7,0" ToolTip="{loc:Loc Key=AllianceTechnologyTip}" />
+                <StackPanel Grid.Column="7" Orientation="Horizontal">
                     <Button Content="{loc:Loc Key=UpdateOpcodes}" Click="UpdateOpcodes_Click" Margin="0,0,7,0" />
                     <Button x:Name="BuildCaptureButton" Content="{loc:Loc Key=BuildCapture}" Click="BuildCapture_Click" Margin="0,0,7,0" />
                     <Button Content="{loc:Loc Key=ImportAccounts}" Click="ImportAccount_Click" />

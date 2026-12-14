@@ -115,9 +115,14 @@ public class SectionEAvaloniaTests
             {
                 account.SetRefineryBuilding(true, true);
                 main.Show();
-                InvokePrivate(main, "Refinery_Click", TagButton(account), new RoutedEventArgs());
-                var refinery = (RefineryWindow)GetPrivate(main, "_refineryWindow")!;
-                Assert.NotNull(refinery);
+                // The per-card Refinery button is gone (the toolbar Auto
+                // Refinery toggle owns the automation now), so register the
+                // window directly the way the close path expects it.
+                var refinery = new RefineryWindow(account);
+                typeof(MainWindow)
+                    .GetField("_refineryWindow", BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .SetValue(main, refinery);
+                refinery.Show(main);
                 Assert.True(refinery.IsVisible);
                 var closed = false;
                 refinery.Closed += (_, _) => closed = true;

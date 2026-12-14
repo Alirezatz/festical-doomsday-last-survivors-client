@@ -43,6 +43,10 @@ public partial class MainWindow : Window
     private bool _disconnecting;
     private bool _guildAction;
     private bool _autoBounty;
+    private bool _autoRefinery;
+
+    /// <summary>All Refinery steps on — the mode the toolbar Auto Refinery toggle starts.</summary>
+    private const string DefaultRefineryMode = "plant=1;harvest=1;levelup=1";
     private bool _giftCollectEnabled;
     private object? _giftButtonBackground;
     private object? _giftButtonForeground;
@@ -233,6 +237,8 @@ public partial class MainWindow : Window
         CustomServerButton.Content = Localizer.Instance[_customServerEnabled ? "UsingCustomServer" : "UseCustomServer"];
         AutoBountyButton.Content = Localizer.Instance[_autoBounty ? "AutoBountyOn" : "AutoBounty"];
         AutoBountyButton.IsEnabled = _accounts.Count > 0 && !IsBusy;
+        AutoRefineryButton.Content = Localizer.Instance[_autoRefinery ? "AutoRefineryOn" : "AutoRefinery"];
+        AutoRefineryButton.IsEnabled = _accounts.Count > 0 && !IsBusy;
         AccountCards.IsEnabled = !(_bulkConnect || _disconnecting || _guildAction);
         StatusLine.Text = _statusMessage.Length > 0 ? _statusMessage : _accounts.Count == 0
             ? Text("Add account JSON files to get started.", "برای شروع، فایل JSON اکانت‌ها را اضافه کن.")
@@ -651,56 +657,23 @@ public partial class MainWindow : Window
         element.TryGetProperty(property, out var value) && value.TryGetUInt64(out var number) ? number : 0;
 
     /// <summary>
-    /// Opens the Refinery form of one account: choose the automation steps
-    /// (refill empty vats, harvest finished ones, level up) and press Start;
-    /// the backend then keeps every Smelting Vat busy on the server's own
-    /// ready times.
+    /// Starts the Refinery automation (all steps) on one account when the
+    /// toolbar Auto Refinery toggle is on, the account is connected, the
+    /// server has reported a Refinery building in its city (the green card
+    /// chip), and the automation is not already running. Accounts without
+    /// the building are never touched. Returns true when a start was sent.
     /// </summary>
-    private void Refinery_Click(object sender, RoutedEventArgs e)
+    private bool StartRefineryAutomation(AccountSession account)
     {
-        if (IsBusy || sender is not Button { Tag: AccountSession account })
-            return;
+        if (!_autoRefinery || !account.IsConnected || !account.HasRefinery || account.RefineryEnabled)
+            return false;
 
-        if (account.RefineryMissing)
+        return Send(account, new
         {
-            AddLog(Text($"{account.Name}: this account has no Refinery building yet.",
-                $"{account.Name}: این اکانت هنوز ساختمان Refinery ندارد."), "warn");
-            return;
-        }
-
-        if (!account.RefineryUsable)
-            return;
-
-        var window = new RefineryWindow(account);
-        window.StartRequested += (startedAccount, mode) =>
-        {
-            if (!startedAccount.IsConnected)
-            {
-                AddLog(Text($"{startedAccount.Name}: connect this account before starting the Refinery automation.",
-                    $"{startedAccount.Name}: قبل از شروع اتوماسیون Refinery ابتدا این اکانت را وصل کن."), "warn");
-                window.ApplyState(false, "disconnected",
-                    Localizer.Instance["RefineryConnectHint"], 0, 0, 0, 0, 0, 0, 0);
-                return;
-            }
-
-            Send(startedAccount, new
-            {
-                action = "refinery_start",
-                account = startedAccount.CapturePath,
-                mode
-            });
-        };
-        window.StopRequested += stoppedAccount => Send(stoppedAccount, new
-        {
-            action = "refinery_stop",
-            account = stoppedAccount.CapturePath
+            action = "refinery_start",
+            account = account.CapturePath,
+            mode = DefaultRefineryMode
         });
-        ShowAccountWindow(account, window);
-        if (account.RefineryEnabled)
-        {
-            window.ApplyState(true, "started",
-                Localizer.Instance["RefineryRunning"], 0, 0, 0, 0, 0, 0, 0);
-        }
     }
 
     /// <summary>
@@ -1122,6 +1095,48 @@ public partial class MainWindow : Window
             _autoBounty ? "info" : "success");
         if (_autoBounty && sent == 0)
             AddLog(Text("No account is connected yet; Bounty will start on connect.", "هنوز اکانتی متصل نیست؛ پس از اتصال Bounty شروع می‌شود."), "warn");
+        RefreshUi();
+    }
+
+    private void AutoRefinery_Click(object sender, RoutedEventArgs e)
+    {
+        if (_accounts.Count == 0)
+            return;
+        _autoRefinery = !_autoRefinery;
+
+        if (_autoRefinery)
+        {
+            // One switch for the fleet: every connected account whose card
+            // shows the green Refinery chip (the building stands in its
+            // city) starts; red-chip accounts are left completely alone.
+            // Accounts that connect or report their building later are
+            // picked up by StartRefineryAutomation from the
+            // refinery_building event while the toggle stays on.
+            var sent = 0;
+            foreach (var account in _accounts.Where(a => a.IsConnected && a.HasRefinery))
+            {
+                if (StartRefineryAutomation(account))
+                    sent++;
+            }
+
+            AddLog(sent == 0
+                ? Text("Auto Refinery on; no connected account has a Refinery building yet — eligible accounts start automatically when they connect.",
+                    "Refinery خودکار روشن؛ هنوز هیچ اکانت متصلی ساختمان Refinery ندارد — اکانت‌های واجد شرایط پس از اتصال خودکار شروع می‌شوند.")
+                : Text($"Auto Refinery on: started on {sent} connected account(s) with a Refinery building.",
+                    $"Refinery خودکار روشن: روی {sent} اکانت متصل دارای ساختمان Refinery شروع شد."),
+                sent == 0 ? "warn" : "info");
+        }
+        else
+        {
+            foreach (var account in _accounts.Where(a => a.IsConnected && a.RefineryEnabled))
+            {
+                Send(account, new { action = "refinery_stop", account = account.CapturePath });
+            }
+
+            AddLog(Text("Auto Refinery off; running Refinery automations were stopped.",
+                "Refinery خودکار خاموش شد؛ اتوماسیون‌های Refinery در حال اجرا متوقف شدند."), "info");
+        }
+
         RefreshUi();
     }
 
@@ -1877,6 +1892,10 @@ public partial class MainWindow : Window
                         message.TryGetProperty("present", out var refineryPresentValue) &&
                         refineryPresentValue.ValueKind == JsonValueKind.True;
                     account.SetRefineryBuilding(refineryKnown, refineryPresent);
+                    // Auto Refinery is on: as soon as the city reply proves
+                    // this account has the building, start it (covers
+                    // accounts that connected after the toggle was flipped).
+                    StartRefineryAutomation(account);
                     break;
                 }
                 case "refinery_state":

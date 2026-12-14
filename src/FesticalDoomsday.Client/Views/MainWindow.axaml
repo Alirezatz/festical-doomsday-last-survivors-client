@@ -209,6 +209,7 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Classes="sectionTitle" Text="{loc:Loc Key=AccountsTitle}" VerticalAlignment="Center" />
                 <TextBlock x:Name="AccountsSummary" Grid.Column="1" Classes="caption" Margin="12,1,0,0"
@@ -247,21 +248,26 @@
                         Click="AutoBounty_Click"
                         ToolTip.Tip="{loc:Loc Key=AutoBountyTip}"
                         AutomationProperties.Name="{loc:Loc Key=AutoBounty}" />
-                <Button x:Name="AutoCollectRewardsButton" Grid.Column="4" Classes="secondary"
+                <Button x:Name="AutoRefineryButton" Grid.Column="4" Classes="secondary"
+                        Content="{loc:Loc Key=AutoRefinery}" Margin="0,0,8,0"
+                        Click="AutoRefinery_Click"
+                        ToolTip.Tip="{loc:Loc Key=AutoRefineryTip}"
+                        AutomationProperties.Name="{loc:Loc Key=AutoRefinery}" />
+                <Button x:Name="AutoCollectRewardsButton" Grid.Column="5" Classes="secondary"
                         Content="{loc:Loc Key=AutoCollectRewards}" Margin="0,0,8,0"
                         Click="AutoCollectRewards_Click"
                         ToolTip.Tip="{loc:Loc Key=AutoCollectRewardsTip}"
                         AutomationProperties.Name="{loc:Loc Key=AutoCollectRewards}" />
-                <Button x:Name="AllianceTechnologyButton" Grid.Column="5" Classes="secondary"
+                <Button x:Name="AllianceTechnologyButton" Grid.Column="6" Classes="secondary"
                         Content="{loc:Loc Key=AllianceTechnology}" Margin="0,0,8,0"
                         Click="AllianceTechnology_Click"
                         ToolTip.Tip="{loc:Loc Key=AllianceTechnologyTip}"
                         AutomationProperties.Name="{loc:Loc Key=AllianceTechnology}" />
-                <Button Grid.Column="6" x:Name="BuildCaptureButton" Classes="secondary"
+                <Button Grid.Column="7" x:Name="BuildCaptureButton" Classes="secondary"
                         Content="{loc:Loc Key=BuildCapture}"
                         Margin="0,0,8,0" Click="BuildCapture_Click"
                         ToolTip.Tip="{loc:Loc Key=BuildCaptureTip}" />
-                <Button Grid.Column="7" Content="{loc:Loc Key=ImportAccounts}"
+                <Button Grid.Column="8" Content="{loc:Loc Key=ImportAccounts}"
                         Click="ImportAccount_Click" ToolTip.Tip="{loc:Loc Key=ImportAccountsTip}" />
             </Grid>
 
@@ -406,7 +412,7 @@
                                                 </StackPanel>
                                             </Border>
                                         </Grid>
-                                        <Grid ColumnDefinitions="*,4,*,4,*,4,*">
+                                        <Grid ColumnDefinitions="*,5,*,5,*">
                                             <Button Tag="{Binding}" Classes="secondary"
                                                     Classes.missing="{Binding TransportMissing}"
                                                     Content="{loc:Loc Key=TransportTitle}"
@@ -432,16 +438,6 @@
                                                 </StackPanel>
                                             </Button>
                                             <Button Grid.Column="4" Tag="{Binding}" Classes="secondary"
-                                                    Classes.active="{Binding RefineryEnabled}"
-                                                    Classes.missing="{Binding RefineryMissing}"
-                                                    IsEnabled="{Binding RefineryUsable}"
-                                                    Content="{loc:Loc Key=RefineryButton}"
-                                                    Click="Refinery_Click"
-                                                    Padding="8,7" FontSize="10.5"
-                                                    HorizontalAlignment="Stretch"
-                                                    AutomationProperties.Name="{loc:Loc Key=RefineryButton}"
-                                                    ToolTip.Tip="{Binding RefineryTip}" />
-                                            <Button Grid.Column="6" Tag="{Binding}" Classes="secondary"
                                                     Classes.active="{Binding FarmRunning}"
                                                     Content="{loc:Loc Key=AutoFarmButton}"
                                                     Click="AutoFarm_Click"
@@ -490,14 +486,23 @@
                                                   </Grid>
                                               </Border>
                                         </Grid>
-<Border Classes="bountyChip"
-                                                 Classes.on="{Binding BountyOn}"
-                                                 Classes.unavailable="{Binding BountyUnavailable}"
-                                                 ToolTip.Tip="{Binding BountyChipTip}">
-                                             <StackPanel Orientation="Horizontal" Spacing="5">
-                                                 <TextBlock Text="{Binding BountyChipText}" />
-                                             </StackPanel>
-                                         </Border>
+<StackPanel Orientation="Horizontal" Spacing="6">
+                                             <Border Classes="bountyChip"
+                                                     Classes.on="{Binding BountyOn}"
+                                                     Classes.unavailable="{Binding BountyUnavailable}"
+                                                     ToolTip.Tip="{Binding BountyChipTip}">
+                                                 <StackPanel Orientation="Horizontal" Spacing="5">
+                                                     <TextBlock Text="{Binding BountyChipText}" />
+                                                 </StackPanel>
+                                             </Border>
+                                             <Border Classes="refineryChip"
+                                                     Classes.has="{Binding HasRefinery}"
+                                                     Classes.missing="{Binding RefineryMissing}"
+                                                     Classes.running="{Binding RefineryEnabled}"
+                                                     ToolTip.Tip="{Binding RefineryTip}">
+                                                 <TextBlock Text="{loc:Loc Key=RefineryButton}" />
+                                             </Border>
+                                         </StackPanel>
                                         <Button Tag="{Binding}" HorizontalAlignment="Stretch"
                                                 Classes="connectButton"
                                                 Classes.connected="{Binding IsConnected}"
