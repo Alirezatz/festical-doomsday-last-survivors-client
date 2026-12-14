@@ -33,6 +33,17 @@ public class WpfWindowSmokeTests
                     app.ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
                 }
 
+                // Deterministic language capture: Localizer remembers the
+                // first SynchronizationContext it sees (possibly a previous
+                // UI test's dead dispatcher), which can turn the fa pass
+                // into a posted, not-yet-applied language change and render
+                // mixed-language goldens depending on test order. Clearing
+                // the capture lets this thread's context take over so
+                // SetLanguage below applies inline on this thread.
+                typeof(FesticalDoomsday.Client.Services.Localizer)
+                    .GetField("_uiContext", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                    ?.SetValue(FesticalDoomsday.Client.Services.Localizer.Instance, null);
+
                 foreach (var persian in new[] { false, true })
                 {
                     Localizer.Instance.SetLanguage(persian);
@@ -79,8 +90,11 @@ public class WpfWindowSmokeTests
                 // Localizer.LanguageChanged and cannot leak into later UI
                 // tests running on other threads. Do not Shutdown the app:
                 // WPF allows only one Application per AppDomain, and later
-                // UI tests reuse this instance.
-                app.MainWindow?.Close();
+                // UI tests reuse this instance. The MainWindow may be owned
+                // by an earlier UI test's (now dead) thread; touching it
+                // then throws — that window is already gone with its thread.
+                try { app.MainWindow?.Close(); }
+                catch (InvalidOperationException) { }
             }
             catch (Exception exception)
             {

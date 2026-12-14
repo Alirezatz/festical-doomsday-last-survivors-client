@@ -10,151 +10,160 @@
     <Window.Resources>
         <loc:BoolToFlowDirectionConverter x:Key="BoolToFlowDirection" />
         <DataTemplate DataType="{x:Type models:AccountSession}">
-            <Border Width="330" Padding="16" CornerRadius="14" Margin="0,0,14,14"
+            <!-- Compact horizontal row (the low-memory WPF layout): the
+                 host ListBox virtualizes with the framework
+                 VirtualizingStackPanel, so only visible rows are realized
+                 and containers recycle while scrolling. -->
+            <Border Padding="12,10" CornerRadius="12" Margin="0,0,0,8"
                     Background="{StaticResource CardGradientBrush}"
                     BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
-                <StackPanel>
-                    <Grid Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Ellipse x:Name="CardDot" Width="8" Height="8" Fill="#39473F"
-                                 VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="15" FontWeight="Bold"
-                                   Foreground="{StaticResource InkBrush}" Margin="10,0,8,0"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        <Button Grid.Column="2" Tag="{Binding}" Content="{loc:Loc Key=Information}"
-                                Padding="8,4" FontSize="10" Click="Information_Click" />
-                        <Button Grid.Column="3" Tag="{Binding}" Width="28" Height="27" Padding="3"
-                                Margin="2,0,0,0" Click="Bag_Click" ToolTip="{loc:Loc Key=BagTip}"
-                                AutomationProperties.Name="{loc:Loc Key=Bag}">
-                            <Image Width="19" Height="21" Source="pack://application:,,,/Assets/Backpack.png" />
-                        </Button>
-                        <Button Grid.Column="4" Tag="{Binding}" Content="📊" Width="28" Height="27"
-                                Padding="0" FontSize="13" Margin="2,0,0,0" Click="AccountStats_Click"
-                                ToolTip="{loc:Loc Key=AccountStatsTip}"
-                                AutomationProperties.Name="{loc:Loc Key=AccountStats}" />
-                        <Button Grid.Column="5" Tag="{Binding}" Content="✕" Width="26" Height="26"
-                                Padding="0" Margin="2,0,0,0" Click="RemoveAccount_Click"
-                                ToolTip="{loc:Loc Key=RemoveAccountTip}"
-                                AutomationProperties.Name="{loc:Loc Key=RemoveAccount}" />
-                    </Grid>
-                    <Grid Margin="0,0,0,9">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Border x:Name="StatusChip" CornerRadius="7" Padding="9,4"
-                                Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1">
-                            <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" FontSize="10" />
-                        </Border>
-                        <TextBlock Grid.Column="1" Text="{Binding CaptureFileName}" FontSize="11"
-                                   Margin="9,0,0,0" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" />
-                    </Grid>
-                    <TextBlock Text="{Binding GuildStatusText}" Visibility="{Binding ShowGuildStatus, Converter={StaticResource BoolToVisibility}}"
-                               FontSize="11" Foreground="{StaticResource MutedStrongBrush}" Margin="0,0,0,7" />
-                    <Grid Visibility="{Binding ShowPlayerInfo, Converter={StaticResource BoolToVisibility}}" Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="252" />
+                        <ColumnDefinition Width="196" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="168" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Ellipse x:Name="CardDot" Width="8" Height="8" Fill="#39473F"
+                                     VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="15" FontWeight="Bold"
+                                       Foreground="{StaticResource InkBrush}" Margin="10,0,8,0"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <Button Grid.Column="2" Tag="{Binding}" Content="{loc:Loc Key=Information}"
+                                    Padding="8,4" FontSize="10" Click="Information_Click" />
+                            <Button Grid.Column="3" Tag="{Binding}" Width="28" Height="27" Padding="3"
+                                    Margin="2,0,0,0" Click="Bag_Click" ToolTip="{loc:Loc Key=BagTip}"
+                                    AutomationProperties.Name="{loc:Loc Key=Bag}">
+                                <Image Width="19" Height="21" Source="pack://application:,,,/Assets/Backpack.png" />
+                            </Button>
+                            <Button Grid.Column="4" Tag="{Binding}" Content="📊" Width="28" Height="27"
+                                    Padding="0" FontSize="13" Margin="2,0,0,0" Click="AccountStats_Click"
+                                    ToolTip="{loc:Loc Key=AccountStatsTip}"
+                                    AutomationProperties.Name="{loc:Loc Key=AccountStats}" />
+                            <Button Grid.Column="5" Tag="{Binding}" Content="✕" Width="26" Height="26"
+                                    Padding="0" Margin="2,0,0,0" Click="RemoveAccount_Click"
+                                    ToolTip="{loc:Loc Key=RemoveAccountTip}"
+                                    AutomationProperties.Name="{loc:Loc Key=RemoveAccount}" />
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <Border x:Name="StatusChip" CornerRadius="7" Padding="9,4"
+                                    Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="1">
+                                <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" FontSize="10" />
+                            </Border>
+                            <TextBlock Text="{Binding CaptureFileName}" FontSize="11"
+                                       Margin="9,0,0,0" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding GuildStatusText}" Visibility="{Binding ShowGuildStatus, Converter={StaticResource BoolToVisibility}}"
+                                   FontSize="11" Foreground="{StaticResource MutedStrongBrush}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Margin="14,0,0,0"
+                                Visibility="{Binding ShowPlayerInfo, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Text="{Binding PlayerNameText}" FontSize="13" FontWeight="SemiBold"
-                                   Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                   Foreground="{StaticResource InkBrush}" TextTrimming="CharacterEllipsis" />
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                             <Image Width="15" Height="14" Source="pack://application:,,,/Assets/Might.png" />
                             <TextBlock Text="{Binding MightText}" Margin="5,0,0,0" FontSize="11.5"
                                        FontWeight="Bold" Foreground="{StaticResource AccentLightTextBrush}"
                                        ToolTip="{Binding MightFullText}" />
                         </StackPanel>
-                    </Grid>
-                    <Grid Margin="0,0,0,9">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" /><ColumnDefinition Width="4" />
-                            <ColumnDefinition Width="*" /><ColumnDefinition Width="4" />
-                            <ColumnDefinition Width="*" /><ColumnDefinition Width="4" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Border Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding FoodFullText}">
-                            <StackPanel><TextBlock Text="{loc:Loc Key=FoodLabel}" FontSize="9" />
-                                <TextBlock Text="{Binding FoodText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
-                        </Border>
-                        <Border Grid.Column="2" Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding WoodFullText}">
-                            <StackPanel><TextBlock Text="{loc:Loc Key=WoodLabel}" FontSize="9" />
-                                <TextBlock Text="{Binding WoodText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
-                        </Border>
-                        <Border Grid.Column="4" Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding SteelFullText}">
-                            <StackPanel><TextBlock Text="{loc:Loc Key=SteelLabel}" FontSize="9" />
-                                <TextBlock Text="{Binding SteelText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
-                        </Border>
-                        <Border Grid.Column="6" Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding OilFullText}">
-                            <StackPanel><TextBlock Text="{loc:Loc Key=OilLabel}" FontSize="9" />
-                                <TextBlock Text="{Binding OilText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
-                        </Border>
-                    </Grid>
-                    <Grid Margin="0,0,0,9">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="5" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                        <Button Tag="{Binding}" Content="{loc:Loc Key=TransportTitle}" ToolTip="{Binding TransportTip}" Click="Transport_Click" Padding="8,7" />
-                        <Button x:Name="GrowUpButton" Grid.Column="2" Tag="{Binding}" Content="{loc:Loc Key=GrowUpButton}"
-                                ToolTip="{Binding GrowUpTip}" Click="GrowUp_Click" Padding="7,7"
-                                FontSize="10.5" />
-                    </Grid>
-                    <Grid Margin="0,0,0,9">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="6" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <Image Width="17" Height="17" Source="pack://application:,,,/Assets/BountyTicket.png" />
+                            <TextBlock Text="{Binding BountyTicketText}" Margin="6,0,0,0" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding LastRewardText}" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,0" VerticalAlignment="Center" />
+                            <Button x:Name="SpinButton" Tag="{Binding}" Content="⟳" Width="27" Height="27" Padding="0" Margin="6,0,0,0" Click="Spin_Click"
+                                    ToolTip="{Binding AutoSpinLabel}"
+                                    AutomationProperties.Name="{Binding AutoSpinLabel}" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Margin="14,0,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" /><ColumnDefinition Width="4" />
+                                <ColumnDefinition Width="*" /><ColumnDefinition Width="4" />
+                                <ColumnDefinition Width="*" /><ColumnDefinition Width="4" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding FoodFullText}">
+                                <StackPanel><TextBlock Text="{loc:Loc Key=FoodLabel}" FontSize="9" />
+                                    <TextBlock Text="{Binding FoodText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding WoodFullText}">
+                                <StackPanel><TextBlock Text="{loc:Loc Key=WoodLabel}" FontSize="9" />
+                                    <TextBlock Text="{Binding WoodText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
+                            </Border>
+                            <Border Grid.Column="4" Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding SteelFullText}">
+                                <StackPanel><TextBlock Text="{loc:Loc Key=SteelLabel}" FontSize="9" />
+                                    <TextBlock Text="{Binding SteelText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
+                            </Border>
+                            <Border Grid.Column="6" Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="6" ToolTip="{Binding OilFullText}">
+                                <StackPanel><TextBlock Text="{loc:Loc Key=OilLabel}" FontSize="9" />
+                                    <TextBlock Text="{Binding OilText}" Foreground="{StaticResource InkBrush}" FontWeight="Bold" /></StackPanel>
+                            </Border>
+                        </Grid>
+                        <Grid Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="6" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <Button Tag="{Binding}" Content="{loc:Loc Key=TransportTitle}" ToolTip="{Binding TransportTip}" Click="Transport_Click" Padding="8,5" />
+                            <Button x:Name="GrowUpButton" Grid.Column="2" Tag="{Binding}" Content="{loc:Loc Key=GrowUpButton}"
+                                    ToolTip="{Binding GrowUpTip}" Click="GrowUp_Click" Padding="7,5"
+                                    FontSize="10.5" />
+                        </Grid>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="3" Margin="12,0,0,0">
                         <Border Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="8,5">
                             <StackPanel Orientation="Horizontal">
                                 <Image Width="17" Height="17" Source="pack://application:,,,/Assets/Help.png" />
                                 <TextBlock Text="{Binding HelpCountText}" Margin="6,0,0,0" VerticalAlignment="Center" />
                             </StackPanel>
                         </Border>
-                        <Border Grid.Column="2" Background="{StaticResource SurfaceBrush}" CornerRadius="7" Padding="8,5">
-                            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal">
-                                    <Image Width="17" Height="17" Source="pack://application:,,,/Assets/BountyTicket.png" />
-                                    <TextBlock Text="{Binding BountyTicketText}" Margin="6,0,0,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding LastRewardText}" Foreground="{StaticResource AccentBrush}" Margin="4,0,0,0" />
-                                </StackPanel>
-                                <Button x:Name="SpinButton" Grid.Column="1" Tag="{Binding}" Content="⟳" Width="27" Height="27" Padding="0" Click="Spin_Click"
-                                        ToolTip="{Binding AutoSpinLabel}"
-                                        AutomationProperties.Name="{Binding AutoSpinLabel}" />
-                            </Grid>
-                        </Border>
-                    </Grid>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,9">
-                        <Border x:Name="BountyChip" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
-                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
-                                Padding="9,4" Margin="0,0,6,0">
-                            <TextBlock Text="{Binding BountyChipText}" ToolTip="{Binding BountyChipTip}" FontSize="10" FontWeight="Bold" />
-                        </Border>
-                        <Border x:Name="RefineryChip" Background="#0C1713"
-                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
-                                Padding="9,4" Margin="0,0,6,0" ToolTip="{Binding RefineryTip}">
-                            <TextBlock x:Name="RefineryChipText" Text="{loc:Loc Key=RefineryButton}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedStrongBrush}" />
-                        </Border>
-                        <Border x:Name="FarmChip" Background="#0C1713"
-                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
-                                Padding="9,4" Tag="{Binding}" Cursor="Hand"
-                                MouseLeftButtonUp="AutoFarmChip_Click"
-                                AutomationProperties.Name="{loc:Loc Key=AutoFarmTitle}"
-                                ToolTip="{Binding FarmChipTip}">
-                            <TextBlock x:Name="FarmChipText" Text="{Binding FarmChipText}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedStrongBrush}" />
-                        </Border>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                            <Border x:Name="BountyChip" Visibility="Collapsed" Background="{StaticResource SurfaceBrush}"
+                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
+                                    Padding="9,4" Margin="0,0,6,0">
+                                <TextBlock Text="{Binding BountyChipText}" ToolTip="{Binding BountyChipTip}" FontSize="10" FontWeight="Bold" />
+                            </Border>
+                            <Border x:Name="RefineryChip" Background="#0C1713"
+                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
+                                    Padding="9,4" Margin="0,0,6,0" ToolTip="{Binding RefineryTip}">
+                                <TextBlock x:Name="RefineryChipText" Text="{loc:Loc Key=RefineryButton}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedStrongBrush}" />
+                            </Border>
+                            <Border x:Name="FarmChip" Background="#0C1713"
+                                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="999"
+                                    Padding="9,4" Tag="{Binding}" Cursor="Hand"
+                                    MouseLeftButtonUp="AutoFarmChip_Click"
+                                    AutomationProperties.Name="{loc:Loc Key=AutoFarmTitle}"
+                                    ToolTip="{Binding FarmChipTip}">
+                                <TextBlock x:Name="FarmChipText" Text="{Binding FarmChipText}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource MutedStrongBrush}" />
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
-                    <Button Tag="{Binding}" Content="{Binding ActionText}" Click="AccountConnection_Click"
-                            Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" />
-                    <Button Tag="{Binding}" Content="{loc:Loc Key=AllianceTechDonateOne}"
-                            ToolTip="{loc:Loc Key=AllianceTechDonateOneTip}"
-                            AutomationProperties.Name="{loc:Loc Key=AllianceTechDonateOne}"
-                            IsEnabled="{Binding IsConnected}" Margin="0,6,0,0"
-                            Click="AllianceTechDonateOne_Click" />
-                </StackPanel>
+
+                    <StackPanel Grid.Column="4" Margin="12,0,0,0">
+                        <Button Tag="{Binding}" Content="{Binding ActionText}" Click="AccountConnection_Click"
+                                Style="{StaticResource PrimaryButton}" HorizontalAlignment="Stretch" MinHeight="30" />
+                        <Button Tag="{Binding}" Content="{loc:Loc Key=AllianceTechDonateOne}"
+                                ToolTip="{loc:Loc Key=AllianceTechDonateOneTip}"
+                                AutomationProperties.Name="{loc:Loc Key=AllianceTechDonateOne}"
+                                IsEnabled="{Binding IsConnected}" Margin="0,6,0,0"
+                                Click="AllianceTechDonateOne_Click" />
+                    </StackPanel>
+                </Grid>
             </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsConnected}" Value="True">
@@ -196,8 +205,8 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding FarmNotReady}" Value="True">
                     <Setter TargetName="FarmChip" Property="Background" Value="{StaticResource DangerBrush}" />
-                    <Setter TargetName="FarmChip" Property="BorderBrush" Value="{StaticResource DangerTextBrush}" />
                     <Setter TargetName="FarmChipText" Property="Foreground" Value="{StaticResource DangerTextBrush}" />
+                    <Setter TargetName="FarmChip" Property="BorderBrush" Value="{StaticResource DangerTextBrush}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding FarmRunning}" Value="True">
                     <Setter TargetName="FarmChip" Property="Background" Value="{StaticResource AccentBrush}" />
@@ -218,9 +227,11 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding Time}" FontFamily="Cascadia Mono" FontSize="11" Foreground="#5E8A73" />
                 <TextBlock Grid.Column="1" Text="{Binding Level}" FontFamily="Cascadia Mono" FontSize="11" />
-                <TextBox Grid.Column="2" Text="{Binding Message, Mode=OneWay}" FontFamily="Cascadia Mono" FontSize="11"
+                <!-- TextBlock, not TextBox: an editable text box per line
+                     carries an undo stack and editing chrome; a plain
+                     TextBlock is a fraction of the memory per line. -->
+                <TextBlock Grid.Column="2" Text="{Binding Message, Mode=OneWay}" FontFamily="Cascadia Mono" FontSize="11"
                          Foreground="{StaticResource ConsoleTextBrush}" TextWrapping="Wrap"
-                         IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
                          FlowDirection="{Binding IsRtl, Converter={StaticResource BoolToFlowDirection}}" />
             </Grid>
         </DataTemplate>
@@ -350,11 +361,39 @@
                 </StackPanel>
             </Grid>
             <Grid Grid.Row="1">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <ItemsControl x:Name="AccountCards" ItemsSource="{Binding}">
-                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                    </ItemsControl>
-                </ScrollViewer>
+                <!-- Virtualized account rows: the framework
+                     VirtualizingStackPanel realizes only the visible rows
+                     (plus a small buffer) and recycles containers on
+                     scroll. With dozens of accounts this is the difference
+                     between thousands of live visual elements and a few
+                     dozen. -->
+                <ListBox x:Name="AccountCards" ItemsSource="{Binding}"
+                         SelectionMode="Single" BorderThickness="0" Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         VirtualizingPanel.ScrollUnit="Pixel">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="BorderThickness" Value="0" />
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="Focusable" Value="False" />
+                            <!-- Minimal template: no selection chrome (rows
+                                 are not selectable) and fewer elements per
+                                 realized container. -->
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <ContentPresenter Content="{TemplateBinding Content}"
+                                                          ContentTemplate="{TemplateBinding ContentTemplate}" />
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
                 <Border x:Name="EmptyAccountsHint" Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}"
                         BorderThickness="1" CornerRadius="14" Visibility="Collapsed">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="440">

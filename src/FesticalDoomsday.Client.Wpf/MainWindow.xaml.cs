@@ -25,6 +25,16 @@ public partial class MainWindow : Window
     private readonly FesticalDoomsday.Client.Updates.OpcodeUpdateSettingsStore _opcodeSettings = new(
         Path.Combine(Path.GetDirectoryName(AccountStore.DefaultRegistryPath) ?? string.Empty, "settings.json"));
     private readonly DispatcherTimer _memoryTimer = new();
+
+    // RefreshUi runs on many paths: never allocate a brush per call.
+    private static readonly Brush IdleDotBrush = CreateIdleDotBrush();
+
+    private static Brush CreateIdleDotBrush()
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(57, 71, 63));
+        brush.Freeze();
+        return brush;
+    }
     private readonly Process _process = Process.GetCurrentProcess();
     private BackendBridge? _bridge;
     private TransportWindow? _transportWindow;
@@ -278,7 +288,7 @@ public partial class MainWindow : Window
                 : Text("Disconnected", "قطع");
         ConnectionDot.Fill = connected > 0 ? (Brush)FindResource("AccentBrush")
             : _accounts.Any(a => a.IsConnecting) ? (Brush)FindResource("WarnBrush")
-            : new SolidColorBrush(Color.FromRgb(62, 75, 69));
+            : IdleDotBrush;
         ConnectButton.IsEnabled = _accounts.Any(a => !a.IsConnected) && !IsBusy;
         DisconnectAll.IsEnabled = connected > 0 && !IsBusy;
         JoinAlliance.IsEnabled = connected > 0 && !IsBusy && !string.IsNullOrWhiteSpace(AllianceNameTextBox.Text);

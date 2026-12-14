@@ -548,6 +548,139 @@ public class BugReproTests
     }
 
     [Fact]
+    public void WpfAccountCards_AreVirtualized()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            FesticalDoomsday.Client.Wpf.MainWindow? window = null;
+            System.Collections.IList? accountsList = null;
+            List<object>? originalAccounts = null;
+            var windowCreatedHere = false;
+            try
+            {
+                var app = System.Windows.Application.Current as FesticalDoomsday.Client.Wpf.App;
+                if (app is null)
+                {
+                    app = new FesticalDoomsday.Client.Wpf.App();
+                    app.InitializeComponent();
+                    app.ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown;
+                }
+
+                // Reuse the application's MainWindow when there is one and
+                // restore its accounts afterwards, so this test leaks no
+                // state into the golden-image smoke tests sharing the
+                // same Application in the UiTests collection.
+                FesticalDoomsday.Client.Wpf.MainWindow? existingWindow = null;
+                try { existingWindow = app.MainWindow as FesticalDoomsday.Client.Wpf.MainWindow; }
+                catch (InvalidOperationException) { /* MainWindow is owned by another test's thread */ }
+                window = existingWindow ?? new FesticalDoomsday.Client.Wpf.MainWindow();
+                windowCreatedHere = existingWindow is null;
+                window.Show();
+                var accountsField = typeof(FesticalDoomsday.Client.Wpf.MainWindow)
+                    .GetField("_accounts", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var accounts = (System.Collections.IList)accountsField.GetValue(window)!;
+                accountsList = accounts;
+                originalAccounts = accounts.Cast<object>().ToList();
+                accounts.Clear();
+                for (var i = 0; i < 60; i++)
+                    accounts.Add(new AccountSession($"fake{i}.json") { IsConnected = i == 0 });
+                ((AccountSession)accounts[0]!).SetPlayerBase("Cmdr", 25, 1, 1, 1, 1, 1);
+                window.UpdateLayout();
+
+                var host = window.FindName("AccountCards") as System.Windows.Controls.ListBox;
+                Assert.NotNull(host);
+                var panel = FindDescendant<System.Windows.Controls.VirtualizingStackPanel>(host!);
+                Assert.NotNull(panel);
+                var realizedBefore = System.Windows.Media.VisualTreeHelper.GetChildrenCount(panel!);
+                var firstCard = realizedBefore > 0
+                    ? System.Windows.Media.VisualTreeHelper.GetChild(panel!, 0) as System.Windows.FrameworkElement
+                    : null;
+                Assert.True(firstCard is { DesiredSize.Height: > 60 },
+                    $"First card should render at full height, got DesiredSize={firstCard?.DesiredSize} type={firstCard?.GetType().Name} visualChildren={(firstCard is null ? -1 : System.Windows.Media.VisualTreeHelper.GetChildrenCount(firstCard))} content={(firstCard as System.Windows.Controls.ListBoxItem)?.Content?.GetType().Name} dc={(firstCard as System.Windows.FrameworkElement)?.DataContext?.GetType().Name} idx={(firstCard is null ? -99 : host.ItemContainerGenerator.IndexFromContainer(firstCard))}");
+
+                // Scroll far down: a different, still-small set of containers
+                // must be realized, and the first visible account must move.
+                var scrollViewer = FindDescendant<System.Windows.Controls.ScrollViewer>(host);
+                Assert.NotNull(scrollViewer);
+                scrollViewer!.ScrollToVerticalOffset(1200);
+                window.UpdateLayout();
+                var realizedAfter = System.Windows.Media.VisualTreeHelper.GetChildrenCount(panel!);
+                var indicesAfter = Enumerable.Range(0, realizedAfter)
+                    .Select(i => System.Windows.Media.VisualTreeHelper.GetChild(panel!, i))
+                    .Select(container => host.ItemContainerGenerator.IndexFromContainer(container))
+                    .ToList();
+                var firstVisible = indicesAfter.Where(index => index >= 0).DefaultIfEmpty(-999).Min();
+
+                Assert.True(realizedBefore <= 24,
+                    $"Expected only visible rows realized at offset 0, got {realizedBefore} containers for 60 accounts.");
+                Assert.True(realizedAfter <= 24,
+                    $"Expected only visible rows realized after scrolling, got {realizedAfter} containers (indices [{string.Join(",", indicesAfter)}]).");
+                Assert.True(firstVisible > 0,
+                    $"Scrolling did not move the realized window (first index {firstVisible}).");
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+            }
+            finally
+            {
+                try
+                {
+                    // This STA thread's dispatcher dies with the thread, but
+                    // Localizer captured its SynchronizationContext: clear the
+                    // capture so later UI tests recapture their own context
+                    // instead of posting language changes into a dead
+                    // dispatcher (which flips the WPF fa golden by one line).
+                    typeof(Localizer)
+                        .GetField("_uiContext", BindingFlags.NonPublic | BindingFlags.Instance)
+                        ?.SetValue(Localizer.Instance, null);
+                }
+                catch (Exception) { }
+
+                try
+                {
+                    if (accountsList is not null && originalAccounts is not null && window is not null)
+                    {
+                        accountsList.Clear();
+                        foreach (var original in originalAccounts)
+                            accountsList.Add(original);
+                    }
+
+                    if (windowCreatedHere)
+                        window?.Close();
+                    else
+                        window?.UpdateLayout();
+                }
+                catch (Exception) { }
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(60)), "WPF virtualization test thread timed out.");
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private static T? FindDescendant<T>(System.Windows.DependencyObject parent)
+        where T : System.Windows.DependencyObject
+    {
+        for (var i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(parent, i);
+            if (child is T match)
+                return match;
+            var nested = FindDescendant<T>(child);
+            if (nested is not null)
+                return nested;
+        }
+
+        return null;
+    }
+
+    [Fact]
     public void Localizer_PersianVersionTip_MentionsCurrentVersion()
     {
         var localizer = new Localizer();

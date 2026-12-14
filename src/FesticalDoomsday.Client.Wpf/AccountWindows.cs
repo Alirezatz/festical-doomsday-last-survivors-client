@@ -14,6 +14,8 @@ namespace FesticalDoomsday.Client.Wpf;
 
 public abstract class AccountWindow : Window
 {
+    private static readonly FontFamily InterFont = new("Inter");
+
     protected AccountWindow(AccountSession account)
     {
         Account = account;
@@ -21,7 +23,7 @@ public abstract class AccountWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = (Brush)Application.Current.FindResource("WindowBackgroundBrush");
         Foreground = (Brush)Application.Current.FindResource("InkBrush");
-        FontFamily = new FontFamily("Inter");
+        FontFamily = InterFont;
         FontSize = 12;
         UpdateFlowDirection();
         Localizer.Instance.LanguageChanged += LanguageChanged;
@@ -46,6 +48,10 @@ public abstract class AccountWindow : Window
     private void ApplyLanguageChange()
     {
         UpdateFlowDirection();
+        // Bound localized properties (e.g. the guild line) re-evaluate only
+        // when the account raises them; without this they keep the language
+        // that was active when the window was created.
+        Account.RefreshLocalizedText();
         RefreshLocalization();
     }
 
