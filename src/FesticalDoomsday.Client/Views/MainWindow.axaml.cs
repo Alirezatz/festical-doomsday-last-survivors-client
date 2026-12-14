@@ -68,15 +68,12 @@ public partial class MainWindow : Window
     private bool _bulkConnectRunning;
     private bool _guildActionRunning;
     private bool _disconnectAllRunning;
-    private bool _autoBountyEnabled;
-    private bool _autoRefineryEnabled;
     private bool _autoFarmEnabled;
 
     /// <summary>All Refinery steps on — the mode the toolbar Auto Refinery toggle starts.</summary>
     private const string DefaultRefineryMode = "plant=1;harvest=1;levelup=1";
     private bool _giftCollectEnabled;
     private bool _allianceTechEnabled;
-    private string _helpMode = "human";
     private bool _consoleVisible = true;
     private DotState _dotState = (DotState)(-1);
     private string _statusMessage = string.Empty;
@@ -592,7 +589,7 @@ public partial class MainWindow : Window
     /// </summary>
     private bool StartRefineryAutomation(AccountSession account)
     {
-        if (!_autoRefineryEnabled || !account.IsConnected || !account.HasRefinery || account.RefineryEnabled)
+        if (!account.RefineryAutoEnabled || !account.IsConnected || !account.HasRefinery || account.RefineryEnabled)
             return false;
 
         return TrySendToBackend(account, new
@@ -646,30 +643,23 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: AccountSession account })
             return;
 
-        var window = new AccountSettingsWindow(account, _helpMode,
-            _giftCollectEnabled, _allianceTechEnabled);
+        var window = new AccountSettingsWindow(account);
         var result = await window.ShowDialog<AccountSettingsResult>(this);
         if (result is null)
             return;
 
-        if (result.HelpMode != _helpMode)
+        if (account.AllianceHelpMode != result.HelpMode)
         {
-            _helpMode = result.HelpMode;
-            TrySendToBackend(account, new
+            account.AllianceHelpMode = result.HelpMode;
+            if (account.IsConnected)
             {
-                action = "alliance_help_mode",
-                mode = result.HelpMode
-            });
-        }
-
-        if (result.AutoCollectRewards != _giftCollectEnabled)
-        {
-            OnAutoCollectRewardsApply(result.AutoCollectRewards);
-        }
-
-        if (result.AllianceTechnology != _allianceTechEnabled)
-        {
-            OnAllianceTechnologyApply(result.AllianceTechnology);
+                TrySendToBackend(account, new
+                {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode = result.HelpMode
+                });
+            }
         }
 
         if (account.CustomName != result.CustomName)
@@ -683,7 +673,10 @@ public partial class MainWindow : Window
                 SendAutoFarmPlan(account);
         }
 
-        if (account.BountyOn != result.Bounty && account.IsConnected)
+        if (account.BountyAutoEnabled != result.Bounty)
+            account.BountyAutoEnabled = result.Bounty;
+
+        if (account.IsConnected)
         {
             TrySendToBackend(account, new
             {
@@ -691,6 +684,25 @@ public partial class MainWindow : Window
                 account = account.CapturePath,
                 enabled = result.Bounty
             });
+        }
+
+        if (account.RefineryAutoEnabled != result.Refinery)
+            account.RefineryAutoEnabled = result.Refinery;
+
+        if (account.IsConnected)
+        {
+            TrySendToBackend(account, account.RefineryAutoEnabled
+                ? new
+                {
+                    action = "refinery_start",
+                    account = account.CapturePath,
+                    mode = DefaultRefineryMode
+                }
+                : new
+                {
+                    action = "refinery_stop",
+                    account = account.CapturePath
+                });
         }
 
         if (result.CustomServer)
@@ -1117,11 +1129,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        account.BountyAutoEnabled = enabled == true;
         TrySendToBackend(account, new
         {
             action = "bounty_auto",
             account = account.CapturePath,
-            enabled = enabled
+            enabled
         });
     }
 
@@ -1158,9 +1171,15 @@ public partial class MainWindow : Window
                 // backend account object survives a disconnect.
                 TrySendToBackend(account, new
                 {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode = account.AllianceHelpMode
+                });
+                TrySendToBackend(account, new
+                {
                     action = "bounty_auto",
                     account = account.CapturePath,
-                    enabled = _autoBountyEnabled
+                    enabled = account.BountyAutoEnabled
                 });
             }
 
@@ -1892,29 +1911,33 @@ public partial class MainWindow : Window
 
     private void AutoBounty_Click(object? sender, RoutedEventArgs e)
     {
-        _autoBountyEnabled = !_autoBountyEnabled;
-        var targets = GetSelectedOrAllAccounts().Where(account => account.IsConnected).ToArray();
+        var targets = GetSelectedOrAllAccounts();
+        var enabled = targets.Any(account => !account.BountyAutoEnabled);
         foreach (var account in targets)
         {
-            TrySendToBackend(account, new
+            account.BountyAutoEnabled = enabled;
+            if (account.IsConnected)
             {
-                action = "bounty_auto",
-                account = account.CapturePath,
-                enabled = _autoBountyEnabled
-            });
+                TrySendToBackend(account, new
+                {
+                    action = "bounty_auto",
+                    account = account.CapturePath,
+                    enabled
+                });
+            }
         }
 
-        if (_autoBountyEnabled)
+        if (enabled)
         {
-            var message = targets.Length == 0
+            var message = targets.Count == 0
                 ? Localize(
                     "Bounty auto start is on; it will begin when accounts connect. Each match uses 1 troop and 1 hero.",
                     "شروع خودکار بازی Bounty روشن است؛ با اتصال اکانت‌ها آغاز می‌شود. هر بازی با ۱ نیرو و ۱ قهرمان انجام می‌شود.")
                 : Localize(
-                    $"Bounty auto start enabled for {targets.Length} connected account(s); each match uses 1 troop and 1 hero.",
-                    $"شروع خودکار Bounty برای {targets.Length} اکانت متصل فعال شد؛ هر بازی با ۱ نیرو و ۱ قهرمان انجام می‌شود.");
-            SetStatus(message, targets.Length == 0 ? "warn" : "success");
-            AddLog(message, targets.Length == 0 ? "warn" : "success");
+                    $"Bounty auto start enabled for {targets.Count} selected account(s); each match uses 1 troop and 1 hero.",
+                    $"شروع خودکار Bounty برای {targets.Count} اکانت انتخاب‌شده فعال شد؛ هر بازی با ۱ نیرو و ۱ قهرمان انجام می‌شود.");
+            SetStatus(message, targets.Count == 0 ? "warn" : "success");
+            AddLog(message, targets.Count == 0 ? "warn" : "success");
         }
         else
         {
@@ -1929,9 +1952,12 @@ public partial class MainWindow : Window
 
     private void AutoRefinery_Click(object? sender, RoutedEventArgs e)
     {
-        _autoRefineryEnabled = !_autoRefineryEnabled;
+        var targets = GetSelectedOrAllAccounts();
+        var enabled = targets.Any(account => !account.RefineryAutoEnabled);
+        foreach (var account in targets)
+            account.RefineryAutoEnabled = enabled;
 
-        if (_autoRefineryEnabled)
+        if (enabled)
         {
             // One switch for the fleet: every connected account whose card
             // shows the green Refinery chip (the building stands in its
@@ -1939,8 +1965,8 @@ public partial class MainWindow : Window
             // Accounts that connect or report their building later are
             // picked up by StartRefineryAutomation from the
             // refinery_building event while the toggle stays on.
-            var targets = _accounts.Where(account => account.IsConnected && account.HasRefinery).ToArray();
-            var sent = targets.Count(StartRefineryAutomation);
+            var eligibleTargets = GetSelectedOrAllAccounts().Where(account => account.IsConnected && account.HasRefinery).ToArray();
+            var sent = eligibleTargets.Count(StartRefineryAutomation);
 
             var message = sent == 0
                 ? Localize(
@@ -1954,8 +1980,8 @@ public partial class MainWindow : Window
         }
         else
         {
-            var targets = _accounts.Where(account => account.IsConnected && account.RefineryEnabled).ToArray();
-            foreach (var account in targets)
+            var runningTargets = GetSelectedOrAllAccounts().Where(account => account.IsConnected && account.RefineryEnabled).ToArray();
+            foreach (var account in runningTargets)
             {
                 TrySendToBackend(account, new
                 {
@@ -2122,20 +2148,23 @@ public partial class MainWindow : Window
 
     private void SetSelectedHelpMode(string mode)
     {
-        _helpMode = mode;
-        var targets = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        var targets = GetSelectedAccounts();
         foreach (var account in targets)
         {
-            TrySendToBackend(account, new
+            account.AllianceHelpMode = mode;
+            if (account.IsConnected)
             {
-                action = "alliance_help_mode",
-                account = account.CapturePath,
-                mode
-            });
+                TrySendToBackend(account, new
+                {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode
+                });
+            }
         }
 
-        SetStatus(Localize($"Help speed set to {HelpModeLabel(mode).English} for {targets.Length} selected connected account(s).",
-            $"سرعت کمک برای {targets.Length} اکانت متصل انتخاب‌شده روی {HelpModeLabel(mode).Persian} تنظیم شد."), "success");
+        SetStatus(Localize($"Help speed set to {HelpModeLabel(mode).English} for {targets.Count} selected account(s).",
+            $"سرعت کمک برای {targets.Count} اکانت انتخاب‌شده روی {HelpModeLabel(mode).Persian} تنظیم شد."), "success");
     }
 
     private void HelpHumanSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("human");
@@ -2157,6 +2186,38 @@ public partial class MainWindow : Window
         SetStatus(Localize($"Auto Farm {(enabled ? "enabled" : "disabled")} for {targets.Count} selected account(s).",
             $"فارم خودکار برای {targets.Count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."), enabled ? "success" : "info");
     }
+
+    private void SetSelectedAutoRefinery(bool enabled)
+    {
+        var targets = GetSelectedAccounts();
+        foreach (var account in targets)
+        {
+            account.RefineryAutoEnabled = enabled;
+            if (!account.IsConnected)
+                continue;
+
+            TrySendToBackend(account, enabled
+                ? new
+                {
+                    action = "refinery_start",
+                    account = account.CapturePath,
+                    mode = DefaultRefineryMode
+                }
+                : new
+                {
+                    action = "refinery_stop",
+                    account = account.CapturePath
+                });
+        }
+
+        SetStatus(Localize($"Auto Refinery {(enabled ? "enabled" : "disabled")} for {targets.Count} selected account(s).",
+            $"Refinery خودکار برای {targets.Count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."),
+            enabled ? "success" : "info");
+        UpdateControls();
+    }
+
+    private void EnableAutoRefineryMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoRefinery(true);
+    private void DisableAutoRefineryMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoRefinery(false);
 
     private void EnableAutoFarmMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoFarm(true);
     private void DisableAutoFarmMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoFarm(false);
@@ -2311,46 +2372,31 @@ public partial class MainWindow : Window
         DisableCustomServer_Click(sender, e);
     }
 
-    private void EnableAutoBountyMenu_Click(object? sender, RoutedEventArgs e)
-    {
-        SetSelectedAutoBounty(true);
-    }
-
-    private void DisableAutoBountyMenu_Click(object? sender, RoutedEventArgs e)
-    {
-        SetSelectedAutoBounty(false);
-    }
-
     private void SetSelectedAutoBounty(bool enabled)
     {
-        _autoBountyEnabled = enabled;
-        var targets = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        var targets = GetSelectedAccounts();
         foreach (var account in targets)
         {
-            TrySendToBackend(account, new
+            account.BountyAutoEnabled = enabled;
+            if (account.IsConnected)
             {
-                action = "bounty_auto",
-                account = account.CapturePath,
-                enabled = enabled
-            });
+                TrySendToBackend(account, new
+                {
+                    action = "bounty_auto",
+                    account = account.CapturePath,
+                    enabled
+                });
+            }
         }
 
-        var count = targets.Length;
-        string message;
-        if (enabled)
-        {
-            message = Localize($"Auto Start Bounty Game enabled for {count} selected account(s).",
-                $"شروع خودکار Bounty Game برای {count} اکانت انتخاب‌شده فعال شد.");
-            SetStatus(message, "success");
-        }
-        else
-        {
-            message = Localize($"Auto Start Bounty Game disabled for {count} selected account(s).",
-                $"شروع خودکار Bounty Game برای {count} اکانت انتخاب‌شده غیرفعال شد.");
-            SetStatus(message, "info");
-        }
+        SetStatus(Localize($"Auto Start Bounty Game {(enabled ? "enabled" : "disabled")} for {targets.Count} selected account(s).",
+            $"شروع خودکار Bounty Game برای {targets.Count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."),
+            enabled ? "success" : "info");
         UpdateControls();
     }
+
+    private void EnableAutoBountyMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoBounty(true);
+    private void DisableAutoBountyMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoBounty(false);
 
     // ---- bulk actions ------------------------------------------------------
 
@@ -2449,18 +2495,21 @@ public partial class MainWindow : Window
 
     private void EnableAllianceHelpForConnectedAccounts()
     {
-        if (_helpMode == "disabled")
+        var disabledAccounts = _accounts
+            .Where(account => account.IsConnected && account.AllianceHelpMode == "disabled")
+            .ToArray();
+        if (disabledAccounts.Length > 0)
         {
             // Still propagate the disabled choice: the backend account object
             // survives disconnects, so a mode picked while offline must reach
             // it on the next connect instead of leaving a stale pacing mode.
-            foreach (var account in _accounts.Where(account => account.IsConnected).ToArray())
+            foreach (var account in disabledAccounts)
             {
                 TrySendToBackend(account, new
                 {
                     action = "alliance_help_mode",
                     account = account.CapturePath,
-                    mode = _helpMode
+                    mode = account.AllianceHelpMode
                 });
             }
 
@@ -2486,7 +2535,7 @@ public partial class MainWindow : Window
             {
                 action = "alliance_help_mode",
                 account = account.CapturePath,
-                mode = _helpMode
+                mode = account.AllianceHelpMode
             });
             if (modeSent && TrySendToBackend(account, new
                 {
@@ -2514,58 +2563,9 @@ public partial class MainWindow : Window
 
     private void HelpMode_Checked(object? sender, RoutedEventArgs e)
     {
-        // The initial IsChecked=True of the human button also fires this on
-        // window start; the guard keeps that from talking to the backend.
-        if (sender is not RadioButton { Tag: string mode } || mode == _helpMode)
+        if (sender is not RadioButton { Tag: string mode })
             return;
-        var wasDisabled = _helpMode == "disabled";
-        _helpMode = mode;
-
-        var (english, persian) = HelpModeLabel(mode);
-        var isDisabled = mode == "disabled";
-        AddLog(isDisabled
-            ? Localize("Alliance Auto Help disabled for connected accounts.",
-                "کمک خودکار اتحاد برای اکانت‌های متصل غیرفعال شد.")
-            : wasDisabled
-                ? Localize($"Alliance Auto Help resumed at {english} speed.",
-                    $"کمک خودکار اتحاد با سرعت {persian} دوباره فعال شد.")
-                : Localize($"Alliance help speed set to {english} for connected accounts.",
-                    $"سرعت کمک اتحاد برای اکانت‌های متصل روی {persian} تنظیم شد."),
-            isDisabled ? "success" : "info");
-
-        var failed = 0;
-        var connected = 0;
-        foreach (var account in _accounts.Where(a => a.IsConnected))
-        {
-            connected++;
-            var modeSent = TrySendToBackend(account, new
-                {
-                    action = "alliance_help_mode",
-                    account = account.CapturePath,
-                    mode
-                });
-            if (!modeSent)
-            {
-                failed++;
-                continue;
-            }
-
-            if (wasDisabled && !isDisabled && !TrySendToBackend(account, new
-                {
-                    action = "alliance_auto_help",
-                    account = account.CapturePath,
-                    enabled = true
-                }))
-                failed++;
-        }
-
-        if (connected == 0)
-            AddLog(Localize(
-                "No accounts are connected; this selection will apply on connect.",
-                "اکانتی متصل نیست؛ این تنظیم هنگام اتصال اعمال می‌شود."), "warn");
-        if (failed > 0)
-            AddLog(Localize($" {failed} account(s) failed to switch.",
-                $" تغییر حالت برای {failed} اکانت ناموفق بود."), "warn");
+        SetSelectedHelpMode(mode);
     }
 
     private static (string English, string Persian) HelpModeLabel(string mode) => mode switch
@@ -2942,6 +2942,23 @@ public partial class MainWindow : Window
                         if (_autoFarmEnabled && account.FarmReady)
                             account.AutoFarm.Enabled = true;
                         SendAutoFarmPlan(account);
+                        if (account.RefineryAutoEnabled)
+                        {
+                            TrySendToBackend(account, new
+                            {
+                                action = "refinery_start",
+                                account = account.CapturePath,
+                                mode = DefaultRefineryMode
+                            });
+                        }
+                        else
+                        {
+                            TrySendToBackend(account, new
+                            {
+                                action = "refinery_stop",
+                                account = account.CapturePath
+                            });
+                        }
                     }
                     break;
                 case "farm_status":

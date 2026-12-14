@@ -39,21 +39,29 @@ public class AccountWorkspaceServiceTests
     }
 
     [Fact]
-    public void ApplySidebarSelection_DoesNotChangeAccountSelection()
+    public void ApplySidebarSelection_ClearsSelectionAndSelectsVisibleAccounts()
     {
         var workspace = new AccountWorkspaceModel();
         var account = new AccountSession("/tmp/account.json")
         {
             AccountGroup = "Alpha",
+            IsSelected = false
+        };
+        var outside = new AccountSession("/tmp/outside.json")
+        {
+            AccountGroup = "Beta",
             IsSelected = true
         };
         workspace.Accounts.Add(account);
+        workspace.Accounts.Add(outside);
 
         var service = new AccountWorkspaceService();
         service.ApplySidebarSelection(workspace,
             new SidebarFilterRow("Alpha", "Alpha", 1, "Alpha", 0, true));
 
         Assert.True(account.IsSelected);
+        Assert.Single(workspace.VisibleAccounts);
+        Assert.Same(account, workspace.VisibleAccounts[0]);
         Assert.Equal("Alpha", workspace.GroupFilter);
         Assert.Equal("__all__", workspace.AllianceFilter);
     }

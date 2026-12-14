@@ -95,6 +95,9 @@
                         <MenuItem Header="Enable Auto Farm" Click="EnableAutoFarmMenu_Click" />
                         <MenuItem Header="Disable Auto Farm" Click="DisableAutoFarmMenu_Click" />
                         <Separator />
+                        <MenuItem Header="Enable Auto Refinery" Click="EnableAutoRefineryMenu_Click" />
+                        <MenuItem Header="Disable Auto Refinery" Click="DisableAutoRefineryMenu_Click" />
+                        <Separator />
                         <MenuItem Header="Enable Auto Collect Rewards" Click="EnableAutoCollectMenu_Click" />
                         <MenuItem Header="Disable Auto Collect Rewards" Click="DisableAutoCollectMenu_Click" />
                         <Separator />

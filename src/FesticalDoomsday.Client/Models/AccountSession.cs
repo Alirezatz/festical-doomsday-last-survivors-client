@@ -40,6 +40,9 @@ public sealed class AccountSession : INotifyPropertyChanged
     private string _customServerHost = string.Empty;
     private bool _useCustomServer;
     private bool _isSelected = true;
+    private string _allianceHelpMode = "human";
+    private bool _bountyAutoEnabled;
+    private bool _refineryAutoEnabled;
     private string _customName = string.Empty;
     private string _accountId = string.Empty;
     private bool _playerKnown;
@@ -103,6 +106,17 @@ public sealed class AccountSession : INotifyPropertyChanged
                 _customServerHost = customServerHost.GetString()?.Trim() ?? string.Empty;
             _useCustomServer = document.RootElement.TryGetProperty("use_custom_server", out var useCustomServer) &&
                                useCustomServer.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (document.RootElement.TryGetProperty("alliance_help_mode", out var helpMode) &&
+                helpMode.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var mode = helpMode.GetString()?.Trim().ToLowerInvariant();
+                if (mode is "human" or "fast" or "instant" or "disabled")
+                    _allianceHelpMode = mode;
+            }
+            _bountyAutoEnabled = document.RootElement.TryGetProperty("bounty_auto_enabled", out var bountyAuto) &&
+                                 bountyAuto.ValueKind == System.Text.Json.JsonValueKind.True;
+            _refineryAutoEnabled = document.RootElement.TryGetProperty("refinery_auto_enabled", out var refineryAuto) &&
+                                   refineryAuto.ValueKind == System.Text.Json.JsonValueKind.True;
         }
         catch
         {
@@ -256,6 +270,57 @@ public sealed class AccountSession : INotifyPropertyChanged
                 root.Remove("custom_name");
             else
                 root["custom_name"] = CustomName;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+        }
+    }
+
+    public string AllianceHelpMode
+    {
+        get => _allianceHelpMode;
+        set
+        {
+            var next = value?.Trim().ToLowerInvariant();
+            if (next is not ("human" or "fast" or "instant" or "disabled"))
+                next = "human";
+            if (Set(ref _allianceHelpMode, next))
+                PersistPerAccountAutomation();
+        }
+    }
+
+    public bool BountyAutoEnabled
+    {
+        get => _bountyAutoEnabled;
+        set
+        {
+            if (Set(ref _bountyAutoEnabled, value))
+                PersistPerAccountAutomation();
+        }
+    }
+
+    public bool RefineryAutoEnabled
+    {
+        get => _refineryAutoEnabled;
+        set
+        {
+            if (Set(ref _refineryAutoEnabled, value))
+                PersistPerAccountAutomation();
+        }
+    }
+
+    public void PersistPerAccountAutomation()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["alliance_help_mode"] = AllianceHelpMode;
+            root["bounty_auto_enabled"] = BountyAutoEnabled;
+            root["refinery_auto_enabled"] = RefineryAutoEnabled;
             File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
                 new System.Text.UTF8Encoding(false));
         }

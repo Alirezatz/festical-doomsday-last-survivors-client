@@ -69,16 +69,12 @@
                         <ToggleSwitch x:Name="AutoFarmSwitch" Grid.Column="1" OnContent="" OffContent="" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto" Margin="0,2">
-                        <TextBlock Text="{loc:Loc Key=AutoCollectRewards}" VerticalAlignment="Center" />
-                        <ToggleSwitch x:Name="AutoCollectSwitch" Grid.Column="1" OnContent="" OffContent="" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
-                        <TextBlock Text="{loc:Loc Key=AllianceTechnology}" VerticalAlignment="Center" />
-                        <ToggleSwitch x:Name="AllianceTechnologySwitch" Grid.Column="1" OnContent="" OffContent="" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
                         <TextBlock Text="{loc:Loc Key=BountyLabel}" VerticalAlignment="Center" />
                         <ToggleSwitch x:Name="BountySwitch" Grid.Column="1" OnContent="" OffContent="" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                        <TextBlock Text="{loc:Loc Key=RefineryButton}" VerticalAlignment="Center" />
+                        <ToggleSwitch x:Name="RefinerySwitch" Grid.Column="1" OnContent="" OffContent="" />
                     </Grid>
                     <Grid ColumnDefinitions="*,Auto" Margin="0,2">
                         <TextBlock x:Name="CustomServerLabelText"

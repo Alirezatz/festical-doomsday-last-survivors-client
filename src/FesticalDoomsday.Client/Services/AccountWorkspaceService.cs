@@ -99,6 +99,11 @@ public sealed class AccountWorkspaceService
             workspace.GroupFilter = row.GroupKey;
             workspace.AllianceFilter = row.Key;
         }
+
+        ReconcileVisibleAccounts(workspace);
+        DeselectAll(workspace);
+        foreach (var account in workspace.VisibleAccounts)
+            account.IsSelected = true;
     }
 
     public void SelectAll(AccountWorkspaceModel workspace)
