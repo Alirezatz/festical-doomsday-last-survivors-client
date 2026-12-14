@@ -440,7 +440,7 @@ public class SectionBBackendServiceTests
     }
 
     [Fact]
-    public void Reconcile_DoesNotAdoptMarchForOutcomeUnknownSlot()
+    public void Reconcile_AdoptsMarchForOutcomeUnknownSlotAndClearsQuarantine()
     {
         var account = NewAccount();
         try
@@ -449,7 +449,8 @@ public class SectionBBackendServiceTests
             Assert.True(definition is not null, "farm catalog has no food node definition in the test host");
 
             SetField(account, "_farmPlayerId", 999UL);
-            ((HashSet<int>)GetField(account, "_farmOutcomeUnknownSlots")!).Add(0);
+            var unknown = (Dictionary<int, DateTime>)GetField(account, "_farmOutcomeUnknownSinceUtc")!;
+            unknown[0] = DateTime.UtcNow;
             var nodes = (FarmNodeCache)GetField(account, "_farmNodes")!;
             nodes.InsertOrMerge(new WorldEntity
             {
@@ -461,11 +462,66 @@ public class SectionBBackendServiceTests
             var slot = new AutoFarmSlotPayload { Index = 0, Enabled = true, Resource = FarmCatalog.FoodType };
             var handled = (bool)Invoke(account, "ReconcileFarmSlot", slot)!;
 
-            // The slot's march outcome is unknown until reconnect: adoption
-            // must not resurrect it as a tracked Active march.
-            Assert.False(handled);
+            // The slot's own occupied node is conclusive evidence: adopt the
+            // march, clear the unknown-outcome quarantine, and resume the
+            // slot's farm cycle — no reconnect required.
+            Assert.True(handled);
+            var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
+            Assert.True(ledger.Contains(0));
+            Assert.False(unknown.ContainsKey(0));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void Reconcile_OutcomeUnknownSlotWithinWindowStaysBlocked()
+    {
+        var account = NewAccount();
+        try
+        {
+            var unknown = (Dictionary<int, DateTime>)GetField(account, "_farmOutcomeUnknownSinceUtc")!;
+            unknown[0] = DateTime.UtcNow;
+
+            var slot = new AutoFarmSlotPayload { Index = 0, Enabled = true, Resource = FarmCatalog.FoodType };
+            var handled = (bool)Invoke(account, "ReconcileFarmSlot", slot)!;
+
+            // Inside the recovery window and with no march sighting, the
+            // slot waits (handled) without dispatching blindly — but the
+            // quarantine is time-boxed, not a dead end.
+            Assert.True(handled);
+            Assert.True(unknown.ContainsKey(0));
             var ledger = (FarmTargetLedger)GetField(account, "_farmTargets")!;
             Assert.False(ledger.Contains(0));
+        }
+        finally
+        {
+            Shutdown(account);
+        }
+    }
+
+    [Fact]
+    public void Reconcile_OutcomeUnknownSlotAfterWindowClearsAndResumes()
+    {
+        var account = NewAccount();
+        try
+        {
+            var unknown = (Dictionary<int, DateTime>)GetField(account, "_farmOutcomeUnknownSinceUtc")!;
+            // Dispatched 2 minutes ago: past the 1-minute recovery window.
+            unknown[0] = DateTime.UtcNow.AddMinutes(-2);
+            SetField(account, "_farmPlayerId", 999UL);
+
+            var slot = new AutoFarmSlotPayload { Index = 0, Enabled = true, Resource = FarmCatalog.FoodType };
+            var handled = (bool)Invoke(account, "ReconcileFarmSlot", slot)!;
+
+            // The window passed with no conclusive sighting: the slot
+            // clears its own quarantine and falls through to dispatch
+            // (handled == false) instead of sleeping until a reconnect.
+            // The server's 5017/5043 rejection ladders guard the probe.
+            Assert.False(handled);
+            Assert.False(unknown.ContainsKey(0));
         }
         finally
         {

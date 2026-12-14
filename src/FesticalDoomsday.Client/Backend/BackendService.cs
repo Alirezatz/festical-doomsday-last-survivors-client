@@ -1326,6 +1326,21 @@ internal sealed class BackendService : IDisposable
         /// </summary>
         private const int ArmyBusyMarchErrorCode = 5043;
 
+        /// <summary>
+        /// How long a slot may stay quarantined after a dispatch whose server
+        /// outcome is unknown (no create-march reply within 30 s, or no
+        /// occupied sighting within the PendingConfirm TTL) while waiting for
+        /// conclusive evidence — the adoption path spotting the slot's own
+        /// march on a node, or a home/collect report. Once the window passes
+        /// with no such evidence, the farm clears the quarantine itself and
+        /// probes with a fresh dispatch; the server's busy-army rejections
+        /// (5017/5043, with their existing retry ladders) are the guard if
+        /// the march turns out to be out after all. The slot therefore
+        /// recovers on its own — no reconnect, and no user action — while
+        /// every other slot keeps farming throughout.
+        /// </summary>
+        private static readonly TimeSpan FarmOutcomeUnknownRecoveryWindow = TimeSpan.FromMinutes(1);
+
         private readonly object _farmLock = new();
         private readonly object _farmDispatchLock = new();
         private readonly FarmNodeCache _farmNodes = new();
@@ -1364,8 +1379,16 @@ internal sealed class BackendService : IDisposable
         private long _farmCastleX;
         private long _farmCastleY;
         private bool _farmHasCastlePosition;
-        private bool _farmMarchOutcomeUnknown;
-        private readonly HashSet<int> _farmOutcomeUnknownSlots = new();
+        /// <summary>
+        /// Per-slot quarantine after a dispatch with an unknown server
+        /// outcome: slot index -> when the outcome became unknown (the
+        /// dispatch time, so the recovery window is measured from the
+        /// dispatch itself). Guarded by _farmLock. Entries clear themselves
+        /// when conclusive evidence arrives (adoption, home/collect report)
+        /// or when <see cref="FarmOutcomeUnknownRecoveryWindow"/> passes —
+        /// never a fleet-wide stop, and never a reconnect requirement.
+        /// </summary>
+        private readonly Dictionary<int, DateTime> _farmOutcomeUnknownSinceUtc = new();
         private readonly HashSet<int> _farmRecalledSlots = new();
         /// <summary>Slots whose configured vehicle the server rejected (16605/16620): march without it this session. Guarded by _farmLock.</summary>
         private readonly HashSet<int> _farmVehicleDisabledSlots = new();
@@ -2591,6 +2614,10 @@ internal sealed class BackendService : IDisposable
                 if (busySlot is { } releasedSlot)
                 {
                     _farmMarchBusy.Remove(releasedSlot);
+                    // A collect report from this slot's node is conclusive
+                    // home evidence too — clear any unknown-outcome
+                    // quarantine so the slot resumes farming on its own.
+                    ClearFarmOutcomeUnknownLocked(releasedSlot);
                     if (slotIndex < 0)
                         slotIndex = releasedSlot;
                 }
@@ -6951,9 +6978,6 @@ internal sealed class BackendService : IDisposable
 
             lock (_farmLock)
             {
-                if (plan.Enabled && _farmMarchOutcomeUnknown)
-                    throw new InvalidOperationException(
-                        "A gathering dispatch has an unknown server result; reconnect before restarting Auto Farm.");
                 var planWasRunning = _farmPlan is { Enabled: true };
                 _farmPlan = plan;
                 // Only a fresh Start re-arms recalled slots. The panel re-sends
@@ -8865,6 +8889,27 @@ internal sealed class BackendService : IDisposable
             }
         }
 
+        /// <summary>Whether the slot is inside its unknown-outcome quarantine. Caller holds _farmLock.</summary>
+        private bool IsFarmOutcomeUnknownLocked(int slotIndex) =>
+            _farmOutcomeUnknownSinceUtc.ContainsKey(slotIndex);
+
+        /// <summary>
+        /// The moment the slot's quarantine auto-expires and it may probe with
+        /// a fresh dispatch. Caller holds _farmLock.
+        /// </summary>
+        private DateTime? FarmOutcomeUnknownRecoveryAtLocked(int slotIndex) =>
+            _farmOutcomeUnknownSinceUtc.TryGetValue(slotIndex, out var since)
+                ? since.Add(FarmOutcomeUnknownRecoveryWindow)
+                : null;
+
+        /// <summary>Mark a slot's dispatch outcome unknown, measured from its dispatch time. Caller holds _farmLock.</summary>
+        private void MarkFarmOutcomeUnknownLocked(int slotIndex, DateTime dispatchAtUtc) =>
+            _farmOutcomeUnknownSinceUtc[slotIndex] = dispatchAtUtc;
+
+        /// <summary>Clear a slot's unknown-outcome quarantine (evidence arrived, window expired, or reconnect). Caller holds _farmLock.</summary>
+        private void ClearFarmOutcomeUnknownLocked(int slotIndex) =>
+            _farmOutcomeUnknownSinceUtc.Remove(slotIndex);
+
         private bool ReconcileFarmSlot(AutoFarmSlotPayload slot)
         {
             var now = DateTime.UtcNow;
@@ -8926,11 +8971,16 @@ internal sealed class BackendService : IDisposable
                         case FarmTargetVerdict.LostUnknown:
                             _farmTargets.Remove(slot.Index);
                             // Outcome unknown for THIS slot only: the march might
-                            // exist on that node, so never re-dispatch it blindly.
-                            // The other slots keep farming; reconnect clears the block.
-                            _farmOutcomeUnknownSlots.Add(slot.Index);
+                            // exist on that node, so it is quarantined briefly —
+                            // measured from its dispatch, which by now is already
+                            // older than the recovery window, so the next
+                            // reconcile pass first re-checks adoption (its own
+                            // occupied node) and then probes with a fresh
+                            // dispatch. The other slots keep farming throughout,
+                            // and no reconnect is ever required.
+                            MarkFarmOutcomeUnknownLocked(slot.Index, current.SentAtUtc);
                             blockedDetail =
-                                "No occupied sighting of the march within 15 minutes; the outcome is unknown. Reconnect the account to resume this slot.";
+                                "No occupied sighting of the march within 15 minutes; this slot will re-check the map and resume farming on its own.";
                             break;
                         default:
                             return true;
@@ -8948,7 +8998,6 @@ internal sealed class BackendService : IDisposable
                 // travel to zero and walked straight into a 5017 (live-verified).
                 if (returnedDetail is null && lostDetail is null && blockedDetail is null &&
                     !_farmTargets.Contains(slot.Index) &&
-                    !_farmMarchOutcomeUnknown && !_farmOutcomeUnknownSlots.Contains(slot.Index) &&
                     _farmPlayerId != 0)
                 {
                     var used = _farmTargets.TargetedIds;
@@ -8962,8 +9011,47 @@ internal sealed class BackendService : IDisposable
                     if (activeNode is not null)
                     {
                         _farmTargets.Adopt(slot.Index, activeNode.EntityId, slot, activeNode, now);
+                        // Conclusive evidence: the slot's own march is standing
+                        // on this node. Whatever the earlier dispatch reply
+                        // (or its absence) said, the outcome is now known —
+                        // clear any unknown-outcome quarantine and farm on.
+                        if (IsFarmOutcomeUnknownLocked(slot.Index))
+                        {
+                            ClearFarmOutcomeUnknownLocked(slot.Index);
+                            Log($"Auto Farm slot {slot.Index + 1}: found its own march gathering; " +
+                                "the unknown outcome is resolved and the slot resumes farming without a reconnect.", "warn");
+                        }
+
                         EmitAutoFarmStatus("active", slot, activeNode, includeFormation: false);
                         return true;
+                    }
+                }
+
+                // No conclusive sighting of this slot's own march. Its
+                // unknown-outcome quarantine is time-boxed: inside the window
+                // the slot waits (reported, not silent); once the window
+                // passes it clears itself and falls through to a fresh
+                // dispatch — the server's busy-army rejections (5017/5043)
+                // and their retry ladders guard the probe if the march is
+                // in fact still out. The cycle never sleeps and no
+                // reconnect is required; only a user Stop ends it.
+                if (returnedDetail is null && lostDetail is null && blockedDetail is null &&
+                    !_farmTargets.Contains(slot.Index) &&
+                    IsFarmOutcomeUnknownLocked(slot.Index))
+                {
+                    var recoveryAt = FarmOutcomeUnknownRecoveryAtLocked(slot.Index);
+                    if (recoveryAt is { } at && now >= at)
+                    {
+                        ClearFarmOutcomeUnknownLocked(slot.Index);
+                        Log($"Auto Farm slot {slot.Index + 1}: no conclusive march sighting within the " +
+                            $"{(int)FarmOutcomeUnknownRecoveryWindow.TotalMinutes}-minute recovery window; " +
+                            "resuming automatically with a fresh dispatch (no reconnect needed).", "warn");
+                    }
+                    else
+                    {
+                        blockedDetail =
+                            $"The outcome of this slot's gathering request is still unknown; " +
+                            $"it resumes automatically at {recoveryAt?.ToLocalTime():HH:mm:ss} if no march sighting arrives first.";
                     }
                 }
             }
@@ -9091,12 +9179,15 @@ internal sealed class BackendService : IDisposable
 
             lock (_farmLock)
             {
-                var blocked = _farmMarchOutcomeUnknown || _farmOutcomeUnknownSlots.Contains(slot.Index);
-                if (blocked)
+                if (IsFarmOutcomeUnknownLocked(slot.Index))
                 {
+                    // Bounded quarantine only: ReconcileFarmSlot clears it on
+                    // conclusive evidence or when the recovery window passes,
+                    // so this is a wait, never a dead end.
+                    var recoveryAt = FarmOutcomeUnknownRecoveryAtLocked(slot.Index);
                     if (ShouldReportFarmIssue(slot.Index))
                         EmitAutoFarmStatus("blocked", slot,
-                            detail: "No confirmed server result for this slot's gathering request. Reconnect the account to resume; the session shows the march outcome once the map refreshes.");
+                            detail: $"No confirmed server result for this slot's gathering request yet; it resumes automatically{(recoveryAt is { } at ? $" at {at.ToLocalTime():HH:mm:ss}" : "")} if no march sighting arrives first.");
                     return;
                 }
             }
@@ -9287,16 +9378,19 @@ internal sealed class BackendService : IDisposable
                         // Unknown for THIS slot only (the other slots keep
                         // farming); a late reply is discarded by the next
                         // dispatch's stale-drain, and if the march was in
-                        // fact accepted the adoption path picks it up.
+                        // fact accepted the adoption path picks it up. The
+                        // quarantine is time-boxed from this dispatch: with
+                        // no sighting by then, the slot re-probes on its own
+                        // — it never waits for a reconnect or the user.
                         lock (_farmLock)
                         {
                             _farmTargets.Remove(slot.Index);
-                            _farmOutcomeUnknownSlots.Add(slot.Index);
+                            MarkFarmOutcomeUnknownLocked(slot.Index, DateTime.UtcNow);
                         }
                         Log($"Slot {slot.Index + 1}: the server did not answer the gathering request within 30s; " +
-                            "this slot's march outcome is unknown until a reconnect (the other slots keep farming).", "warn");
+                            "this slot's march outcome is unknown for now — it resumes automatically (the other slots keep farming).", "warn");
                         EmitAutoFarmStatus("blocked", dispatchedSlot, target,
-                            "The server did not reply to the gathering request; this slot's outcome is unknown. Reconnect the account to resume this slot.");
+                            $"The server did not reply to the gathering request; this slot's outcome is unknown and it resumes automatically by {DateTime.UtcNow.Add(FarmOutcomeUnknownRecoveryWindow).ToLocalTime():HH:mm:ss} if no march sighting arrives first.");
                         return;
                     }
 
@@ -9524,6 +9618,10 @@ internal sealed class BackendService : IDisposable
                             ?? (_farmMarchEntities.TryGetValue(stop.EntityId, out var march) ? march.Slot : -1);
                         _farmMarchEntities.Remove(stop.EntityId);
                         _farmMarchBusy.Remove(slotIndex);
+                        // Coming home is conclusive evidence for the slot too:
+                        // its hero is free whatever earlier dispatch said.
+                        if (slotIndex >= 0)
+                            ClearFarmOutcomeUnknownLocked(slotIndex);
                         if (machine is not null)
                         {
                             _farmTargets.Resolve(machine.Slot.Index, returned: true, DateTime.UtcNow, EstimateFarmTravelLocked(machine));
@@ -9643,11 +9741,22 @@ internal sealed class BackendService : IDisposable
                         y = machine.Target.Y;
                         since = machine.PhaseSinceUtc.ToString("O");
                     }
-                    else if (_farmOutcomeUnknownSlots.Contains(index))
+                    else if (IsFarmOutcomeUnknownLocked(index))
                     {
                         composition = plan?.Slots.FirstOrDefault(slot => slot.Index == index);
-                        state = "blocked";
-                        detail = "The march outcome is unknown; reconnect the account to resume this slot.";
+                        var recoveryAt = FarmOutcomeUnknownRecoveryAtLocked(index);
+                        if (recoveryAt is { } at && now >= at)
+                        {
+                            // The quarantine window has passed; the next farm
+                            // pass clears it and re-dispatches on its own.
+                            state = "empty";
+                            detail = "The march outcome is unknown; resuming automatically now.";
+                        }
+                        else
+                        {
+                            state = "blocked";
+                            detail = $"The march outcome is unknown; this slot resumes automatically{(recoveryAt is { } retry ? $" at {retry.ToLocalTime():HH:mm:ss}" : "")} if no march sighting arrives first.";
+                        }
                     }
                     else if (_farmTargets.IsCoolingDown(index, now))
                     {
@@ -12002,14 +12111,13 @@ internal sealed class BackendService : IDisposable
                 // are lost; the fresh session must not inherit them.
                 _farmTargets.ClearTargets();
                 _farmTargets.ClearExclusions();
-                _farmOutcomeUnknownSlots.Clear();
+                _farmOutcomeUnknownSinceUtc.Clear();
                 _farmRecalledSlots.Clear();
                 _farmVehicleDisabledSlots.Clear();
                 _farmMarchEntities.Clear();
                 _farmMarchBusy.Clear();
                 _farmHumanSimDispatchAt.Clear();
                 _farmHasCastlePosition = false;
-                _farmMarchOutcomeUnknown = false;
                 _farmWaitingMapSinceUtc = DateTime.MinValue;
                 _farmMapUnknownReported = false;
                 _farmLastMapRequestUtc = DateTime.MinValue;
@@ -12291,8 +12399,7 @@ internal sealed class BackendService : IDisposable
                 // marches cannot pin slots after a reconnect.
                 _farmTargets.ClearTargets();
                 _farmTargets.ClearExclusions();
-                _farmOutcomeUnknownSlots.Clear();
-                _farmMarchOutcomeUnknown = false;
+                _farmOutcomeUnknownSinceUtc.Clear();
                 _farmMarchBusy.Clear();
                 _farmHumanSimDispatchAt.Clear();
                 _farmWaitingMapSinceUtc = DateTime.MinValue;
@@ -12350,7 +12457,7 @@ internal sealed class BackendService : IDisposable
             lock (_farmLock)
             {
                 _farmTargets.ClearAll();
-                _farmOutcomeUnknownSlots.Clear();
+                _farmOutcomeUnknownSinceUtc.Clear();
                 _farmMarchBusy.Clear();
             }
 

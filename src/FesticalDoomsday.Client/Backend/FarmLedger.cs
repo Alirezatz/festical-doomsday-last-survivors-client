@@ -66,8 +66,10 @@ public enum FarmTargetVerdict
 
     /// <summary>
     /// No conclusive signal within the pending TTL. The outcome is UNKNOWN:
-    /// remove the target, report it, and do not dispatch until a reconnect
-    /// resets the session.
+    /// remove the target and report it; the slot is quarantined only briefly
+    /// (adoption or home/collect evidence clears it at once, otherwise the
+    /// recovery window measured from dispatch clears it and the farm probes
+    /// again — no reconnect required).
     /// </summary>
     LostUnknown
 }

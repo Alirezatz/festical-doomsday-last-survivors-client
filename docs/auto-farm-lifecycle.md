@@ -26,12 +26,18 @@ No wire format changes: the states are driven entirely by already-captured signa
                           rejected nodes are excluded 10–30 min)
 ```
 
-Unknown: never auto re-dispatch, never treated as success. A request-level
-unknown (no `0x278F` at all) pauses the whole dispatch loop until reconnect
-(`_farmMarchOutcomeUnknown`); a slot-level unknown (PendingConfirm TTL, or a node
-that never shows occupied) blocks only that slot (`_farmOutcomeUnknownSlots`) and
-keeps the other slots farming. Both are cleared only by reconnect/session reset
-and are surfaced as an explicit per-slot blocked reason.
+Unknown: never treated as success, and never blocks the fleet. A slot-level
+unknown (no `0x278F` reply within 30 s, the PendingConfirm TTL expiring, or a
+node that never shows occupied) quarantines only that slot
+(`_farmOutcomeUnknownSinceUtc`, measured from its dispatch) while the other
+slots keep farming. The quarantine is time-boxed by an evidence ladder, so the
+slot resumes on its own with no reconnect and no user action: conclusive
+evidence (the adoption path spotting the slot's own occupied node, a home stop,
+or a collect report) clears it immediately; otherwise, once the 1-minute
+recovery window passes with no sighting, the farm clears it and probes with a
+fresh dispatch — the server's busy-army rejections (5017/5043) and their retry
+ladders guard the probe if the march is in fact still out. The only thing that
+stops a slot (or the farm) outright is the user's own Stop.
 
 ## Which wire signal drives which transition
 
@@ -248,6 +254,14 @@ march (`0x285e` move path → `0x2957` stop at the node → `0x2bd6` out-station
    server apparently completes the creation once the army lands), past the
    12 s gate — and the timeout set the global unknown flag and stopped the
    worker for every slot until reconnect. Fix: the gate waits 30 s, and a
-   timeout now unknowns only that slot (`_farmOutcomeUnknownSlots`); the
+   timeout now unknowns only that slot (`_farmOutcomeUnknownSinceUtc`); the
    other slots keep farming and a late reply is drained as stale (the
    adoption path picks the march up if it was accepted).
+5. **Unknown-outcome quarantine needed a reconnect.** That slot-level block
+   originally lasted until reconnect/session reset, so one unanswered dispatch
+   idled its slot forever. Fix: the quarantine is time-boxed from the dispatch
+   (`FarmOutcomeUnknownRecoveryWindow`, 1 min) with an evidence ladder —
+   adoption, home stop, or collect report clear it immediately; on expiry the
+   slot probes with a fresh dispatch (guarded by the existing 5017/5043
+   rejection ladders) and resumes farming on its own. Only a user Stop stops
+   a slot now, and the dead fleet-wide `_farmMarchOutcomeUnknown` flag is gone.
