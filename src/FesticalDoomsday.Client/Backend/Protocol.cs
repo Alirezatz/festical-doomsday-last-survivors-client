@@ -600,6 +600,18 @@ public sealed class WorldEntity
     /// <summary>Whether this sync explicitly reports the node's occupancy state.</summary>
     public bool HasOccupancyState { get; init; }
 
+    /// <summary>The node entity included profile component 2 in this sync.</summary>
+    public bool HasProfileComponent { get; init; }
+
+    /// <summary>Byte length of profile component 2; the component's content is not decoded for occupancy.</summary>
+    public int ProfileComponentLength { get; init; }
+
+    /// <summary>Occupancy hint from profile component 2 data.Length > 0.</summary>
+    public bool ProfileIndicatesOccupied { get; init; }
+
+    /// <summary>Explicit occupancy value from collect component 9 field 5, when present.</summary>
+    public bool? CollectIndicatesOccupied { get; init; }
+
     /// <summary>Straight-line distance to a point, in the map's own units.</summary>
     public double DistanceTo(long x, long y)
     {
@@ -654,7 +666,15 @@ public sealed class WorldEntity
             ResourceLevel = update.ResourceLevel ?? current.ResourceLevel,
             IsOccupied = isOccupied,
             HasOccupancyState = update.HasOccupancyState || current.HasOccupancyState,
-            LastSeenUtc = update.LastSeenUtc > current.LastSeenUtc ? update.LastSeenUtc : current.LastSeenUtc
+            LastSeenUtc = update.LastSeenUtc > current.LastSeenUtc ? update.LastSeenUtc : current.LastSeenUtc,
+            HasProfileComponent = update.HasProfileComponent || current.HasProfileComponent,
+            ProfileComponentLength = update.HasProfileComponent
+                ? update.ProfileComponentLength
+                : current.ProfileComponentLength,
+            ProfileIndicatesOccupied = update.HasProfileComponent
+                ? update.ProfileIndicatesOccupied
+                : current.ProfileIndicatesOccupied,
+            CollectIndicatesOccupied = update.CollectIndicatesOccupied ?? current.CollectIndicatesOccupied
         };
     }
 }
@@ -3721,6 +3741,7 @@ public static class Protocol
             uint? resourceLevel = null;
             var isOccupied = false;
             var hasProfileComponent = false;
+            var profileComponentLength = 0;
             var profileIndicatesOccupied = false;
             bool? collectIndicatesOccupied = null;
             for (var component = 0u; component < components; component++)
@@ -3753,6 +3774,7 @@ public static class Protocol
                         if (kind == CollectEntityKind)
                         {
                             hasProfileComponent = true;
+                            profileComponentLength = data.Length;
                             profileIndicatesOccupied = data.Length > 0;
                         }
                     }
@@ -3798,7 +3820,11 @@ public static class Protocol
                 ResourceConfigId = resourceConfigId,
                 ResourceLevel = resourceLevel,
                 IsOccupied = isOccupied,
-                HasOccupancyState = hasOccupancyState
+                HasOccupancyState = hasOccupancyState,
+                HasProfileComponent = hasProfileComponent,
+                ProfileComponentLength = profileComponentLength,
+                ProfileIndicatesOccupied = profileIndicatesOccupied,
+                CollectIndicatesOccupied = collectIndicatesOccupied
             });
         }
 

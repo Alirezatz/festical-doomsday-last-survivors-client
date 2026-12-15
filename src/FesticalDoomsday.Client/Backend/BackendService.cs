@@ -9605,7 +9605,6 @@ public sealed class BackendService : IDisposable
                     var diagnostic = BuildFarmNodeDiagnostics(slot, "no_node_passed_selector");
                     EmitAutoFarmStatus("no_free_node", slot, diagnostics: diagnostic);
                     PersistFarmNodeDiagnostic(slot, diagnostic);
-                    Log($"Auto Farm slot {slot.Index + 1}: node diagnostic {diagnostic.ToJsonString()}", "debug");
                 }
                 return;
             }
@@ -9690,7 +9689,6 @@ public sealed class BackendService : IDisposable
                             detail: "The target node stock is already reserved by another active march.",
                             diagnostics: diagnostic);
                         PersistFarmNodeDiagnostic(slot, diagnostic);
-                        Log($"Auto Farm slot {slot.Index + 1}: node diagnostic {diagnostic.ToJsonString()}", "debug");
                     }
                     return;
                 }
@@ -10103,6 +10101,13 @@ public sealed class BackendService : IDisposable
                             ? JsonValue.Create(remaining)
                             : null,
                         ["occupied"] = isOccupied,
+                        ["has_profile_component"] = node.HasProfileComponent,
+                        ["profile_component_length"] = JsonValue.Create(node.ProfileComponentLength),
+                        ["profile_indicates_occupied"] = node.ProfileIndicatesOccupied,
+                        ["collect_indicates_occupied"] = node.CollectIndicatesOccupied is { } collectOccupied
+                            ? JsonValue.Create(collectOccupied)
+                            : null,
+                        ["has_explicit_occupancy_state"] = node.CollectIndicatesOccupied.HasValue,
                         ["excluded"] = isExcluded,
                         ["reserved_load"] = JsonValue.Create(reservedLoad),
                         ["last_seen_age_seconds"] = JsonValue.Create(
