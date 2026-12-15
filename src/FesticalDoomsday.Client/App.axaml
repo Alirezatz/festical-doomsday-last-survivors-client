@@ -44,6 +44,7 @@
         <Color x:Key="YouTubeSoft">#280F17</Color>
         <Color x:Key="YouTubeLine">#4A1E28</Color>
         <Color x:Key="YouTubeIcon">#3A121C</Color>
+        <Color x:Key="MenuBackground">#152320</Color>
 
         <SolidColorBrush x:Key="InkBrush" Color="{StaticResource Ink}" />
         <SolidColorBrush x:Key="MutedBrush" Color="{StaticResource Muted}" />
@@ -53,7 +54,31 @@
         <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource Accent}" />
         <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHover}" />
         <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressed}" />
+        <SolidColorBrush x:Key="AccentButtonBrush" Color="{StaticResource Accent}" />
         <SolidColorBrush x:Key="AccentTextBrush" Color="{StaticResource AccentText}" />
+        <SolidColorBrush x:Key="PrimaryForegroundBrush" Color="{StaticResource AccentText}" />
+        <Color x:Key="SystemAccentColor">#2BE38B</Color>
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush" Color="#2BE38B" />
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#2BE38B" />
+        <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush" Color="#2BE38B" />
+
+        <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2BE38B" />
+        <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#47ED9E" />
+        <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#1FC473" />
+        <SolidColorBrush x:Key="ToggleSwitchFillOnDisabled" Color="#1F6B49" />
+        <SolidColorBrush x:Key="ToggleSwitchFillOff" Color="#152320" />
+        <SolidColorBrush x:Key="ToggleSwitchFillOffPointerOver" Color="#1C2E29" />
+        <SolidColorBrush x:Key="ToggleSwitchFillOffPressed" Color="#253A33" />
+        <SolidColorBrush x:Key="ToggleSwitchFillOffDisabled" Color="#0F1915" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#04150C" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#04150C" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#04150C" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOnDisabled" Color="#83998E" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOff" Color="#A9BDB3" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOffPointerOver" Color="#E9F4ED" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOffPressed" Color="#83998E" />
+        <SolidColorBrush x:Key="ToggleSwitchKnobFillOffDisabled" Color="#83998E" />
+
         <SolidColorBrush x:Key="AccentLightBrush" Color="{StaticResource AccentLight}" />
         <SolidColorBrush x:Key="AccentLightTextBrush" Color="{StaticResource AccentLightText}" />
         <SolidColorBrush x:Key="LineBrush" Color="{StaticResource Line}" />
@@ -84,7 +109,7 @@
         <services:BagResourceIconConverter x:Key="BagResourceIconConverter" />
 
         <!-- The amount slider of the Transport Resource form: a green track
-             that fills up to the amount, on a quiet dark rail. -->
+        that fills up to the amount, on a quiet dark rail. -->
         <SolidColorBrush x:Key="SliderTrackFill" Color="{StaticResource LineStrong}" />
         <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="{StaticResource LineStrong}" />
         <SolidColorBrush x:Key="SliderTrackFillPressed" Color="{StaticResource LineStrong}" />
@@ -109,12 +134,13 @@
             <GradientStop Color="#14211C" Offset="0" />
             <GradientStop Color="#0C1512" Offset="1" />
         </LinearGradientBrush>
-        <LinearGradientBrush x:Key="AccentButtonBrush" StartPoint="0%,0%" EndPoint="0%,100%">
-            <GradientStop Color="#3AEDA0" Offset="0" />
+        <SolidColorBrush x:Key="PrimaryBackgroundBrush" Color="#2BE38B" />
+        <LinearGradientBrush x:Key="PrimaryHoverBackgroundBrush" StartPoint="0%,0%" EndPoint="0%,100%">
+            <GradientStop Color="#47ED9E" Offset="0" />
             <GradientStop Color="#20C878" Offset="1" />
         </LinearGradientBrush>
         <!-- The Bounty Ticket counter wears the green money icon: a small
-             banknote instead of the old gold coin. -->
+        banknote instead of the old gold coin. -->
         <LinearGradientBrush x:Key="CashBrush" StartPoint="0%,0%" EndPoint="0%,100%">
             <GradientStop Color="#5CEFAC" Offset="0" />
             <GradientStop Color="#1FC47A" Offset="1" />
@@ -124,6 +150,15 @@
             <GradientStop Color="#1A2BE38B" Offset="0.35" />
             <GradientStop Color="#002BE38B" Offset="1" />
         </LinearGradientBrush>
+
+        <!-- Menu Flyout Styles -->
+        <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="{StaticResource MenuBackground}" />
+        <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="{StaticResource Line}" />
+
+        <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="{StaticResource Accent}" />
+        <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="{StaticResource AccentText}" />
+        <SolidColorBrush x:Key="MenuFlyoutSubItemChevronPointerOver" Color="{StaticResource AccentText}" />
+        <SolidColorBrush x:Key="MenuFlyoutSubItemChevronSubMenuOpened" Color="{StaticResource AccentText}" />
     </Application.Resources>
 
     <Application.Styles>
@@ -185,8 +220,8 @@
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Template">
                 <ControlTemplate>
@@ -212,10 +247,10 @@
             <Setter Property="BorderBrush" Value="{StaticResource LineStrongBrush}" />
         </Style>
         <!-- A secondary button that is currently on (the Bounty auto toggle)
-             keeps the same shape and simply switches to the accent surface. -->
+        keeps the same shape and simply switches to the accent surface. -->
         <Style Selector="Button.secondary.active">
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
         <Style Selector="Button.danger">
@@ -260,7 +295,7 @@
             <Setter Property="Opacity" Value="1" />
         </Style>
         <!-- An account that has not built its Trading Post yet: the button
-             stays in place but turns red, and its tooltip says why. -->
+        stays in place but turns red, and its tooltip says why. -->
         <Style Selector="Button.secondary.missing">
             <Setter Property="Background" Value="{StaticResource DangerBrush}" />
             <Setter Property="Foreground" Value="{StaticResource DangerTextBrush}" />
@@ -309,11 +344,11 @@
         </Style>
 
         <!-- The Fluent theme paints its own background and text colour on the
-             content presenter of a button. Our template puts the chrome
-             around that presenter, so the theme would show up as a light box
-             right behind the label of the button. The presenter only carries
-             the label here, so it stays transparent and takes the colour of
-             the button. -->
+        content presenter of a button. Our template puts the chrome
+        around that presenter, so the theme would show up as a light box
+        right behind the label of the button. The presenter only carries
+        the label here, so it stays transparent and takes the colour of
+        the button. -->
         <Style Selector="Button /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{TemplateBinding Foreground}" />
@@ -344,7 +379,7 @@
             <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
             <Setter Property="CaretBrush" Value="{StaticResource AccentBrush}" />
             <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
-            <Setter Property="SelectionForegroundBrush" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="SelectionForegroundBrush" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Cursor" Value="IBeam" />
             <Setter Property="Template">
@@ -368,19 +403,19 @@
                                           HorizontalScrollBarVisibility="Hidden"
                                           VerticalScrollBarVisibility="Disabled">
                                 <!-- The text of the field lives in the presenter, so
-                                     it has to be bound to the text box both ways.
-                                     Without the binding the presenter keeps the
-                                     text it had and a deleted character stays
-                                     on the screen. -->
+                                it has to be bound to the text box both ways.
+                                Without the binding the presenter keeps the
+                                text it had and a deleted character stays
+                                on the screen. -->
                                 <TextPresenter x:Name="PART_TextPresenter"
-                                              Text="{TemplateBinding Text, Mode=TwoWay}"
-                                              SelectionStart="{TemplateBinding SelectionStart}"
-                                              SelectionEnd="{TemplateBinding SelectionEnd}"
-                                              CaretBrush="{TemplateBinding CaretBrush}"
-                                              SelectionBrush="{TemplateBinding SelectionBrush}"
-                                              SelectionForegroundBrush="{TemplateBinding SelectionForegroundBrush}"
-                                              TextWrapping="{TemplateBinding TextWrapping}"
-                                              TextAlignment="{TemplateBinding TextAlignment}" />
+                                               Text="{TemplateBinding Text, Mode=TwoWay}"
+                                               SelectionStart="{TemplateBinding SelectionStart}"
+                                               SelectionEnd="{TemplateBinding SelectionEnd}"
+                                               CaretBrush="{TemplateBinding CaretBrush}"
+                                               SelectionBrush="{TemplateBinding SelectionBrush}"
+                                               SelectionForegroundBrush="{TemplateBinding SelectionForegroundBrush}"
+                                               TextWrapping="{TemplateBinding TextWrapping}"
+                                               TextAlignment="{TemplateBinding TextAlignment}" />
                             </ScrollViewer>
                         </Panel>
                     </Border>
@@ -546,8 +581,8 @@
             </Setter>
         </Style>
         <Style Selector="Button.spin.active">
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
         </Style>
         <Style Selector="Button.spin Image">
@@ -755,8 +790,8 @@
 
         <!-- ===== account card action ===== -->
         <Style Selector="Button.connectButton">
-            <Setter Property="Background" Value="{StaticResource AccentButtonBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentTextBrush}" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Padding" Value="12,9" />
             <Setter Property="FontSize" Value="12.5" />
@@ -775,8 +810,8 @@
 
         <!-- ===== social links ===== -->
         <!-- The community bar carries the Telegram group and the YouTube
-             channel. Each one keeps the colour of its own platform, so the
-             two links stay apart even in the dark green window. -->
+        channel. Each one keeps the colour of its own platform, so the
+        two links stay apart even in the dark green window. -->
         <Style Selector="Button.social">
             <Setter Property="Background" Value="#0E1714" />
             <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
@@ -835,9 +870,9 @@
             <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
         </Style>
         <!-- The name of a link takes the colour of its own platform while the
-             pointer rests on the button. The last part of a selector decides
-             how specific a rule is, so the hover rule needs a second class on
-             the text to beat the rule above it. -->
+        pointer rests on the button. The last part of a selector decides
+        how specific a rule is, so the hover rule needs a second class on
+        the text to beat the rule above it. -->
         <Style Selector="Button.social.telegram:pointerover TextBlock.socialName.telegramName">
             <Setter Property="Foreground" Value="{StaticResource TelegramBrush}" />
         </Style>
@@ -884,7 +919,7 @@
             <Setter Property="Foreground" Value="{StaticResource DangerTextBrush}" />
         </Style>
         <!-- Per-message game traffic from the Debug log level stays quiet, so
-             the events around it remain the lines that stand out. -->
+        the events around it remain the lines that stand out. -->
         <Style Selector="TextBlock.level.debug">
             <Setter Property="Foreground" Value="{StaticResource MutedStrongBrush}" />
         </Style>
@@ -899,6 +934,76 @@
             <Setter Property="Padding" Value="10,2" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+
+        <!-- ===== alliance sidebar ===== -->
+        <Style Selector="ListBox:not(.console)">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem">
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:pointerover">
+            <Setter Property="Background" Value="Transparent" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:selected">
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:selected:pointerover">
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:focus">
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+        </Style>
+        <Style Selector="ListBox:not(.console) ListBoxItem:focus:selected">
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource PrimaryForegroundBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+
+        <Style Selector="ToggleSwitch">
+            <Setter Property="OffContent" Value="" />
+            <Setter Property="OnContent" Value="" />
+        </Style>
+
+        <Style Selector="CheckBox">
+            <Setter Property="Foreground" Value="{StaticResource InkBrush}" />
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+        </Style>
+        <Style Selector="CheckBox:checked /template/ Border#PART_Box">
+            <Setter Property="Background" Value="{StaticResource PrimaryBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+        </Style>
+        <Style Selector="CheckBox:checked /template/ Path#PART_Check">
+            <Setter Property="IsVisible" Value="True" />
         </Style>
 
         <!-- ===== scrollbars ===== -->
@@ -933,5 +1038,12 @@
         <Style Selector="ScrollBar:pointerover /template/ Thumb">
             <Setter Property="Background" Value="#59A9DCBF" />
         </Style>
+
+        <!-- Menu Styles -->
+        <Style Selector="MenuItem">
+            <Setter Property="FontFamily" Value="Inter" />
+            <Setter Property="FontSize" Value="14" />
+        </Style>
+
     </Application.Styles>
 </Application>

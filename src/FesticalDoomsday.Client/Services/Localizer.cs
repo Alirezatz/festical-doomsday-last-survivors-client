@@ -52,6 +52,10 @@ public sealed class Localizer : INotifyPropertyChanged
         ["DisconnectAllBusy"] = ("Disconnecting…", "در حال قطع اتصال…"),
 
         ["AllianceGroup"] = ("Alliance", "اتحاد"),
+        ["GroupsLabel"] = ("Groups", "گروه‌ها"),
+        ["AccountGroupLabel"] = ("Account group", "گروه اکانت"),
+        ["AccountGroupAssign"] = ("Assign group", "اختصاص گروه"),
+        ["AccountGroupRemove"] = ("Remove group", "حذف از گروه"),
         ["AllianceIdLabel"] = ("Alliance TAG or [TAG]Name", "TAG اتحاد یا ‎[TAG]Name‎"),
         ["AllianceIdTip"] = ("Search an Alliance TAG, for example _CC; add the name as [_CC]Creepy_Crawley to be exact",
             "جست‌وجوی TAG اتحاد، مثلاً _CC؛ برای انتخاب دقیق، نام را به شکل [_CC]Creepy_Crawley بنویس"),
@@ -72,6 +76,7 @@ public sealed class Localizer : INotifyPropertyChanged
         ["BountyTicketTip"] = ("Bounty Ticket balance; the green +N is what the last Bounty Ground match paid — even the weakest finish pays 1",
             "موجودی Bounty Ticket؛ عدد سبز +N پاداش آخرین بازی Bounty Ground است؛ حتی ضعیف‌ترین نتیجه هم ۱ می‌دهد"),
 
+        ["BountyLabel"] = ("Bounty Game", "بازی Bounty"),
         ["BountyOn"] = ("Bounty ON", "Bounty ON"),
         ["BountyOff"] = ("Bounty OFF", "Bounty OFF"),
         ["BountyChipTip"] = ("Bounty mode of this account: ON while it keeps starting Bounty matches",
@@ -304,6 +309,10 @@ public sealed class Localizer : INotifyPropertyChanged
         ["GrowUpTechWorking"] = ("Research: {0} → level {1}", "تحقیق: {0} → سطح {1}"),
         ["GrowUpHeroWorking"] = ("Hero: {0} → level {1}", "قهرمان: {0} → سطح {1}"),
 
+        ["AccountSettingsTitle"] = ("Account Settings", "تنظیمات اکانت"),
+        ["AccountNameLabel"] = ("Account name", "نام اکانت"),
+        ["AccountNamePlaceholder"] = ("Custom account name", "نام سفارشی اکانت"),
+        ["AccountSettingsTip"] = ("Configure automation settings for this account", "تنظیمات اتوماسیون این اکانت را پیکربندی کن"),
         ["HelpSpeedTitle"] = ("Help speed", "سرعت کمک"),
         ["HelpModeHuman"] = ("Human-like", "شبیه‌ساز انسانی"),
         ["HelpModeHumanTip"] = ("Human-like pacing when helping alliance members: about 2 s between assistance-list refreshes and 5 s between help sends",
@@ -320,10 +329,14 @@ public sealed class Localizer : INotifyPropertyChanged
 
         ["ServerGroup"] = ("Server", "سرور"),
         ["CustomServerLabel"] = ("Custom server host / IP", "میزبان یا IP سرور سفارشی"),
-        ["CustomServerTip"] = ("Hostname or IP without a port; every account keeps the port from its own JSON",
-            "نام میزبان یا IP بدون پورت؛ هر اکانت پورت JSON خودش را نگه می‌دارد"),
+        ["CustomServerTip"] = ("Hostname or IP with port: example.com:443 or 192.168.1.10:443",
+            "نام میزبان یا IP همراه با پورت: example.com:443 یا 192.168.1.10:443"),
         ["UseCustomServer"] = ("Use Custom Server", "استفاده از سرور سفارشی"),
         ["UsingCustomServer"] = ("Custom Server On", "سرور سفارشی فعال"),
+        ["CustomServerOn"] = ("Custom Server ON", "سرور سفارشی روشن"),
+        ["CustomServerOff"] = ("Custom Server OFF", "سرور سفارشی خاموش"),
+        ["CustomServerLabelShort"] = ("Custom Server", "سرور سفارشی"),
+        ["DisableCustomServer"] = ("Disable", "غیرفعال کردن"),
         ["UseCustomServerTip"] = ("Point new connections at this host. Click again to go back to the normal route.",
             "اتصال‌های جدید به این میزبان بروند. برای بازگشت به مسیر عادی، دوباره کلیک کن."),
 
@@ -339,6 +352,9 @@ public sealed class Localizer : INotifyPropertyChanged
             "کانال یوتیوب DoomsdayFT را در مرورگر باز کن"),
 
         ["AccountsTitle"] = ("Accounts", "اکانت‌ها"),
+        ["NewAccountTitle"] = ("New Account", "اکانت جدید"),
+        ["NewAccountDescription"] = ("Create or import an account using a capture, an existing JSON file, or direct IGG login.",
+            "یک اکانت با ضبط شبکه، فایل JSON موجود یا ورود مستقیم IGG بساز یا وارد کن."),
         ["EmptyAccountsTitle"] = ("No accounts yet", "هنوز اکانتی اضافه نشده"),
         ["EmptyAccountsDescription"] = ("Add an account JSON file, or build one from a .pcap/.pcapng network capture.",
             "یک فایل JSON اکانت اضافه کن، یا آن را از فایل ضبط شبکهٔ pcap/pcapng بساز."),

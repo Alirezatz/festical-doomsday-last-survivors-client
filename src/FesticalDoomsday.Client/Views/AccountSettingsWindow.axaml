@@ -1,0 +1,96 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
+        x:Class="FesticalDoomsday.Client.Views.AccountSettingsWindow"
+        Title="{loc:Loc Key=AccountSettingsTitle}"
+        Width="520" SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowDecorations="None"
+        TransparencyLevelHint="Transparent"
+        FontFamily="Inter"
+        WindowStartupLocation="CenterOwner"
+        Background="Transparent"
+        Foreground="{StaticResource InkBrush}">
+    <Border CornerRadius="16" ClipToBounds="True"
+            Background="{StaticResource WindowBackgroundBrush}">
+        <Grid Margin="20" RowDefinitions="Auto,16,Auto,14,Auto">
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                <Border Width="46" Height="46" CornerRadius="14"
+                        Background="{StaticResource AccentLightBrush}"
+                        BorderBrush="{StaticResource LineStrongBrush}" BorderThickness="1">
+                    <TextBlock Text="⚙" FontSize="20" FontWeight="Bold"
+                               Foreground="{StaticResource AccentLightTextBrush}"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <StackPanel Grid.Column="1" Margin="13,0,10,0" VerticalAlignment="Center">
+                    <TextBlock Text="{loc:Loc Key=AccountSettingsTitle}" FontSize="19" FontWeight="Bold"
+                               Foreground="{StaticResource InkBrush}" />
+                    <TextBlock x:Name="AccountNameText" Classes="caption" Margin="0,2,0,0"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <Button Grid.Column="2" Classes="ghost" Content="✕" Width="30" Height="30" Padding="0"
+                        FontSize="12" Click="Close_Click"
+                        AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
+                        ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
+            </Grid>
+
+            <Border Grid.Row="2" Background="{StaticResource CardGradientBrush}"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                    CornerRadius="14" Padding="16,14">
+                <StackPanel Spacing="14">
+                    <StackPanel Spacing="6">
+                        <TextBlock Classes="label" Text="{loc:Loc Key=AccountNameLabel}" FontWeight="Bold" />
+                        <TextBox x:Name="CustomNameTextBox" PlaceholderText="{loc:Loc Key=AccountNamePlaceholder}" />
+                    </StackPanel>
+
+                    <Border Height="1" Background="{StaticResource AccentRuleBrush}" />
+
+                    <StackPanel Spacing="8">
+                        <TextBlock Classes="label" Text="{loc:Loc Key=HelpSpeedTitle}" FontWeight="Bold" />
+                        <Grid ColumnDefinitions="*,8,*">
+                            <RadioButton x:Name="HumanModeButton" Grid.Column="0" Tag="human"
+                                         GroupName="AccountHelpMode" Content="{loc:Loc Key=HelpModeHuman}" />
+                            <RadioButton x:Name="FastModeButton" Grid.Column="2" Tag="fast"
+                                         GroupName="AccountHelpMode" Content="{loc:Loc Key=HelpModeFast}" />
+                        </Grid>
+                        <Grid ColumnDefinitions="*,8,*">
+                            <RadioButton x:Name="InstantModeButton" Grid.Column="0" Tag="instant"
+                                         GroupName="AccountHelpMode" Content="{loc:Loc Key=HelpModeInstant}" />
+                            <RadioButton x:Name="DisabledModeButton" Grid.Column="2" Tag="disabled"
+                                         GroupName="AccountHelpMode" Content="{loc:Loc Key=HelpModeDisabled}" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{StaticResource AccentRuleBrush}" />
+
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                        <TextBlock Text="{loc:Loc Key=StartAutoFarm}" VerticalAlignment="Center" />
+                        <ToggleSwitch x:Name="AutoFarmSwitch" Grid.Column="1" OnContent="" OffContent="" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                        <TextBlock Text="{loc:Loc Key=BountyLabel}" VerticalAlignment="Center" />
+                        <ToggleSwitch x:Name="BountySwitch" Grid.Column="1" OnContent="" OffContent="" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                        <TextBlock Text="{loc:Loc Key=RefineryButton}" VerticalAlignment="Center" />
+                        <ToggleSwitch x:Name="RefinerySwitch" Grid.Column="1" OnContent="" OffContent="" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,2">
+                        <TextBlock x:Name="CustomServerLabelText"
+                                   Text="{loc:Loc Key=CustomServerLabelShort}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                        <ToggleSwitch x:Name="CustomServerSwitch" Grid.Column="1" OnContent="" OffContent="" />
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <Grid Grid.Row="4" ColumnDefinitions="*,Auto,8,Auto">
+                <Button Grid.Column="1" Classes="secondary" Content="{loc:Loc Key=DialogCancel}"
+                        MinWidth="96" Click="Close_Click" />
+                <Button Grid.Column="3" x:Name="ApplyButton" Content="{loc:Loc Key=Apply}"
+                        MinWidth="96" Click="Apply_Click" />
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

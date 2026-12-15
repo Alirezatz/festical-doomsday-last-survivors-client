@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Services;
 
 namespace FesticalDoomsday.Client.Models;
@@ -30,9 +31,20 @@ public sealed class AccountSession : INotifyPropertyChanged
     private ulong _bountyTickets;
     private ulong _bountyTicketLastReward;
     private bool _bountyTicketKnown;
+    private bool _isInvalid;
+    private string _loginStatus = string.Empty;
     private bool _guildKnown;
     private bool _inGuild;
     private string _guildName = string.Empty;
+    private string _accountGroup = string.Empty;
+    private string _customServerHost = string.Empty;
+    private bool _useCustomServer;
+    private bool _isSelected = true;
+    private string _allianceHelpMode = "human";
+    private bool _bountyAutoEnabled;
+    private bool _refineryAutoEnabled;
+    private string _customName = string.Empty;
+    private string _accountId = string.Empty;
     private bool _playerKnown;
     private string _playerName = string.Empty;
     private ulong _level;
@@ -56,6 +68,61 @@ public sealed class AccountSession : INotifyPropertyChanged
     public AccountSession(string capturePath)
     {
         CapturePath = capturePath;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(capturePath));
+            if (document.RootElement.TryGetProperty("festical_status", out var status) &&
+                status.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                _loginStatus = status.GetString() ?? string.Empty;
+                _isInvalid = _loginStatus is "invalid" or "expired";
+            }
+
+            if (document.RootElement.TryGetProperty("ls_request", out var loginRequest) &&
+                loginRequest.TryGetProperty("account", out var accountId) &&
+                (accountId.ValueKind == System.Text.Json.JsonValueKind.String ||
+                 accountId.ValueKind == System.Text.Json.JsonValueKind.Number))
+                _accountId = accountId.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? accountId.GetString()?.Trim() ?? string.Empty
+                    : accountId.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            if (document.RootElement.TryGetProperty("custom_name", out var customName) &&
+                customName.ValueKind == System.Text.Json.JsonValueKind.String)
+                _customName = customName.GetString()?.Trim() ?? string.Empty;
+
+            _guildKnown = document.RootElement.TryGetProperty("guild_known", out var guildKnown) &&
+                          guildKnown.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False &&
+                          guildKnown.GetBoolean();
+            _inGuild = document.RootElement.TryGetProperty("in_guild", out var inGuild) &&
+                       inGuild.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (document.RootElement.TryGetProperty("guild_name", out var guildName) &&
+                guildName.ValueKind == System.Text.Json.JsonValueKind.String)
+                _guildName = guildName.GetString() ?? string.Empty;
+            if (document.RootElement.TryGetProperty("account_group", out var accountGroup) &&
+                accountGroup.ValueKind == System.Text.Json.JsonValueKind.String)
+                _accountGroup = accountGroup.GetString()?.Trim() ?? string.Empty;
+            if (document.RootElement.TryGetProperty("custom_server_host", out var customServerHost) &&
+                customServerHost.ValueKind == System.Text.Json.JsonValueKind.String)
+                _customServerHost = customServerHost.GetString()?.Trim() ?? string.Empty;
+            _useCustomServer = document.RootElement.TryGetProperty("use_custom_server", out var useCustomServer) &&
+                               useCustomServer.ValueKind == System.Text.Json.JsonValueKind.True;
+            if (document.RootElement.TryGetProperty("alliance_help_mode", out var helpMode) &&
+                helpMode.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var mode = helpMode.GetString()?.Trim().ToLowerInvariant();
+                if (mode is "human" or "fast" or "instant" or "disabled")
+                    _allianceHelpMode = mode;
+            }
+            _bountyAutoEnabled = document.RootElement.TryGetProperty("bounty_auto_enabled", out var bountyAuto) &&
+                                 bountyAuto.ValueKind == System.Text.Json.JsonValueKind.True;
+            _refineryAutoEnabled = document.RootElement.TryGetProperty("refinery_auto_enabled", out var refineryAuto) &&
+                                   refineryAuto.ValueKind == System.Text.Json.JsonValueKind.True;
+        }
+        catch
+        {
+            _loginStatus = string.Empty;
+            _isInvalid = false;
+        }
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -65,7 +132,28 @@ public sealed class AccountSession : INotifyPropertyChanged
 
     public string CaptureFileName => Path.GetFileName(CapturePath);
 
-    public string Name => Path.GetFileNameWithoutExtension(CapturePath);
+    public string AccountId => _accountId;
+
+    public string Name => string.IsNullOrWhiteSpace(CustomName)
+        ? (string.IsNullOrWhiteSpace(AccountId)
+            ? string.Empty
+            : AccountId)
+        : CustomName;
+
+    public string CustomName
+    {
+        get => _customName;
+        set
+        {
+            var next = value?.Trim() ?? string.Empty;
+            if (Set(ref _customName, next))
+            {
+                Raise(nameof(Name));
+                Raise(nameof(DisplayName));
+                PersistCustomName();
+            }
+        }
+    }
 
     public string DisplayName => Name +
         (IsConnected ? " (" + Localizer.Instance["DisplayConnected"] + ")"
@@ -100,6 +188,196 @@ public sealed class AccountSession : INotifyPropertyChanged
     {
         get => _isConnecting;
         set => Set(ref _isConnecting, value);
+    }
+
+    public string CustomServerHost
+    {
+        get => _customServerHost;
+        set
+        {
+            if (Set(ref _customServerHost, value?.Trim() ?? string.Empty))
+            {
+                Raise(nameof(CustomServerDisplayText));
+                Raise(nameof(CustomServerStatusText));
+                PersistCustomServer();
+            }
+        }
+    }
+
+    public bool UseCustomServer
+    {
+        get => _useCustomServer;
+        set
+        {
+            if (value)
+            {
+                try
+                {
+                    CustomServerHost = BackendService.NormalizeCustomServerHost(CustomServerHost);
+                }
+                catch (ArgumentException)
+                {
+                    value = false;
+                }
+            }
+
+            if (Set(ref _useCustomServer, value))
+            {
+                Raise(nameof(CustomServerStatusText));
+                PersistCustomServer();
+            }
+            else if (!value)
+            {
+                PersistCustomServer();
+            }
+        }
+    }
+
+    public string CustomServerStatusText => UseCustomServer && !string.IsNullOrWhiteSpace(CustomServerHost)
+        ? Localizer.Instance["CustomServerOn"]
+        : Localizer.Instance["CustomServerOff"];
+
+    public string CustomServerDisplayText => string.IsNullOrWhiteSpace(CustomServerHost)
+        ? Localizer.Instance["CustomServerLabelShort"]
+        : $"{Localizer.Instance["CustomServerLabelShort"]} · {CustomServerHost}";
+
+    public void PersistCustomServer()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["custom_server_host"] = CustomServerHost;
+            root["use_custom_server"] = UseCustomServer;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+            // The in-memory setting remains available even if the file cannot be updated.
+        }
+    }
+
+    public void PersistCustomName()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            if (string.IsNullOrEmpty(CustomName))
+                root.Remove("custom_name");
+            else
+                root["custom_name"] = CustomName;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+        }
+    }
+
+    public string AllianceHelpMode
+    {
+        get => _allianceHelpMode;
+        set
+        {
+            var next = value?.Trim().ToLowerInvariant();
+            if (next is not ("human" or "fast" or "instant" or "disabled"))
+                next = "human";
+            if (Set(ref _allianceHelpMode, next))
+                PersistPerAccountAutomation();
+        }
+    }
+
+    public bool BountyAutoEnabled
+    {
+        get => _bountyAutoEnabled;
+        set
+        {
+            if (Set(ref _bountyAutoEnabled, value))
+                PersistPerAccountAutomation();
+        }
+    }
+
+    public bool RefineryAutoEnabled
+    {
+        get => _refineryAutoEnabled;
+        set
+        {
+            if (Set(ref _refineryAutoEnabled, value))
+                PersistPerAccountAutomation();
+        }
+    }
+
+    public void PersistPerAccountAutomation()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["alliance_help_mode"] = AllianceHelpMode;
+            root["bounty_auto_enabled"] = BountyAutoEnabled;
+            root["refinery_auto_enabled"] = RefineryAutoEnabled;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+        }
+    }
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => Set(ref _isSelected, value);
+    }
+
+    public bool LoginRequired
+    {
+        get => _isInvalid;
+        set
+        {
+            if (Set(ref _isInvalid, value))
+            {
+                Raise(nameof(StatusText));
+                Raise(nameof(ActionText));
+                Raise(nameof(DisplayName));
+            }
+        }
+    }
+
+    public void MarkLoginInvalid(bool expired = false)
+    {
+        _loginStatus = expired ? "expired" : "invalid";
+        LoginRequired = true;
+    }
+
+    public void MarkLoginValid()
+    {
+        _loginStatus = string.Empty;
+        LoginRequired = false;
+    }
+
+    public void PersistLoginStatus()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            if (string.IsNullOrEmpty(_loginStatus))
+                root.Remove("festical_status");
+            else
+                root["festical_status"] = _loginStatus;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+        }
     }
 
     /// <summary>
@@ -320,7 +598,53 @@ public sealed class AccountSession : INotifyPropertyChanged
         }
     }
 
+    public string AccountGroup
+    {
+        get => _accountGroup;
+        set => Set(ref _accountGroup, value?.Trim() ?? string.Empty);
+    }
+
+    public string AccountGroupDisplay => string.IsNullOrWhiteSpace(AccountGroup)
+        ? "No Group"
+        : AccountGroup;
+
+    public void PersistAccountGroup()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["account_group"] = AccountGroup;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+            // The in-memory group remains available even if the file cannot be updated.
+        }
+    }
+
     public bool ShowGuildStatus => IsConnected && GuildKnown;
+
+    public void PersistGuildState()
+    {
+        try
+        {
+            var root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(CapturePath))
+                       as System.Text.Json.Nodes.JsonObject
+                       ?? throw new InvalidDataException("Account JSON root must be an object.");
+            root["guild_known"] = GuildKnown;
+            root["in_guild"] = InGuild;
+            root["guild_name"] = GuildName;
+            File.WriteAllText(CapturePath, root.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }),
+                new System.Text.UTF8Encoding(false));
+        }
+        catch
+        {
+            // Runtime state remains available even if the file cannot be updated.
+        }
+    }
 
     public string GuildStatusText => !GuildKnown
         ? Localizer.Instance["GuildUnknown"]

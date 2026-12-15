@@ -7,7 +7,7 @@
         Title="{loc:Loc Key=AccountStats}"
         Width="680" MinWidth="520" MaxHeight="840"
         SizeToContent="Height"
-        SystemDecorations="None"
+        WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         Foreground="{StaticResource InkBrush}"

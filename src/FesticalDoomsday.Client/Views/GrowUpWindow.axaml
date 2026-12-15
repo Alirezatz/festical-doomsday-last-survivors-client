@@ -7,7 +7,7 @@
         Title="{loc:Loc Key=GrowUpTitle}"
         Width="600" Height="600"
         MinWidth="500" MinHeight="420"
-        SystemDecorations="None"
+        WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         Foreground="{StaticResource InkBrush}"

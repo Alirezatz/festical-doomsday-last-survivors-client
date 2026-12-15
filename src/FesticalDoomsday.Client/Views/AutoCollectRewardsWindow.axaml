@@ -5,7 +5,7 @@
         Title="{loc:Loc Key=AutoCollectRewards}"
         Width="520" Height="300"
         MinWidth="440" MinHeight="260"
-        SystemDecorations="None"
+        WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         Foreground="{StaticResource InkBrush}"

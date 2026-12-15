@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -27,13 +28,19 @@ namespace FesticalDoomsday.Client.Views;
 public partial class MainWindow : Window
 {
     private readonly AvaloniaList<ConsoleEntry> _console = [];
-    private readonly ObservableCollection<AccountSession> _accounts = [];
+    private readonly AccountWorkspaceModel _workspace = new();
+    private readonly AccountWorkspaceService _workspaceService = new();
+    private ObservableCollection<AccountSession> _accounts => _workspace.Accounts;
+    private ObservableCollection<AccountSession> _visibleAccounts => _workspace.VisibleAccounts;
+    private ObservableCollection<SidebarFilterRow> _accountGroups => _workspace.SidebarRows;
+    private HashSet<string> _expandedGroups => _workspace.ExpandedGroups;
     private readonly Queue<ConsoleEntry> _pendingLogs = new();
     private readonly AccountStore _store;
     private readonly AutoFarmPlanStore _planStore;
     private readonly OpcodeUpdateSettingsStore _opcodeUpdateSettings;
     private readonly DispatcherTimer _memoryTimer = new();
     private readonly DispatcherTimer _logFlushTimer = new();
+    private readonly DispatcherTimer _uiRefreshTimer = new();
     private readonly Process _selfProcess = Process.GetCurrentProcess();
 
     // Optional on-disk mirror of the console (env FTCLIENT_LOG_FILE): the
@@ -61,21 +68,31 @@ public partial class MainWindow : Window
     private bool _bulkConnectRunning;
     private bool _guildActionRunning;
     private bool _disconnectAllRunning;
-    private bool _customServerEnabled;
-    private bool _autoBountyEnabled;
-    private bool _autoRefineryEnabled;
     private bool _autoFarmEnabled;
 
     /// <summary>All Refinery steps on — the mode the toolbar Auto Refinery toggle starts.</summary>
     private const string DefaultRefineryMode = "plant=1;harvest=1;levelup=1";
     private bool _giftCollectEnabled;
     private bool _allianceTechEnabled;
-    private string _helpMode = "human";
     private bool _consoleVisible = true;
-    private string? _customServerHost;
     private DotState _dotState = (DotState)(-1);
     private string _statusMessage = string.Empty;
     private string _statusLevel = "info";
+    private string _allianceFilter
+    {
+        get => _workspace.AllianceFilter;
+        set => _workspace.AllianceFilter = value;
+    }
+    private string _groupFilter
+    {
+        get => _workspace.GroupFilter;
+        set => _workspace.GroupFilter = value;
+    }
+    private string _selectedSidebarKey
+    {
+        get => _workspace.SelectedSidebarKey;
+        set => _workspace.SelectedSidebarKey = value;
+    }
 
     private enum DotState
     {
@@ -112,15 +129,23 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = this;
         Icon = LoadWindowIcon();
-        AccountCards.ItemsSource = _accounts;
+        AccountCards.ItemsSource = _visibleAccounts;
+        AccountTree.ItemsSource = _accountGroups;
         ConsoleList.ItemsSource = _console;
         _logFlushTimer.Interval = TimeSpan.FromMilliseconds(120);
         _logFlushTimer.Tick += (_, _) => FlushConsoleQueue();
+        _uiRefreshTimer.Interval = TimeSpan.FromMilliseconds(100);
+        _uiRefreshTimer.Tick += (_, _) =>
+        {
+            _uiRefreshTimer.Stop();
+            UpdateAccountCards();
+            UpdateControls();
+            UpdateConnectionStatus();
+            UpdateStatusLine();
+        };
         Localizer.Instance.LanguageChanged += OnLanguageChanged;
         ApplyLanguage(effectivePersian);
         UpdateLogLevelButton();
-        AutoCollectRewardsButton.Classes.Set("active", _giftCollectEnabled);
-        AllianceTechnologyButton.Classes.Set("active", _allianceTechEnabled);
         // Logging off means no console at all: the panel goes away instead of
         // sitting there empty.
         _consoleVisible = !AppLog.IsOff;
@@ -230,7 +255,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        _ = ConnectAccountAsync(account, GetCustomServerHostForConnection());
+        var customServerHost = account.UseCustomServer && !string.IsNullOrWhiteSpace(account.CustomServerHost)
+            ? account.CustomServerHost
+            : null;
+        _ = ConnectAccountAsync(account, customServerHost);
     }
 
     private void AllianceTechDonateOne_Click(object? sender, RoutedEventArgs e)
@@ -279,6 +307,7 @@ public partial class MainWindow : Window
         if (_bridge is { IsRunning: true })
             TrySendToBackend(account, new { action = "remove", account = account.CapturePath });
         CloseWindowsForAccount(account);
+        account.PropertyChanged -= AccountSelectionChanged;
         ResetAccountState(account);
         _accounts.Remove(account);
         try
@@ -560,7 +589,7 @@ public partial class MainWindow : Window
     /// </summary>
     private bool StartRefineryAutomation(AccountSession account)
     {
-        if (!_autoRefineryEnabled || !account.IsConnected || !account.HasRefinery || account.RefineryEnabled)
+        if (!account.RefineryAutoEnabled || !account.IsConnected || !account.HasRefinery || account.RefineryEnabled)
             return false;
 
         return TrySendToBackend(account, new
@@ -609,6 +638,96 @@ public partial class MainWindow : Window
     /// gathered and the building upgrades of this session. The backend
     /// tracks it all and answers <c>account_stats</c> on request.
     /// </summary>
+    private async void AccountSettings_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: AccountSession account })
+            return;
+
+        var window = new AccountSettingsWindow(account);
+        var result = await window.ShowDialog<AccountSettingsResult>(this);
+        if (result is null)
+            return;
+
+        if (account.AllianceHelpMode != result.HelpMode)
+        {
+            account.AllianceHelpMode = result.HelpMode;
+            if (account.IsConnected)
+            {
+                TrySendToBackend(account, new
+                {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode = result.HelpMode
+                });
+            }
+        }
+
+        if (account.CustomName != result.CustomName)
+            account.CustomName = result.CustomName;
+
+        if (account.AutoFarm.Enabled != result.AutoFarm)
+        {
+            account.AutoFarm.Enabled = result.AutoFarm;
+            _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
+            if (account.IsConnected)
+                SendAutoFarmPlan(account);
+        }
+
+        if (account.BountyAutoEnabled != result.Bounty)
+            account.BountyAutoEnabled = result.Bounty;
+
+        if (account.IsConnected)
+        {
+            TrySendToBackend(account, new
+            {
+                action = "bounty_auto",
+                account = account.CapturePath,
+                enabled = result.Bounty
+            });
+        }
+
+        if (account.RefineryAutoEnabled != result.Refinery)
+            account.RefineryAutoEnabled = result.Refinery;
+
+        if (account.IsConnected)
+        {
+            TrySendToBackend(account, account.RefineryAutoEnabled
+                ? new
+                {
+                    action = "refinery_start",
+                    account = account.CapturePath,
+                    mode = DefaultRefineryMode
+                }
+                : new
+                {
+                    action = "refinery_stop",
+                    account = account.CapturePath
+                });
+        }
+
+        if (result.CustomServer)
+        {
+            if (TryNormalizeServerHost(account.CustomServerHost, out var host))
+            {
+                account.CustomServerHost = host;
+                account.UseCustomServer = true;
+            }
+            else
+            {
+                account.UseCustomServer = false;
+                SetStatus(Localize("Set a valid Custom Server host and port before enabling it.",
+                    "قبل از فعال کردن Custom Server، میزبان و پورت معتبر تنظیم کن."), "warn");
+            }
+        }
+        else
+        {
+            account.UseCustomServer = false;
+        }
+
+        account.PersistCustomServer();
+        UpdateControls();
+    }
+
     private void AccountStats_Click(object? sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: AccountSession account })
@@ -711,10 +830,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            // The saved list is a template and is stored disabled: whether
-            // it runs is decided solely by the toolbar Start AutoFarm
-            // toggle, re-applied below for this session only.
-            account.AutoFarm.Enabled = false;
+            // Preserve the desired per-account enabled state. The plan store
+            // must not reset it to false every time the user saves an army list.
             _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
             account.FarmPlanSaved = account.FarmHasCompleteSlot;
             account.RefreshFarmChip();
@@ -944,9 +1061,6 @@ public partial class MainWindow : Window
         account.AllianceHelpState = "off";
         account.AllianceHelpPendingCount = 0;
         account.AllianceHelpErrorCode = 0;
-        account.GuildKnown = false;
-        account.InGuild = false;
-        account.GuildName = string.Empty;
         account.ResetBountyTickets();
         account.ResetPlayerBase();
         account.ResetBag();
@@ -989,6 +1103,39 @@ public partial class MainWindow : Window
         RefreshUi();
     }
 
+    private void AccountCustomServerToggle_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch { Tag: AccountSession account })
+            return;
+
+        account.PersistCustomServer();
+        Dispatcher.UIThread.Post(() =>
+        {
+            UpdateControls();
+            UpdateStatusLine();
+        }, DispatcherPriority.Background);
+    }
+
+    private void AccountBountyToggle_Changed(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch { Tag: AccountSession account, IsChecked: var enabled })
+            return;
+        if (!account.IsConnected)
+        {
+            account.BountyMode = "off";
+            Dispatcher.UIThread.Post(UpdateControls, DispatcherPriority.Background);
+            return;
+        }
+
+        account.BountyAutoEnabled = enabled == true;
+        TrySendToBackend(account, new
+        {
+            action = "bounty_auto",
+            account = account.CapturePath,
+            enabled
+        });
+    }
+
     private async Task<bool> ConnectAccountAsync(AccountSession account, string? customServerHost = null)
     {
         if (account.IsConnected)
@@ -1022,9 +1169,15 @@ public partial class MainWindow : Window
                 // backend account object survives a disconnect.
                 TrySendToBackend(account, new
                 {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode = account.AllianceHelpMode
+                });
+                TrySendToBackend(account, new
+                {
                     action = "bounty_auto",
                     account = account.CapturePath,
-                    enabled = _autoBountyEnabled
+                    enabled = account.BountyAutoEnabled
                 });
             }
 
@@ -1075,18 +1228,86 @@ public partial class MainWindow : Window
     /// <summary>The title the window currently shows.</summary>
     internal string HeaderTitleText => HeaderTitle.Text ?? string.Empty;
 
+    private void AccountSelectionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(AccountSession.IsSelected))
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            UpdateControls();
+            UpdateConnectionStatus();
+            UpdateStatusLine();
+        }, DispatcherPriority.Background);
+    }
+
+    private IReadOnlyList<AccountSession> GetSelectedOrAllAccounts()
+    {
+        var selected = _accounts.Where(account => account.IsSelected).ToArray();
+        return selected.Length > 0 ? selected : _accounts.ToArray();
+    }
+
+    private IReadOnlyList<AccountSession> GetSelectedAccounts() =>
+        _accounts.Where(account => account.IsSelected).ToArray();
+
     private void UpdateAccountCards()
     {
+        RefreshAllianceFilters();
+        UpdateVisibleAccounts();
+
         EmptyAccountsHint.IsVisible = _accounts.Count == 0;
+    }
+
+    private void UpdateVisibleAccounts()
+    {
+        _workspaceService.ReconcileVisibleAccounts(_workspace);
+    }
+
+    private void RefreshAllianceFilters()
+    {
+        if (AccountTree is not null)
+            AccountTree.SelectionChanged -= AccountTree_SelectionChanged;
+
+        if (AccountTree is not null)
+            AccountTree.ItemsSource = null;
+
+        _workspaceService.ReconcileSidebarRows(_workspace);
+
+        if (AccountTree is not null)
+        {
+            AccountTree.ItemsSource = _accountGroups;
+
+            var selectedRow = _accountGroups.FirstOrDefault(row =>
+                row.IsAlliance
+                    ? string.Equals(row.Key, _selectedSidebarKey, StringComparison.OrdinalIgnoreCase)
+                      && string.Equals(row.GroupKey, _groupFilter, StringComparison.OrdinalIgnoreCase)
+                    : string.Equals(row.Key, _selectedSidebarKey, StringComparison.OrdinalIgnoreCase));
+            if (selectedRow is not null)
+                AccountTree.SelectedItem = selectedRow;
+        }
+
+        if (AccountTree is not null)
+            AccountTree.SelectionChanged += AccountTree_SelectionChanged;
+    }
+
+    private void AccountTree_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (AccountTree.SelectedItem is not SidebarFilterRow row)
+            return;
+
+        _workspaceService.ApplySidebarSelection(_workspace, row);
+        RefreshAllianceFilters();
+        UpdateVisibleAccounts();
+
+        UpdateControls();
+        UpdateConnectionStatus();
+        UpdateStatusLine();
     }
 
     /// <summary>Repaints every part of the window that depends on account state.</summary>
     internal void RefreshUi()
     {
-        UpdateAccountCards();
-        UpdateControls();
-        UpdateConnectionStatus();
-        UpdateStatusLine();
+        if (!_uiRefreshTimer.IsEnabled)
+            _uiRefreshTimer.Start();
     }
 
     // ---- language ---------------------------------------------------------
@@ -1106,8 +1327,6 @@ public partial class MainWindow : Window
         var arrow = persian ? "←" : "→";
         TelegramArrow.Text = arrow;
         YouTubeArrow.Text = arrow;
-        // The status line was localized when it was set; recompute it in the
-        // new language instead of showing the old language's text.
         _statusMessage = string.Empty;
         RefreshUi();
     }
@@ -1183,7 +1402,6 @@ public partial class MainWindow : Window
                 return;
         }
 
-        BuildCaptureButton.IsEnabled = false;
         try
         {
             AddLog(Localize("Decoding network capture; token values will not be printed.",
@@ -1200,39 +1418,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            BuildCaptureButton.IsEnabled = true;
         }
-    }
-
-    private void DirectLogin_Click(object? sender, RoutedEventArgs e) => OpenDirectLogin(null);
-
-    private async void OpenDirectLogin(AccountSession? account)
-    {
-        var context = DirectLogin.CreateContext(account?.CapturePath ?? string.Empty);
-        var window = new GpcDirectLoginWindow(context,
-            (message, level) => AddLog(message, level));
-        await window.ShowDialog(this);
-        if (window.Result is null)
-            return;
-
-        if (account is null)
-        {
-            try
-            {
-                AddAccountFile(window.Result.CapturePath, persist: true, randomizeDeviceId: false);
-                account = _accounts.FirstOrDefault(candidate =>
-                    string.Equals(candidate.CapturePath, window.Result.CapturePath, StringComparison.OrdinalIgnoreCase));
-            }
-            catch (Exception ex)
-            {
-                AddLog(Localize($"Direct login succeeded, but the account could not be added: {ex.Message}",
-                    $"ورود مستقیم موفق بود، اما اکانت اضافه نشد: {ex.Message}"), "error");
-                return;
-            }
-        }
-
-        SetStatus(Localize($"Direct login completed for {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)}.",
-            $"ورود مستقیم برای {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)} تکمیل شد."), "success");
     }
 
     private async void ImportAccount_Click(object? sender, RoutedEventArgs e)
@@ -1298,13 +1484,14 @@ public partial class MainWindow : Window
                 $"یک GameServer Device ID تصادفی و یکتا به {Path.GetFileName(path)} اختصاص داده شد."));
         }
 
-        var account = new AccountSession(path);
+        var account = new AccountSession(path)
+        {
+            IsSelected = true
+        };
         if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
         {
-            // Legacy plans were stored enabled; under the new model a
-            // stored list is a ready template — running is decided by the
-            // toolbar Start AutoFarm toggle, never by the file alone.
-            account.AutoFarm.Enabled = false;
+            if (account.AutoFarm.Enabled)
+                _autoFarmEnabled = true;
             account.FarmPlanSaved = account.FarmHasCompleteSlot;
             account.RefreshFarmChip();
             AddLog(Localize(
@@ -1313,6 +1500,7 @@ public partial class MainWindow : Window
                 "info");
         }
 
+        account.PropertyChanged += AccountSelectionChanged;
         _accounts.Add(account);
         if (persist)
         {
@@ -1451,14 +1639,15 @@ public partial class MainWindow : Window
     {
         var busy = _bulkConnectRunning || _guildActionRunning || _disconnectAllRunning
                    || _accounts.Any(account => account.IsConnecting);
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
-        var connectingCount = _accounts.Count(account => account.IsConnecting);
+        var actionAccounts = GetSelectedOrAllAccounts();
+        var connectedAccounts = actionAccounts.Where(account => account.IsConnected).ToArray();
+        var connectingCount = actionAccounts.Count(account => account.IsConnecting);
 
         ConnectButton.Content = Localizer.Instance[
             _bulkConnectRunning ? "ConnectAllBusy" : "ConnectAll"];
-        ConnectButton.IsEnabled = _accounts.Count > 0
+        ConnectButton.IsEnabled = actionAccounts.Count > 0
                                   && !busy
-                                  && _accounts.Any(account => !account.IsConnected);
+                                  && actionAccounts.Any(account => !account.IsConnected);
 
         DisconnectAll.Content = Localizer.Instance[
             _disconnectAllRunning ? "DisconnectAllBusy" : "DisconnectAll"];
@@ -1468,50 +1657,50 @@ public partial class MainWindow : Window
         JoinAlliance.IsEnabled = connectedAccounts.Length > 0
                                         && !busy
                                         && !string.IsNullOrWhiteSpace(AllianceNameTextBox.Text);
+        var selectedAccounts = GetSelectedAccounts();
+        SelectionMenuItem.IsEnabled = selectedAccounts.Count > 0;
+        var hasConnectedSelectedAccount = selectedAccounts
+            .Any(account => account.IsConnected);
+        JoinSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
+        LeaveSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
         AllianceNameTextBox.IsEnabled = !busy;
 
         var hasConnectingAccounts = _bulkConnectRunning || _disconnectAllRunning
                                     || _accounts.Any(account => account.IsConnecting);
-        CustomServerHostTextBox.IsEnabled = !_customServerEnabled && !hasConnectingAccounts;
+        var targets = GetSelectedOrAllAccounts();
+        CustomServerHostTextBox.IsEnabled = !hasConnectingAccounts;
+        var hasValidCustomServer = TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out _);
         CustomServerButton.IsEnabled = !hasConnectingAccounts
-                                       && (_customServerEnabled || !string.IsNullOrWhiteSpace(CustomServerHostTextBox.Text));
-        CustomServerButton.Content = Localizer.Instance[
-            _customServerEnabled ? "UsingCustomServer" : "UseCustomServer"];
-        CustomServerButton.Background = _customServerEnabled
-            ? FindBrush("AccentLightBrush")
-            : FindBrush("SurfaceBrush");
-        CustomServerButton.Foreground = _customServerEnabled
-            ? FindBrush("AccentLightTextBrush")
-            : FindBrush("InkBrush");
-        CustomServerButton.BorderBrush = _customServerEnabled
-            ? FindBrush("AccentBrush")
-            : FindBrush("LineStrongBrush");
-
-        AutoBountyButton.IsEnabled = _accounts.Count > 0;
-        AutoBountyButton.Classes.Set("active", _autoBountyEnabled);
-        AutoBountyButton.Content = Localizer.Instance[
-            _autoBountyEnabled ? "AutoBountyOn" : "AutoBounty"];
-
-        AutoRefineryButton.IsEnabled = _accounts.Count > 0;
-        AutoRefineryButton.Classes.Set("active", _autoRefineryEnabled);
-        AutoRefineryButton.Content = Localizer.Instance[
-            _autoRefineryEnabled ? "AutoRefineryOn" : "AutoRefinery"];
-
-        StartAutoFarmButton.IsEnabled = _accounts.Count > 0;
-        StartAutoFarmButton.Classes.Set("active", _autoFarmEnabled);
-        StartAutoFarmButton.Content = Localizer.Instance[
-            _autoFarmEnabled ? "StartAutoFarmOn" : "StartAutoFarm"];
+                                       && targets.Count > 0
+                                       && hasValidCustomServer;
+        DisableCustomServerButton.IsEnabled = !hasConnectingAccounts && targets.Count > 0;
+        CustomServerButton.Content = Localizer.Instance["UseCustomServer"];
+        DisableCustomServerButton.Content = Localizer.Instance["DisableCustomServer"];
 
         var total = _accounts.Count;
-        ConnectionSummary.Text = total == 0
-            ? Localize("No accounts yet", "هنوز اکانتی نیست")
-            : Localize($"{total} accounts · {connectedAccounts.Length} online",
-                $"{total} اکانت · {connectedAccounts.Length} متصل");
+        var selectedCount = _accounts.Count(account => account.IsSelected);
+        var scopedCount = actionAccounts.Count;
 
-        AccountsSummary.Text = total == 0
-            ? string.Empty
-            : Localizer.Instance.Format("AccountsSummary", total, connectedAccounts.Length,
+        ConnectionSummary.Text = scopedCount == 0
+            ? Localize("No accounts in scope", "اکانتی در محدوده نیست")
+            : selectedCount > 0
+                ? Localize($"{selectedCount} selected · {connectedAccounts.Length} online",
+                    $"{selectedCount} انتخاب‌شده · {connectedAccounts.Length} متصل")
+                : Localize($"{scopedCount} in scope · {connectedAccounts.Length} online",
+                    $"{scopedCount} در محدوده · {connectedAccounts.Length} متصل");
+
+        if (total == 0)
+        {
+            AccountsSummary.Text = string.Empty;
+        }
+        else
+        {
+            var summary = Localizer.Instance.Format("AccountsSummary", total, connectedAccounts.Length,
                 connectingCount, total - connectedAccounts.Length - connectingCount);
+            AccountsSummary.Text = selectedCount > 0
+                ? summary + Localize($" · {selectedCount} selected", $" · {selectedCount} انتخاب‌شده")
+                : summary + Localize(" · 0 selected", " · 0 انتخاب‌شده");
+        }
     }
 
     private void UpdateStatusLine()
@@ -1538,14 +1727,11 @@ public partial class MainWindow : Window
         }
 
         var connected = _accounts.Count(account => account.IsConnected);
-        StatusLine.Text = _customServerEnabled
-            ? Localize($"New connections use {_customServerHost}; every account keeps its own port.",
-                $"اتصال‌های جدید از {_customServerHost} استفاده می‌کنند و پورت هر اکانت حفظ می‌شود.")
-            : connected == 0
-                ? Localize("Ready. Connect the accounts when you want to start.",
-                    "آماده. برای شروع اکانت‌ها را وصل کن.")
-                : Localize($"{connected} of {_accounts.Count} accounts are online.",
-                    $"{connected} اکانت از {_accounts.Count} اکانت متصل است.");
+        StatusLine.Text = connected == 0
+            ? Localize("Ready. Connect the accounts when you want to start.",
+                "آماده. برای شروع اکانت‌ها را وصل کن.")
+            : Localize($"{connected} of {_accounts.Count} accounts are online.",
+                $"{connected} اکانت از {_accounts.Count} اکانت متصل است.");
     }
 
     /// <summary>Shows a message in the status line of the control panel.</summary>
@@ -1561,27 +1747,42 @@ public partial class MainWindow : Window
             ? brush
             : Brushes.Transparent;
 
-    private string? GetCustomServerHostForConnection() =>
-        _customServerEnabled ? _customServerHost : null;
-
     private static bool TryNormalizeServerHost(string value, out string host)
     {
-        host = value.Trim();
-        if (host.Length >= 2 && host[0] == '[' && host[^1] == ']')
-            host = host[1..^1];
-        if (IPAddress.TryParse(host, out var address))
+        host = string.Empty;
+        try
         {
-            host = address.ToString();
+            host = BackendService.NormalizeCustomServerHost(value);
             return true;
         }
-
-        return !host.Contains(':') && Uri.CheckHostName(host) == UriHostNameType.Dns;
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     private void CustomServerHost_TextChanged(object? sender, TextChangedEventArgs e)
     {
-        if (!_customServerEnabled)
-            UpdateControls();
+        var text = CustomServerHostTextBox.Text?.Trim() ?? string.Empty;
+        if (text.Length == 0)
+        {
+            CustomServerHostTextBox.BorderBrush = FindBrush("LineStrongBrush");
+            ToolTip.SetTip(CustomServerHostTextBox, Localizer.Instance["CustomServerTip"]);
+        }
+        else if (TryNormalizeServerHost(text, out _))
+        {
+            CustomServerHostTextBox.BorderBrush = FindBrush("AccentBrush");
+            ToolTip.SetTip(CustomServerHostTextBox, Localizer.Instance["CustomServerTip"]);
+        }
+        else
+        {
+            CustomServerHostTextBox.BorderBrush = FindBrush("DangerLineBrush");
+            ToolTip.SetTip(CustomServerHostTextBox,
+                Localize("Invalid: use a hostname, IP, or IP:port.",
+                    "Non valido: usa un hostname, IP o IP:porta."));
+        }
+
+        UpdateControls();
     }
 
     /// <summary>
@@ -1678,29 +1879,33 @@ public partial class MainWindow : Window
 
     private void AutoBounty_Click(object? sender, RoutedEventArgs e)
     {
-        _autoBountyEnabled = !_autoBountyEnabled;
-        var targets = _accounts.Where(account => account.IsConnected).ToArray();
+        var targets = GetSelectedOrAllAccounts();
+        var enabled = targets.Any(account => !account.BountyAutoEnabled);
         foreach (var account in targets)
         {
-            TrySendToBackend(account, new
+            account.BountyAutoEnabled = enabled;
+            if (account.IsConnected)
             {
-                action = "bounty_auto",
-                account = account.CapturePath,
-                enabled = _autoBountyEnabled
-            });
+                TrySendToBackend(account, new
+                {
+                    action = "bounty_auto",
+                    account = account.CapturePath,
+                    enabled
+                });
+            }
         }
 
-        if (_autoBountyEnabled)
+        if (enabled)
         {
-            var message = targets.Length == 0
+            var message = targets.Count == 0
                 ? Localize(
                     "Bounty auto start is on; it will begin when accounts connect. Each match uses 1 troop and 1 hero.",
                     "شروع خودکار بازی Bounty روشن است؛ با اتصال اکانت‌ها آغاز می‌شود. هر بازی با ۱ نیرو و ۱ قهرمان انجام می‌شود.")
                 : Localize(
-                    $"Bounty auto start enabled for {targets.Length} connected account(s); each match uses 1 troop and 1 hero.",
-                    $"شروع خودکار Bounty برای {targets.Length} اکانت متصل فعال شد؛ هر بازی با ۱ نیرو و ۱ قهرمان انجام می‌شود.");
-            SetStatus(message, targets.Length == 0 ? "warn" : "success");
-            AddLog(message, targets.Length == 0 ? "warn" : "success");
+                    $"Bounty auto start enabled for {targets.Count} selected account(s); each match uses 1 troop and 1 hero.",
+                    $"شروع خودکار Bounty برای {targets.Count} اکانت انتخاب‌شده فعال شد؛ هر بازی با ۱ نیرو و ۱ قهرمان انجام می‌شود.");
+            SetStatus(message, targets.Count == 0 ? "warn" : "success");
+            AddLog(message, targets.Count == 0 ? "warn" : "success");
         }
         else
         {
@@ -1715,9 +1920,12 @@ public partial class MainWindow : Window
 
     private void AutoRefinery_Click(object? sender, RoutedEventArgs e)
     {
-        _autoRefineryEnabled = !_autoRefineryEnabled;
+        var targets = GetSelectedOrAllAccounts();
+        var enabled = targets.Any(account => !account.RefineryAutoEnabled);
+        foreach (var account in targets)
+            account.RefineryAutoEnabled = enabled;
 
-        if (_autoRefineryEnabled)
+        if (enabled)
         {
             // One switch for the fleet: every connected account whose card
             // shows the green Refinery chip (the building stands in its
@@ -1725,8 +1933,8 @@ public partial class MainWindow : Window
             // Accounts that connect or report their building later are
             // picked up by StartRefineryAutomation from the
             // refinery_building event while the toggle stays on.
-            var targets = _accounts.Where(account => account.IsConnected && account.HasRefinery).ToArray();
-            var sent = targets.Count(StartRefineryAutomation);
+            var eligibleTargets = GetSelectedOrAllAccounts().Where(account => account.IsConnected && account.HasRefinery).ToArray();
+            var sent = eligibleTargets.Count(StartRefineryAutomation);
 
             var message = sent == 0
                 ? Localize(
@@ -1740,8 +1948,8 @@ public partial class MainWindow : Window
         }
         else
         {
-            var targets = _accounts.Where(account => account.IsConnected && account.RefineryEnabled).ToArray();
-            foreach (var account in targets)
+            var runningTargets = GetSelectedOrAllAccounts().Where(account => account.IsConnected && account.RefineryEnabled).ToArray();
+            foreach (var account in runningTargets)
             {
                 TrySendToBackend(account, new
                 {
@@ -1762,10 +1970,9 @@ public partial class MainWindow : Window
     /// <summary>Starts this account's saved army list when the toolbar toggle is on and the card chip is green.</summary>
     private bool StartAutoFarmFor(AccountSession account)
     {
-        if (!_autoFarmEnabled || !account.IsConnected || !account.FarmReady || account.FarmRunning)
+        if (!account.AutoFarm.Enabled || !account.IsConnected || !account.FarmReady || account.FarmRunning)
             return false;
 
-        account.AutoFarm.Enabled = true;
         SendAutoFarmPlan(account);
         return true;
     }
@@ -1809,40 +2016,354 @@ public partial class MainWindow : Window
 
     private void CustomServer_Click(object? sender, RoutedEventArgs e)
     {
-        if (_customServerEnabled)
+        if (!TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out var host))
         {
-            _customServerEnabled = false;
-            _customServerHost = null;
-            SetStatus(Localize(
-                "Custom server is off. New connections will use each account's normal server route.",
-                "سرور سفارشی خاموش شد؛ اتصال‌های جدید از مسیر عادی هر اکانت استفاده می‌کنند."));
-            AddLog(Localize("Custom server override disabled for new connections.",
-                "تغییر سرور برای اتصال‌های جدید غیرفعال شد."));
-        }
-        else
-        {
-            if (!TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out var host))
-            {
-                SetStatus(Localize(
-                    "Enter a valid hostname or IP address first. Do not include a port.",
-                    "ابتدا نام میزبان یا IP معتبر را وارد کن؛ پورت را وارد نکن."), "warn");
-                AddLog(StatusLine.Text ?? string.Empty, "warn");
-                CustomServerHostTextBox.Focus();
-                return;
-            }
-
-            _customServerHost = host;
-            _customServerEnabled = true;
-            var connectedCount = _accounts.Count(account => account.IsConnected);
-            SetStatus(Localize(
-                $"Using {host} for new connections; each account keeps its JSON port. Disconnect {connectedCount} already-connected account(s) and reconnect them to switch.",
-                $"برای اتصال‌های جدید از {host} استفاده می‌شود و پورت JSON هر اکانت حفظ می‌شود. برای تغییر {connectedCount} اکانت متصل، آن‌ها را قطع و دوباره وصل کن."), "warn");
-            AddLog(Localize("Custom server enabled for new connections; each account's JSON port will be kept.",
-                "سرور سفارشی برای اتصال‌های جدید فعال شد؛ پورت JSON هر اکانت حفظ می‌شود."));
+            SetStatus(Localize("Enter a valid hostname or IP with a port (for example 192.168.1.10:443).",
+                "یک میزبان یا IP معتبر همراه با پورت وارد کن (مثلاً 192.168.1.10:443)."), "warn");
+            CustomServerHostTextBox.Focus();
+            return;
         }
 
+        var targets = GetSelectedOrAllAccounts();
+        foreach (var account in targets)
+        {
+            account.CustomServerHost = host;
+            account.UseCustomServer = true;
+            account.PersistCustomServer();
+        }
+
+        SetStatus(Localize($"Custom server enabled for {targets.Count} selected account(s): {host}",
+            $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده فعال شد: {host}"), "success");
         UpdateControls();
     }
+
+    private void DisableCustomServer_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        foreach (var account in targets)
+        {
+            account.UseCustomServer = false;
+            account.PersistCustomServer();
+        }
+
+        SetStatus(Localize($"Custom server disabled for {targets.Count} selected account(s).",
+            $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده غیرفعال شد."));
+        UpdateControls();
+    }
+
+    private void SelectAllAccountsMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        foreach (var account in _accounts)
+            account.IsSelected = true;
+        UpdateControls();
+        UpdateConnectionStatus();
+    }
+
+    private void DeselectAllAccountsMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        foreach (var account in _accounts)
+            account.IsSelected = false;
+        UpdateControls();
+        UpdateConnectionStatus();
+    }
+
+    private void InvertAccountSelectionMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        foreach (var account in _accounts)
+            account.IsSelected = !account.IsSelected;
+        UpdateControls();
+        UpdateConnectionStatus();
+    }
+
+    private void DirectLogin_Click(object? sender, RoutedEventArgs e) => OpenDirectLogin(null);
+
+    private async void OpenDirectLogin(AccountSession? account)
+    {
+        var context = DirectLogin.CreateContext(account?.CapturePath ?? string.Empty);
+        var window = new GpcDirectLoginWindow(context,
+            (message, level) => AddLog(message, level));
+        await window.ShowDialog(this);
+        if (window.Result is null)
+            return;
+
+        if (account is null)
+        {
+            try
+            {
+                AddAccountFile(window.Result.CapturePath, persist: true, randomizeDeviceId: false);
+                account = _accounts.FirstOrDefault(candidate =>
+                    string.Equals(candidate.CapturePath, window.Result.CapturePath, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (Exception ex)
+            {
+                AddLog(Localize($"Direct login succeeded, but the account could not be added: {ex.Message}",
+                    $"ورود مستقیم موفق بود، اما اکانت اضافه نشد: {ex.Message}"), "error");
+                return;
+            }
+        }
+
+        if (account is not null)
+        {
+            account.MarkLoginValid();
+            account.PersistLoginStatus();
+        }
+
+        RefreshUi();
+        AddLog(Localize($"Direct login completed for {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)}.",
+            $"ورود مستقیم برای {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)} تکمیل شد."), "success");
+    }
+
+    private void SetSelectedHelpMode(string mode)
+    {
+        var targets = GetSelectedAccounts();
+        foreach (var account in targets)
+        {
+            account.AllianceHelpMode = mode;
+            if (account.IsConnected)
+            {
+                TrySendToBackend(account, new
+                {
+                    action = "alliance_help_mode",
+                    account = account.CapturePath,
+                    mode
+                });
+            }
+        }
+
+        SetStatus(Localize($"Help speed set to {HelpModeLabel(mode).English} for {targets.Count} selected account(s).",
+            $"سرعت کمک برای {targets.Count} اکانت انتخاب‌شده روی {HelpModeLabel(mode).Persian} تنظیم شد."), "success");
+    }
+
+    private void HelpHumanSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("human");
+    private void HelpFastSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("fast");
+    private void HelpInstantSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("instant");
+    private void HelpDisabledSelected_Click(object? sender, RoutedEventArgs e) => SetSelectedHelpMode("disabled");
+
+    private void SetSelectedAutoFarm(bool enabled)
+    {
+        var targets = GetSelectedAccounts();
+        foreach (var account in targets)
+        {
+            account.AutoFarm.Enabled = enabled;
+            _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
+            if (account.IsConnected)
+                SendAutoFarmPlan(account);
+        }
+
+        SetStatus(Localize($"Auto Farm {(enabled ? "enabled" : "disabled")} for {targets.Count} selected account(s).",
+            $"فارم خودکار برای {targets.Count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."), enabled ? "success" : "info");
+    }
+
+    private void SetSelectedAutoRefinery(bool enabled)
+    {
+        var targets = GetSelectedAccounts();
+        foreach (var account in targets)
+        {
+            account.RefineryAutoEnabled = enabled;
+            if (!account.IsConnected)
+                continue;
+
+            TrySendToBackend(account, enabled
+                ? new
+                {
+                    action = "refinery_start",
+                    account = account.CapturePath,
+                    mode = DefaultRefineryMode
+                }
+                : new
+                {
+                    action = "refinery_stop",
+                    account = account.CapturePath
+                });
+        }
+
+        SetStatus(Localize($"Auto Refinery {(enabled ? "enabled" : "disabled")} for {targets.Count} selected account(s).",
+            $"Refinery خودکار برای {targets.Count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."),
+            enabled ? "success" : "info");
+        UpdateControls();
+    }
+
+    private void EnableAutoRefineryMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoRefinery(true);
+    private void DisableAutoRefineryMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoRefinery(false);
+
+    private void EnableAutoFarmMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoFarm(true);
+    private void DisableAutoFarmMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoFarm(false);
+
+    private void SetSelectedAutoCollect(bool enabled)
+    {
+        OnAutoCollectRewardsApply(enabled);
+        var count = GetSelectedAccounts().Count;
+        SetStatus(Localize($"Auto Collect Rewards {(enabled ? "enabled" : "disabled")} for {count} selected account(s).",
+            $"جمع‌آوری خودکار جوایز برای {count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."), enabled ? "success" : "info");
+    }
+
+    private void EnableAutoCollectMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoCollect(true);
+    private void DisableAutoCollectMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoCollect(false);
+
+    private void SetSelectedAllianceTechnology(bool enabled)
+    {
+        OnAllianceTechnologyApply(enabled);
+        var count = GetSelectedAccounts().Count;
+        SetStatus(Localize($"Alliance Technology {(enabled ? "enabled" : "disabled")} for {count} selected account(s).",
+            $"تکنولوژی اتحاد برای {count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."), enabled ? "success" : "info");
+    }
+
+    private void EnableAllianceTechMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAllianceTechnology(true);
+    private void DisableAllianceTechMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAllianceTechnology(false);
+
+    private async void NewAccountMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var dialog = new NewAccountDialog();
+        var result = await dialog.ShowDialog<string>(this);
+        switch (result)
+        {
+            case "build_capture":
+                BuildCapture_Click(null, new RoutedEventArgs());
+                break;
+            case "import":
+                ImportAccount_Click(null, new RoutedEventArgs());
+                break;
+            case "direct_login":
+                OpenDirectLogin(null);
+                break;
+        }
+    }
+
+    private async void AssignSelectedMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        if (targets.Count == 0)
+        {
+            SetStatus(Localize("Select one or more accounts first.", "ابتدا یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        var dialog = InputDialog.Create("Assign Account Group", "Group name", "Group name");
+        var groupName = await dialog.ShowDialog<string>(this);
+        if (string.IsNullOrWhiteSpace(groupName))
+            return;
+
+        foreach (var account in targets)
+        {
+            account.AccountGroup = groupName.Trim();
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        SetStatus(Localize($"Assigned {targets.Count} account(s) to group \"{groupName.Trim()}\".",
+            $"{targets.Count} اکانت به گروه «{groupName.Trim()}» اختصاص یافت."), "success");
+    }
+
+    private void RemoveSelectedGroupMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        if (targets.Count == 0)
+        {
+            SetStatus(Localize("Select one or more accounts first.", "ابتدا یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        foreach (var account in targets)
+        {
+            account.AccountGroup = string.Empty;
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        SetStatus(Localize($"Removed {targets.Count} account(s) from their groups.",
+            $"{targets.Count} اکانت از گروه خود حذف شدند."), "success");
+    }
+
+    private async void JoinSelectedMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_guildActionRunning || _bulkConnectRunning || _disconnectAllRunning ||
+            _accounts.Any(account => account.IsConnecting))
+            return;
+
+        var targets = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
+        if (targets.Length == 0)
+        {
+            SetStatus(Localize("Select one or more connected accounts first.", "ابتدا یک یا چند اکانت متصل را انتخاب کن."), "warn");
+            return;
+        }
+
+        var dialog = InputDialog.Create("Join Alliance", "Alliance TAG or name", "_CC or [_CC]Name");
+        var guildName = await dialog.ShowDialog<string>(this);
+        if (string.IsNullOrWhiteSpace(guildName))
+            return;
+
+        await RunGuildActionAsync(targets, "join_by_name", guildName.Trim());
+    }
+
+    private void LeaveSelectedMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not null)
+            LeaveAlliance_Click(sender, e);
+    }
+
+    private async void EnableCustomServerMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        var targets = GetSelectedAccounts();
+        if (targets.Count == 0)
+        {
+            SetStatus(Localize("Select one or more accounts first.", "ابتدا یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        var dialog = InputDialog.Create("Custom Login Server", "Host and port", "example.com:443");
+        dialog.SetValidation(
+            value => TryNormalizeServerHost(value, out _),
+            _ => Localize("Enter a valid IP or hostname with port, for example 192.168.1.10:443.",
+                "یک IP یا hostname معتبر همراه با پورت وارد کن، مثلاً 192.168.1.10:443."));
+        var value = await dialog.ShowDialog<string>(this);
+        if (!TryNormalizeServerHost(value ?? string.Empty, out var host))
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                SetStatus(Localize("Enter a valid IP or hostname with port.", "یک IP یا hostname معتبر همراه با پورت وارد کن."), "warn");
+            return;
+        }
+
+        foreach (var account in targets)
+        {
+            account.CustomServerHost = host;
+            account.UseCustomServer = true;
+            account.PersistCustomServer();
+        }
+
+        SetStatus(Localize($"Custom server enabled for {targets.Count} selected account(s): {host}",
+            $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده فعال شد: {host}"), "success");
+    }
+
+    private void DisableCustomServerMenu_Click(object? sender, RoutedEventArgs e)
+    {
+        DisableCustomServer_Click(sender, e);
+    }
+
+    private void SetSelectedAutoBounty(bool enabled)
+    {
+        var targets = GetSelectedAccounts();
+        foreach (var account in targets)
+        {
+            account.BountyAutoEnabled = enabled;
+            if (account.IsConnected)
+            {
+                TrySendToBackend(account, new
+                {
+                    action = "bounty_auto",
+                    account = account.CapturePath,
+                    enabled
+                });
+            }
+        }
+
+        SetStatus(Localize($"Auto Start Bounty Game {(enabled ? "enabled" : "disabled")} for {targets.Count} selected account(s).",
+            $"شروع خودکار Bounty Game برای {targets.Count} اکانت انتخاب‌شده {(enabled ? "فعال" : "غیرفعال")} شد."),
+            enabled ? "success" : "info");
+        UpdateControls();
+    }
+
+    private void EnableAutoBountyMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoBounty(true);
+    private void DisableAutoBountyMenu_Click(object? sender, RoutedEventArgs e) => SetSelectedAutoBounty(false);
 
     // ---- bulk actions ------------------------------------------------------
 
@@ -1859,7 +2380,7 @@ public partial class MainWindow : Window
 
         if (_accounts.Any(account => account.IsConnecting))
             return;
-        var pending = _accounts.Where(account => !account.IsConnected).ToArray();
+        var pending = GetSelectedAccounts().Where(account => !account.IsConnected).ToArray();
         if (pending.Length == 0)
         {
             AddLog(Localize("All accounts are already connected.",
@@ -1867,14 +2388,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        _bulkConnectRunning = true;
         AccountCards.IsEnabled = false;
         RefreshUi();
-        var customServerHost = GetCustomServerHostForConnection();
         try
         {
             foreach (var account in pending)
             {
+                var customServerHost = account.UseCustomServer && !string.IsNullOrWhiteSpace(account.CustomServerHost)
+                    ? account.CustomServerHost
+                    : null;
+
                 SetStatus(Localize($"Connecting {account.Name} ({_accounts.Count(a => a.IsConnected)}/{pending.Length})…",
                     $"در حال اتصال {account.Name} ({_accounts.Count(a => a.IsConnected)}/{pending.Length})…"));
                 await ConnectAccountAsync(account, customServerHost);
@@ -1892,7 +2415,7 @@ public partial class MainWindow : Window
     {
         if (_bulkConnectRunning || _guildActionRunning || _disconnectAllRunning)
             return;
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
         {
             AddLog(Localize("No connected accounts to disconnect.",
@@ -1939,18 +2462,21 @@ public partial class MainWindow : Window
 
     private void EnableAllianceHelpForConnectedAccounts()
     {
-        if (_helpMode == "disabled")
+        var disabledAccounts = _accounts
+            .Where(account => account.IsConnected && account.AllianceHelpMode == "disabled")
+            .ToArray();
+        if (disabledAccounts.Length > 0)
         {
             // Still propagate the disabled choice: the backend account object
             // survives disconnects, so a mode picked while offline must reach
             // it on the next connect instead of leaving a stale pacing mode.
-            foreach (var account in _accounts.Where(account => account.IsConnected).ToArray())
+            foreach (var account in disabledAccounts)
             {
                 TrySendToBackend(account, new
                 {
                     action = "alliance_help_mode",
                     account = account.CapturePath,
-                    mode = _helpMode
+                    mode = account.AllianceHelpMode
                 });
             }
 
@@ -1976,7 +2502,7 @@ public partial class MainWindow : Window
             {
                 action = "alliance_help_mode",
                 account = account.CapturePath,
-                mode = _helpMode
+                mode = account.AllianceHelpMode
             });
             if (modeSent && TrySendToBackend(account, new
                 {
@@ -2004,58 +2530,9 @@ public partial class MainWindow : Window
 
     private void HelpMode_Checked(object? sender, RoutedEventArgs e)
     {
-        // The initial IsChecked=True of the human button also fires this on
-        // window start; the guard keeps that from talking to the backend.
-        if (sender is not RadioButton { Tag: string mode } || mode == _helpMode)
+        if (sender is not RadioButton { Tag: string mode })
             return;
-        var wasDisabled = _helpMode == "disabled";
-        _helpMode = mode;
-
-        var (english, persian) = HelpModeLabel(mode);
-        var isDisabled = mode == "disabled";
-        AddLog(isDisabled
-            ? Localize("Alliance Auto Help disabled for connected accounts.",
-                "کمک خودکار اتحاد برای اکانت‌های متصل غیرفعال شد.")
-            : wasDisabled
-                ? Localize($"Alliance Auto Help resumed at {english} speed.",
-                    $"کمک خودکار اتحاد با سرعت {persian} دوباره فعال شد.")
-                : Localize($"Alliance help speed set to {english} for connected accounts.",
-                    $"سرعت کمک اتحاد برای اکانت‌های متصل روی {persian} تنظیم شد."),
-            isDisabled ? "success" : "info");
-
-        var failed = 0;
-        var connected = 0;
-        foreach (var account in _accounts.Where(a => a.IsConnected))
-        {
-            connected++;
-            var modeSent = TrySendToBackend(account, new
-                {
-                    action = "alliance_help_mode",
-                    account = account.CapturePath,
-                    mode
-                });
-            if (!modeSent)
-            {
-                failed++;
-                continue;
-            }
-
-            if (wasDisabled && !isDisabled && !TrySendToBackend(account, new
-                {
-                    action = "alliance_auto_help",
-                    account = account.CapturePath,
-                    enabled = true
-                }))
-                failed++;
-        }
-
-        if (connected == 0)
-            AddLog(Localize(
-                "No accounts are connected; this selection will apply on connect.",
-                "اکانتی متصل نیست؛ این تنظیم هنگام اتصال اعمال می‌شود."), "warn");
-        if (failed > 0)
-            AddLog(Localize($" {failed} account(s) failed to switch.",
-                $" تغییر حالت برای {failed} اکانت ناموفق بود."), "warn");
+        SetSelectedHelpMode(mode);
     }
 
     private static (string English, string Persian) HelpModeLabel(string mode) => mode switch
@@ -2075,6 +2552,56 @@ public partial class MainWindow : Window
     private static TimeSpan RandomHumanDelay() =>
         TimeSpan.FromSeconds(1.0 + Random.Shared.NextDouble() * 4.0);
 
+    private void AssignAccountGroup_Click(object? sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedAccounts();
+        if (selected.Count == 0)
+        {
+            AddLog(Localize("Select one or more accounts before assigning a group.",
+                "برای اختصاص گروه، یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        var groupName = AccountGroupTextBox.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(groupName))
+        {
+            AddLog(Localize("Enter a group name.", "نام گروه را وارد کن."), "warn");
+            AccountGroupTextBox.Focus();
+            return;
+        }
+
+        foreach (var account in selected)
+        {
+            account.AccountGroup = groupName;
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        AddLog(Localize($"Assigned {selected.Count} account(s) to group “{groupName}”.",
+            $"{selected.Count} اکانت به گروه «{groupName}» اختصاص یافت."), "success");
+    }
+
+    private void RemoveAccountGroup_Click(object? sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedAccounts();
+        if (selected.Count == 0)
+        {
+            AddLog(Localize("Select one or more accounts before removing a group.",
+                "برای حذف از گروه، یک یا چند اکانت را انتخاب کن."), "warn");
+            return;
+        }
+
+        foreach (var account in selected)
+        {
+            account.AccountGroup = string.Empty;
+            account.PersistAccountGroup();
+        }
+
+        RefreshUi();
+        AddLog(Localize($"Removed {selected.Count} account(s) from their groups.",
+            $"{selected.Count} اکانت از گروه خود حذف شدند."), "success");
+    }
+
     private async void LeaveAlliance_Click(object? sender, RoutedEventArgs e)
     {
         if (_guildActionRunning || _bulkConnectRunning || _disconnectAllRunning ||
@@ -2083,7 +2610,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
             return;
 
@@ -2107,7 +2634,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var connectedAccounts = _accounts.Where(account => account.IsConnected).ToArray();
+        var connectedAccounts = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
         if (connectedAccounts.Length == 0)
             return;
         var guildName = AllianceNameTextBox.Text?.Trim() ?? string.Empty;
@@ -2286,7 +2813,6 @@ public partial class MainWindow : Window
                     _giftCollectEnabled =
                         message.TryGetProperty("enabled", out var giftCollectEnabled) &&
                         giftCollectEnabled.ValueKind == JsonValueKind.True;
-                    AutoCollectRewardsButton.Classes.Set("active", _giftCollectEnabled);
                     var giftCollectState = GetString(message, "state") ?? string.Empty;
                     if (giftCollectState == "off")
                         AddLog(Localizer.Instance["AutoCollectRewardsOff"]);
@@ -2306,7 +2832,6 @@ public partial class MainWindow : Window
                     _allianceTechEnabled =
                         message.TryGetProperty("enabled", out var allianceTechEnabled) &&
                         allianceTechEnabled.ValueKind == JsonValueKind.True;
-                    AllianceTechnologyButton.Classes.Set("active", _allianceTechEnabled);
                     var allianceTechState = GetString(message, "state") ?? string.Empty;
                     if (allianceTechState == "off")
                         AddLog(Localizer.Instance["AllianceTechnologyOff"]);
@@ -2364,6 +2889,8 @@ public partial class MainWindow : Window
                         account.InGuild = message.TryGetProperty("in_guild", out var inGuild) &&
                                           inGuild.ValueKind == JsonValueKind.True;
                         account.GuildName = GetString(message, "guild_name") ?? string.Empty;
+                        account.PersistGuildState();
+                        RefreshUi();
                     }
 
                     if (message.TryGetProperty("player_id", out var player) &&
@@ -2379,9 +2906,26 @@ public partial class MainWindow : Window
                     {
                         // Start AutoFarm toggle on: a ready account farms
                         // with its saved list as soon as it connects.
-                        if (_autoFarmEnabled && account.FarmReady)
+                        if (account.AutoFarm.Enabled && account.FarmReady)
                             account.AutoFarm.Enabled = true;
                         SendAutoFarmPlan(account);
+                        if (account.RefineryAutoEnabled)
+                        {
+                            TrySendToBackend(account, new
+                            {
+                                action = "refinery_start",
+                                account = account.CapturePath,
+                                mode = DefaultRefineryMode
+                            });
+                        }
+                        else
+                        {
+                            TrySendToBackend(account, new
+                            {
+                                action = "refinery_stop",
+                                account = account.CapturePath
+                            });
+                        }
                     }
                     break;
                 case "farm_status":
@@ -2648,6 +3192,8 @@ public partial class MainWindow : Window
                     account.InGuild = message.TryGetProperty("in_guild", out var guildIn) &&
                                       guildIn.ValueKind == JsonValueKind.True;
                     account.GuildName = GetString(message, "guild_name") ?? string.Empty;
+                    account.PersistGuildState();
+                    RefreshUi();
                     break;
                 case "guild_action_result":
                 {
@@ -2665,6 +3211,7 @@ public partial class MainWindow : Window
                         GetString(message, "error"),
                         actionGuildId,
                         GetString(message, "guild_name")));
+                    RefreshUi();
                     break;
                 }
                 case "bag_items":
@@ -3531,9 +4078,13 @@ public partial class MainWindow : Window
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        // A window only builds its visual tree when it is opened, so the texts
-        // of the window are applied again now that every binding is alive.
-        ApplyLanguage(_isPersian);
+        // Collection containers exist only after Opened; populate visible cards
+        // and sidebar outside the constructor/startup property-change chain.
+        Dispatcher.UIThread.Post(() =>
+        {
+            ApplyLanguage(_isPersian);
+            UpdateAccountCards();
+        }, DispatcherPriority.Loaded);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)

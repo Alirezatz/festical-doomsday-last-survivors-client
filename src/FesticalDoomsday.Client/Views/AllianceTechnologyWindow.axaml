@@ -5,7 +5,7 @@
         Title="{loc:Loc Key=AllianceTechnology}"
         Width="760" Height="680"
         MinWidth="520" MinHeight="440" MaxHeight="900"
-        SystemDecorations="None"
+        WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         Foreground="{StaticResource InkBrush}"
