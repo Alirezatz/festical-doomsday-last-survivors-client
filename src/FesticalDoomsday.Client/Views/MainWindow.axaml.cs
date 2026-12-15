@@ -830,10 +830,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            // The saved list is a template and is stored disabled: whether
-            // it runs is decided solely by the toolbar Start AutoFarm
-            // toggle, re-applied below for this session only.
-            account.AutoFarm.Enabled = false;
+            // Preserve the desired per-account enabled state. The plan store
+            // must not reset it to false every time the user saves an army list.
             _planStore.Save(AutoFarmPlanStore.KeyFor(account.CapturePath), account.AutoFarm);
             account.FarmPlanSaved = account.FarmHasCompleteSlot;
             account.RefreshFarmChip();
@@ -1523,7 +1521,8 @@ public partial class MainWindow : Window
         };
         if (_planStore.LoadInto(AutoFarmPlanStore.KeyFor(path), account.AutoFarm))
         {
-            account.AutoFarm.Enabled = false;
+            if (account.AutoFarm.Enabled)
+                _autoFarmEnabled = true;
             account.FarmPlanSaved = account.FarmHasCompleteSlot;
             account.RefreshFarmChip();
             AddLog(Localize(
@@ -2002,10 +2001,9 @@ public partial class MainWindow : Window
     /// <summary>Starts this account's saved army list when the toolbar toggle is on and the card chip is green.</summary>
     private bool StartAutoFarmFor(AccountSession account)
     {
-        if (!_autoFarmEnabled || !account.IsConnected || !account.FarmReady || account.FarmRunning)
+        if (!account.AutoFarm.Enabled || !account.IsConnected || !account.FarmReady || account.FarmRunning)
             return false;
 
-        account.AutoFarm.Enabled = true;
         SendAutoFarmPlan(account);
         return true;
     }
@@ -2939,7 +2937,7 @@ public partial class MainWindow : Window
                     {
                         // Start AutoFarm toggle on: a ready account farms
                         // with its saved list as soon as it connects.
-                        if (_autoFarmEnabled && account.FarmReady)
+                        if (account.AutoFarm.Enabled && account.FarmReady)
                             account.AutoFarm.Enabled = true;
                         SendAutoFarmPlan(account);
                         if (account.RefineryAutoEnabled)

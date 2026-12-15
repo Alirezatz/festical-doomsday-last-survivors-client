@@ -281,6 +281,56 @@ public class AccountStoreTests
     }
 
     [Fact]
+    public void AccountSession_PerAccountAutomation_PersistsAndReloads()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var capturePath = Path.Combine(directory, "account.json");
+        try
+        {
+            File.WriteAllText(capturePath, "{}");
+            var account = new AccountSession(capturePath)
+            {
+                AllianceHelpMode = "instant",
+                BountyAutoEnabled = true,
+                RefineryAutoEnabled = true
+            };
+
+            var reloaded = new AccountSession(capturePath);
+
+            Assert.Equal("instant", reloaded.AllianceHelpMode);
+            Assert.True(reloaded.BountyAutoEnabled);
+            Assert.True(reloaded.RefineryAutoEnabled);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AutoFarmPlanStore_SaveAndLoad_PreservesEnabled()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var planPath = Path.Combine(directory, "autofarm.json");
+        var key = Path.Combine(directory, "a.json");
+        try
+        {
+            var store = new AutoFarmPlanStore(planPath);
+            store.Save(key, new AutoFarmSettings { Enabled = true });
+
+            var reloaded = new AutoFarmSettings();
+            Assert.True(store.LoadInto(key, reloaded));
+            Assert.True(reloaded.Enabled);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void AutoFarmPlanStore_SaveAndLoad_PreservesAutoDisconnectNextFarm()
     {
         var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
