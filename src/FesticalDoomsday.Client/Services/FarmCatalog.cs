@@ -300,7 +300,7 @@ public static class FarmCatalog
         return Math.Clamp(slots, 1, 5);
     }
 
-    /// <summary>Approximate maximum resources in one farm node, used only to estimate troop-count ceilings.</summary>
+    /// <summary>Approximate maximum resources in one farm node, used to estimate troop-count ceilings.</summary>
     public static ulong ApproximateMaxFarmNodeResourceStock { get; }
 
     public static ulong MarchCapacity(uint castleLevel)
