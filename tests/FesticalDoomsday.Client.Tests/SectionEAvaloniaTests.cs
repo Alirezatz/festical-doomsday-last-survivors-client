@@ -52,9 +52,11 @@ public class SectionEAvaloniaTests
         Assert.True(failure is null, failure?.ToString());
     }
 
-    private static object? GetPrivate(object target, string field) =>
-        target.GetType().GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)
-            ?.GetValue(target);
+    private static object? GetPrivate(object target, string member) =>
+        target.GetType().GetField(member, BindingFlags.NonPublic | BindingFlags.Instance)
+                ?.GetValue(target)
+            ?? target.GetType().GetProperty(member, BindingFlags.NonPublic | BindingFlags.Instance)
+                ?.GetValue(target);
 
     private static void InvokePrivate(object target, string method, params object[] args) =>
         target.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!

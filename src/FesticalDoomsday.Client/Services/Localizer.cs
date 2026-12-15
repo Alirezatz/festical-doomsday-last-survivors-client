@@ -27,7 +27,7 @@ public sealed class Localizer : INotifyPropertyChanged
             "همهٔ اکانت‌ها در یک پنجره: یک بک‌اند مشترک و یک کنسول مشترک."),
         ["Version"] = ("v4.2.0", "v4.2.0"),
         ["VersionTip"] = ("Festical Doomsday Last Survivors Client version 4.2.0",
-            "نسخهٔ ۴.۱.۰ کلاینت Festical Doomsday Last Survivors"),
+            "نسخهٔ ۴.۲.۰ کلاینت Festical Doomsday Last Survivors"),
 
         ["SectionSetupDescription"] = ("Add account JSON files, then connect them, run alliance actions or point them at a custom server.",
             "فایل JSON اکانت‌ها را اضافه کن، سپس آن‌ها را وصل کن یا عملیات اتحاد را اجرا کن."),
