@@ -40,19 +40,19 @@
             <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10"
                         VerticalAlignment="Center">
                 <CheckBox x:Name="HumanSimCheck" FontSize="10.5" Padding="4,0,0,0"
-                          Checked="HumanSimChanged" Unchecked="HumanSimChanged"
+                          IsCheckedChanged="HumanSimChanged"
                           AutomationProperties.Name="{loc:Loc Key=AutoFarmHumanSimulate}"
                           ToolTip.Tip="{loc:Loc Key=AutoFarmHumanSimulateTip}" />
                 <CheckBox x:Name="DevModeCheck" FontSize="10.5" Padding="4,0,0,0"
-                          Checked="DevModeChanged" Unchecked="DevModeChanged"
+                          IsCheckedChanged="DevModeChanged"
                           AutomationProperties.Name="{loc:Loc Key=AutoFarmDeveloperMode}"
                           ToolTip.Tip="{loc:Loc Key=AutoFarmDeveloperModeTip}" />
                 <CheckBox x:Name="AutoDisconnectCheck" FontSize="10.5" Padding="4,0,0,0"
-                          Checked="AutoDisconnectChanged" Unchecked="AutoDisconnectChanged"
+                          IsCheckedChanged="AutoDisconnectChanged"
                           AutomationProperties.Name="{loc:Loc Key=AutoFarmAutoDisconnect}"
                           ToolTip.Tip="{loc:Loc Key=AutoFarmAutoDisconnectTip}" />
                 <CheckBox x:Name="VipBonusCheck" FontSize="10.5" Padding="4,0,0,0"
-                          Checked="VipChanged" Unchecked="VipChanged"
+                          IsCheckedChanged="VipChanged"
                           AutomationProperties.Name="{loc:Loc Key=AutoFarmVip}" />
                 <Button Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
                         FontSize="12" Click="Close_Click"

@@ -145,7 +145,7 @@
                         </StackPanel>
                         <TextBlock Classes="label" Text="{loc:Loc Key=AllianceIdLabel}" Margin="0,0,0,6" />
                         <TextBox x:Name="AllianceNameTextBox" VerticalContentAlignment="Center"
-                                 Watermark="_CC"
+                                 PlaceholderText="_CC"
                                  ToolTip.Tip="{loc:Loc Key=AllianceIdTip}"
                                  TextChanged="AllianceName_TextChanged" />
                         <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
@@ -168,7 +168,7 @@
                         </StackPanel>
                         <TextBlock Classes="label" Text="{loc:Loc Key=CustomServerLabel}" Margin="0,0,0,6" />
                         <TextBox x:Name="CustomServerHostTextBox" VerticalContentAlignment="Center"
-                                 Watermark="example.com"
+                                 PlaceholderText="example.com"
                                  ToolTip.Tip="{loc:Loc Key=CustomServerTip}"
                                  TextChanged="CustomServerHost_TextChanged" />
                         <Button x:Name="CustomServerButton" HorizontalAlignment="Stretch" Margin="0,10,0,0"
@@ -222,25 +222,25 @@
                     <RadioButton x:Name="HelpModeHumanButton" GroupName="AllianceHelpMode"
                                  Tag="human" IsChecked="True"
                                  Content="{loc:Loc Key=HelpModeHuman}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeHumanTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeHuman}" />
                     <RadioButton x:Name="HelpModeFastButton" GroupName="AllianceHelpMode"
                                  Tag="fast"
                                  Content="{loc:Loc Key=HelpModeFast}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeFastTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeFast}" />
                     <RadioButton x:Name="HelpModeInstantButton" GroupName="AllianceHelpMode"
                                  Tag="instant"
                                  Content="{loc:Loc Key=HelpModeInstant}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeInstantTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeInstant}" />
                     <RadioButton x:Name="HelpModeDisabledButton" GroupName="AllianceHelpMode"
                                  Tag="disabled"
                                  Content="{loc:Loc Key=HelpModeDisabled}" Margin="0,0,8,0"
-                                 Checked="HelpMode_Checked"
+                                 IsCheckedChanged="HelpMode_Checked"
                                  ToolTip.Tip="{loc:Loc Key=HelpModeDisabledTip}"
                                  AutomationProperties.Name="{loc:Loc Key=HelpModeDisabled}" />
                 </StackPanel>
@@ -275,6 +275,8 @@
                         ToolTip.Tip="{loc:Loc Key=BuildCaptureTip}" />
                 <Button Grid.Column="9" Content="{loc:Loc Key=ImportAccounts}"
                         Click="ImportAccount_Click" ToolTip.Tip="{loc:Loc Key=ImportAccountsTip}" />
+                <Button Grid.Column="10" Content="{loc:Loc Key=DirectLogin}"
+                        Click="DirectLogin_Click" ToolTip.Tip="{loc:Loc Key=DirectLoginTip}" />
             </Grid>
 
             <Grid Grid.Row="1">
@@ -561,6 +563,8 @@
                                         Click="BuildCapture_Click" />
                                 <Button Content="{loc:Loc Key=ImportAccounts}"
                                         Click="ImportAccount_Click" />
+                                <Button Content="{loc:Loc Key=DirectLogin}"
+                                        Click="DirectLogin_Click" />
                             </StackPanel>
                         </StackPanel>
                     </Border>

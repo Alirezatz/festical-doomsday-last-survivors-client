@@ -152,6 +152,18 @@ internal sealed class BackendCommand
     }
 }
 
+/// <summary>Raised when the LoginServer or GameServer rejects an existing login session.</summary>
+internal sealed class LoginSessionRejectedException : InvalidOperationException
+{
+    public ulong? ErrorCode { get; }
+
+    public LoginSessionRejectedException(string message, ulong? errorCode = null)
+        : base(message)
+    {
+        ErrorCode = errorCode;
+    }
+}
+
 /// <summary>
 /// BackendService.cs - the shared backend that serves every account.
 ///
@@ -957,8 +969,12 @@ internal sealed class BackendService : IDisposable
     /// </summary>
     internal static List<(string Host, int Port)> LoginServerCandidates(string value)
     {
-        var (host, port) = SplitHostPort(value);
-        var candidates = new List<(string, int)> { (host, port) };
+        var candidates = new List<(string, int)>();
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            var (host, port) = SplitHostPort(value);
+            candidates.Add((host, port));
+        }
         foreach (var candidate in EdgeRoute.LoginServers)
         {
             if (!candidates.Contains(candidate))
@@ -1644,8 +1660,18 @@ internal sealed class BackendService : IDisposable
                     }
                     catch (Exception exception)
                     {
-                        // One bad command must not kill the account.
-                        _emit("error", Id, new JsonObject { ["message"] = exception.Message });
+                        // Only an explicit rejected session requires re-login. Network
+                        // failures remain ordinary connection failures.
+                        if (command.Action == "connect")
+                        {
+                            _emit("connection", Id, new JsonObject
+                            {
+                                ["connected"] = false,
+                                ["login_required"] = exception is LoginSessionRejectedException,
+                                ["message"] = exception.Message
+                            });
+                        }
+                        _emit("error", Id, new JsonObject { ["message"] = exception.Message + $" during {command.Action}" });
                     }
                 }
             }
@@ -12677,8 +12703,7 @@ internal sealed class BackendService : IDisposable
             var webSession = ReadText(request, "web_session");
             var udid = ReadText(request, "udid");
             var loginServer = ReadText(request, "login_server");
-            if (account is null || string.IsNullOrEmpty(webSession) || string.IsNullOrEmpty(udid) ||
-                string.IsNullOrEmpty(loginServer))
+            if (account is null || string.IsNullOrEmpty(webSession) || string.IsNullOrEmpty(udid))
             {
                 throw new ArgumentException(
                     "Capture is missing the LoginServer account/session/device fields.");
@@ -12756,7 +12781,8 @@ internal sealed class BackendService : IDisposable
 
             var session = Protocol.ParseLsLoginReply(reply);
             if (session.ErrorCode is not null and not 0)
-                throw new InvalidOperationException($"LoginServer rejected the session (error {session.ErrorCode}).");
+                throw new LoginSessionRejectedException(
+                    $"LoginServer rejected the session (error {session.ErrorCode}).", session.ErrorCode);
             if (string.IsNullOrEmpty(session.LoginSession))
                 throw new InvalidOperationException("LoginServer returned no fresh game session.");
             var playerId = session.PlayerId is not null and not 0 ? session.PlayerId.Value : account.Value;
@@ -12861,7 +12887,8 @@ internal sealed class BackendService : IDisposable
                 }
 
                 if (game.LoginError is not null and not 0)
-                    throw new InvalidOperationException($"GameServer rejected login (error {game.LoginError}).");
+                    throw new LoginSessionRejectedException(
+                        $"GameServer rejected login (error {game.LoginError}).", game.LoginError);
                 var worldDeadline = Monotonic.Now + 5.0;
                 while (game.ArmyId is null && Monotonic.Now < worldDeadline)
                 {

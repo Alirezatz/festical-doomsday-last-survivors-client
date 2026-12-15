@@ -22,6 +22,7 @@
     <Copyright>Copyright (c) Festical Doomsday Last Survivors Client contributors</Copyright>
     <ApplicationIcon>Assets\ICON.ico</ApplicationIcon>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <Win32Manifest>app.manifest</Win32Manifest>
     <Version>4.1.0</Version>
     <FileVersion>4.1.0.0</FileVersion>
     <AssemblyVersion>4.1.0.0</AssemblyVersion>
@@ -33,14 +34,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="11.3.22" />
-    <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
-    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.22" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
+    <PackageReference Include="Avalonia" Version="12.0.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.0.0" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.0.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.0.0" />
+    <PackageReference Include="Avalonia.Controls.WebView" Version="12.0.0" />
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.92.0" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Configuration)' == 'Debug'">
-    <PackageReference Include="Avalonia.Diagnostics" Version="11.3.22" />
+    <PackageReference Include="Avalonia.Diagnostics" Version="11.3.23" />
   </ItemGroup>
 
   <ItemGroup>

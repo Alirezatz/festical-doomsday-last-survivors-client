@@ -1097,7 +1097,7 @@ public static class Protocol
     public const int PkgRaw = 0;
     public const int PkgZlib = 1;
 
-    public const string DefaultGameId = "11200107071";
+    public const string DefaultGameId = "11201299071";
 
     // ---- runtime wire layout (refreshed by Update Client) -------------------
     // Field numbers and the connection opcodes below are resolved through

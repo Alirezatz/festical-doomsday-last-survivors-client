@@ -414,6 +414,10 @@
         <Style Selector="Border.accountCard.connecting">
             <Setter Property="BorderBrush" Value="{StaticResource WarnBrush}" />
         </Style>
+        <Style Selector="Border.accountCard.invalid">
+            <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
         <Style Selector="Border.accountCard.connected">
             <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
         </Style>

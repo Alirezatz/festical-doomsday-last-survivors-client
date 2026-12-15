@@ -28,6 +28,8 @@
     <Compile Include="..\FesticalDoomsday.Client\Backend\EdgeRoute.cs" Link="Backend\EdgeRoute.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\FarmLedger.cs" Link="Backend\FarmLedger.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\GameClient.cs" Link="Backend\GameClient.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLogin.cs" Link="Backend\GpcLogin.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLoginExchange.cs" Link="Backend\GpcLoginExchange.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\LiveCapture.cs" Link="Backend\LiveCapture.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\Opcodes.cs" Link="Backend\Opcodes.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\Protocol.cs" Link="Backend\Protocol.cs" />

@@ -8,7 +8,7 @@
         Width="560" Height="516"
         MinWidth="480" MinHeight="480"
         CanResize="False"
-        SystemDecorations="None"
+        WindowDecorations="None"
         TransparencyLevelHint="Transparent"
         Background="Transparent"
         Foreground="{StaticResource InkBrush}"
