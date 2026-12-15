@@ -1195,13 +1195,9 @@ public partial class AutoFarmWindow : Window
                           ? FarmCatalog.LoadOf(slot.VehicleId)
                           : 0);
         var load = load128 > ulong.MaxValue ? ulong.MaxValue : (ulong)load128;
-        var node = FarmCatalog.Node(slot.Resource, NodeLevelFor(slot));
-        var seconds = node is { Hourly: > 0 } && load > 0
-            ? (double)load / node.Hourly * 3600
-            : 0;
 
         var summary = Localizer.Instance.Format("AutoFarmSlotSummary",
-            Number(load), 100, Number(load), Duration(seconds));
+            Number(load), 100, Number(load));
         if (slot.TroopId != 0 && TroopsStillFree(slot.TroopId, index) == 0 && slot.TroopCount > 0)
             summary += " · " + Localizer.Instance["AutoFarmStackSpent"];
         ui.Summary!.Text = summary;

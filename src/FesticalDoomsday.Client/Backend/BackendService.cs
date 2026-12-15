@@ -7398,6 +7398,31 @@ public sealed class BackendService : IDisposable
             return null;
         }
 
+        private static ulong CalculateTroopCountForRemainingStock(
+            ulong remainingResource,
+            ulong troopLoad,
+            ulong vehicleLoad,
+            ulong configuredTroopCount)
+        {
+            if (configuredTroopCount == 0)
+                return 0;
+            if (troopLoad == 0)
+                return configuredTroopCount;
+
+            var resourceAfterVehicle = remainingResource > vehicleLoad
+                ? remainingResource - vehicleLoad
+                : 0UL;
+            if (resourceAfterVehicle == 0)
+                return 1UL;
+
+            var required = resourceAfterVehicle / troopLoad
+                + (resourceAfterVehicle % troopLoad == 0 ? 0UL : 1UL);
+            if (required == 0)
+                required = 1UL;
+
+            return Math.Min(configuredTroopCount, required);
+        }
+
         private static ulong FarmMarchLoad(AutoFarmSlotPayload slot) =>
             FarmCatalog.LoadOf(slot.TroopId) * slot.TroopCount +
             (slot.VehicleId != 0 && slot.VehicleId != slot.TroopId ? FarmCatalog.LoadOf(slot.VehicleId) : 0UL);
@@ -9598,12 +9623,17 @@ public sealed class BackendService : IDisposable
             HeroRecord? hero2 = null;
             ulong ownedTroops;
             ulong ownedVehicles = 0;
+            FarmTargetMachine[] activeTargets;
             AutoFarmSlotPayload[] activeSlots;
             lock (_farmLock)
-                activeSlots = _farmTargets.Targets
+            {
+                activeTargets = _farmTargets.Targets
                     .Where(active => active.Slot.Index != slot.Index)
+                    .ToArray();
+                activeSlots = activeTargets
                     .Select(active => active.Slot)
                     .ToArray();
+            }
 
             if (activeSlots.Any(active =>
                     active.Hero1 == slot.Hero1 ||
@@ -9626,6 +9656,46 @@ public sealed class BackendService : IDisposable
             }
 
             var troopCount = slot.TroopCountForDispatch;
+            var troopLoad = FarmCatalog.LoadOf(slot.TroopId);
+            var vehicleLoad = slot.VehicleId != 0 && slot.VehicleId != slot.TroopId
+                ? FarmCatalog.LoadOf(slot.VehicleId)
+                : 0UL;
+
+            if (target.RemainingResource is { } remainingResource)
+            {
+                var reservedNodeLoad = activeTargets
+                    .Where(active => active.EntityId == target.EntityId)
+                    .Aggregate(0UL, (total, active) =>
+                    {
+                        var activeLoad = FarmMarchLoad(active.Slot);
+                        return total + Math.Min(ulong.MaxValue - total, activeLoad);
+                    });
+                var remainingAfterReservations = reservedNodeLoad >= remainingResource
+                    ? 0UL
+                    : remainingResource - reservedNodeLoad;
+
+                if (remainingAfterReservations == 0)
+                {
+                    if (ShouldReportFarmIssue(slot.Index))
+                        EmitAutoFarmStatus("no_free_node", slot,
+                            detail: "The target node stock is already reserved by another active march.");
+                    return;
+                }
+
+                troopCount = CalculateTroopCountForRemainingStock(
+                    remainingAfterReservations,
+                    troopLoad,
+                    vehicleLoad,
+                    troopCount);
+            }
+            else if (troopLoad > 0)
+            {
+                var estimatedStock = FarmCatalog.ApproximateMaxFarmNodeResourceStock;
+                var estimatedTroopLimit = estimatedStock / troopLoad
+                    + (estimatedStock % troopLoad == 0 ? 0UL : 1UL);
+                troopCount = Math.Min(troopCount, estimatedTroopLimit);
+            }
+
             if (hero1 is null || (slot.Hero2 != 0 && hero2 is null) ||
                 troopCount > ownedTroops || troopCount > uint.MaxValue)
             {
