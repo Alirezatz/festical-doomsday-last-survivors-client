@@ -1421,37 +1421,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DirectLogin_Click(object? sender, RoutedEventArgs e) => OpenDirectLogin(null);
-
-    private async void OpenDirectLogin(AccountSession? account)
-    {
-        var context = DirectLogin.CreateContext(account?.CapturePath ?? string.Empty);
-        var window = new GpcDirectLoginWindow(context,
-            (message, level) => AddLog(message, level));
-        await window.ShowDialog(this);
-        if (window.Result is null)
-            return;
-
-        if (account is null)
-        {
-            try
-            {
-                AddAccountFile(window.Result.CapturePath, persist: true, randomizeDeviceId: false);
-                account = _accounts.FirstOrDefault(candidate =>
-                    string.Equals(candidate.CapturePath, window.Result.CapturePath, StringComparison.OrdinalIgnoreCase));
-            }
-            catch (Exception ex)
-            {
-                AddLog(Localize($"Direct login succeeded, but the account could not be added: {ex.Message}",
-                    $"ورود مستقیم موفق بود، اما اکانت اضافه نشد: {ex.Message}"), "error");
-                return;
-            }
-        }
-
-        SetStatus(Localize($"Direct login completed for {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)}.",
-            $"ورود مستقیم برای {account?.Name ?? Path.GetFileNameWithoutExtension(window.Result.CapturePath)} تکمیل شد."), "success");
-    }
-
     private async void ImportAccount_Click(object? sender, RoutedEventArgs e)
     {
         try
