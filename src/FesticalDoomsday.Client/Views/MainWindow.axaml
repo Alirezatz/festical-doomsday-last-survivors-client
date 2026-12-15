@@ -275,6 +275,8 @@
                         ToolTip.Tip="{loc:Loc Key=BuildCaptureTip}" />
                 <Button Grid.Column="9" Content="{loc:Loc Key=ImportAccounts}"
                         Click="ImportAccount_Click" ToolTip.Tip="{loc:Loc Key=ImportAccountsTip}" />
+                <Button Grid.Column="10" Content="{loc:Loc Key=DirectLogin}"
+                        Click="DirectLogin_Click" ToolTip.Tip="{loc:Loc Key=DirectLoginTip}" />
             </Grid>
 
             <Grid Grid.Row="1">
@@ -561,6 +563,8 @@
                                         Click="BuildCapture_Click" />
                                 <Button Content="{loc:Loc Key=ImportAccounts}"
                                         Click="ImportAccount_Click" />
+                                <Button Content="{loc:Loc Key=DirectLogin}"
+                                        Click="DirectLogin_Click" />
                             </StackPanel>
                         </StackPanel>
                     </Border>
