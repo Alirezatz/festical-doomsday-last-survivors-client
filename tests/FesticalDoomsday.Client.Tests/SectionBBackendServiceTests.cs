@@ -78,14 +78,17 @@ public class SectionBBackendServiceTests
     };
 
     [Theory]
-    [InlineData(101UL, 23UL, 0UL, 1000UL, 5UL)]
-    [InlineData(1000UL, 23UL, 100UL, 100UL, 40UL)]
-    [InlineData(10UL, 23UL, 20UL, 100UL, 1UL)]
-    [InlineData(1000UL, 23UL, 0UL, 20UL, 20UL)]
+    [InlineData(0UL, 23UL, 0UL, 0UL, 100UL, 0UL)]
+    [InlineData(100UL, 0UL, 0UL, 0UL, 100UL, 0UL)]
+    [InlineData(101UL, 23UL, 0UL, 0UL, 1000UL, 5UL)]
+    [InlineData(1000UL, 23UL, 100UL, 0UL, 100UL, 44UL)]
+    [InlineData(10UL, 23UL, 20UL, 0UL, 100UL, 1UL)]
+    [InlineData(1000UL, 23UL, 0UL, 92UL, 100UL, 4UL)]
     public void AutoFarm_TroopCountRoundsUpToClearRemainingStock(
         ulong remainingResource,
         ulong troopLoad,
         ulong vehicleLoad,
+        ulong marchCapacity,
         ulong configuredTroopCount,
         ulong expected)
     {
@@ -94,7 +97,7 @@ public class SectionBBackendServiceTests
             BindingFlags.NonPublic | BindingFlags.Static)!;
 
         var result = (ulong)method.Invoke(null,
-            [remainingResource, troopLoad, vehicleLoad, configuredTroopCount])!;
+            [remainingResource, troopLoad, vehicleLoad, marchCapacity, configuredTroopCount])!;
 
         Assert.Equal(expected, result);
     }

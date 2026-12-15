@@ -7402,25 +7402,26 @@ public sealed class BackendService : IDisposable
             ulong remainingResource,
             ulong troopLoad,
             ulong vehicleLoad,
+            ulong marchCapacity,
             ulong configuredTroopCount)
         {
-            if (configuredTroopCount == 0)
+            if (configuredTroopCount == 0 || remainingResource == 0)
                 return 0;
             if (troopLoad == 0)
-                return configuredTroopCount;
+                return 0;
 
-            var resourceAfterVehicle = remainingResource > vehicleLoad
-                ? remainingResource - vehicleLoad
-                : 0UL;
-            if (resourceAfterVehicle == 0)
-                return 1UL;
+            var required = remainingResource / troopLoad
+                + (remainingResource % troopLoad == 0 ? 0UL : 1UL);
+            var capacityLimit = configuredTroopCount;
+            if (marchCapacity > 0)
+            {
+                var troopCapacity = marchCapacity > vehicleLoad
+                    ? marchCapacity - vehicleLoad
+                    : 0UL;
+                capacityLimit = troopCapacity / troopLoad;
+            }
 
-            var required = resourceAfterVehicle / troopLoad
-                + (resourceAfterVehicle % troopLoad == 0 ? 0UL : 1UL);
-            if (required == 0)
-                required = 1UL;
-
-            return Math.Min(configuredTroopCount, required);
+            return Math.Min(configuredTroopCount, Math.Min(required, capacityLimit));
         }
 
         private static ulong FarmMarchLoad(AutoFarmSlotPayload slot) =>
@@ -9503,11 +9504,13 @@ public sealed class BackendService : IDisposable
                 || node.ResourceConfigId is not uint configId
                 || FarmCatalog.NodeByConfigId(configId) is not { RequestScience: > 0 } definition
                 || techSnapshot.GetValueOrDefault(definition.RequestScience) > 0;
+            uint castleLevel;
             lock (_farmLock)
             {
                 castleX = _farmCastleX;
                 castleY = _farmCastleY;
                 regionId = _farmRegionId;
+                castleLevel = _farmPlan?.CastleLevel ?? 0;
                 if (regionId == 0 || !_farmHasCastlePosition)
                     return;
                 var now = DateTime.UtcNow;
@@ -9599,7 +9602,10 @@ public sealed class BackendService : IDisposable
                 if (DateTime.UtcNow - _farmLastNoNodeNoticeUtc >= TimeSpan.FromMinutes(1))
                 {
                     _farmLastNoNodeNoticeUtc = DateTime.UtcNow;
-                    EmitAutoFarmStatus("no_free_node", slot);
+                    var diagnostic = BuildFarmNodeDiagnostics(slot, "no_node_passed_selector");
+                    EmitAutoFarmStatus("no_free_node", slot, diagnostics: diagnostic);
+                    PersistFarmNodeDiagnostic(slot, diagnostic);
+                    Log($"Auto Farm slot {slot.Index + 1}: node diagnostic {diagnostic.ToJsonString()}", "debug");
                 }
                 return;
             }
@@ -9660,6 +9666,7 @@ public sealed class BackendService : IDisposable
             var vehicleLoad = slot.VehicleId != 0 && slot.VehicleId != slot.TroopId
                 ? FarmCatalog.LoadOf(slot.VehicleId)
                 : 0UL;
+            var marchCapacity = FarmCatalog.MarchCapacity(castleLevel);
 
             if (target.RemainingResource is { } remainingResource)
             {
@@ -9677,8 +9684,14 @@ public sealed class BackendService : IDisposable
                 if (remainingAfterReservations == 0)
                 {
                     if (ShouldReportFarmIssue(slot.Index))
+                    {
+                        var diagnostic = BuildFarmNodeDiagnostics(slot, "stock_reserved_by_active_marches");
                         EmitAutoFarmStatus("no_free_node", slot,
-                            detail: "The target node stock is already reserved by another active march.");
+                            detail: "The target node stock is already reserved by another active march.",
+                            diagnostics: diagnostic);
+                        PersistFarmNodeDiagnostic(slot, diagnostic);
+                        Log($"Auto Farm slot {slot.Index + 1}: node diagnostic {diagnostic.ToJsonString()}", "debug");
+                    }
                     return;
                 }
 
@@ -9686,14 +9699,17 @@ public sealed class BackendService : IDisposable
                     remainingAfterReservations,
                     troopLoad,
                     vehicleLoad,
+                    marchCapacity,
                     troopCount);
             }
             else if (troopLoad > 0)
             {
-                var estimatedStock = FarmCatalog.ApproximateMaxFarmNodeResourceStock;
-                var estimatedTroopLimit = estimatedStock / troopLoad
-                    + (estimatedStock % troopLoad == 0 ? 0UL : 1UL);
-                troopCount = Math.Min(troopCount, estimatedTroopLimit);
+                troopCount = CalculateTroopCountForRemainingStock(
+                    FarmCatalog.ApproximateMaxFarmNodeResourceStock,
+                    troopLoad,
+                    vehicleLoad,
+                    marchCapacity,
+                    troopCount);
             }
 
             if (hero1 is null || (slot.Hero2 != 0 && hero2 is null) ||
@@ -9998,9 +10014,122 @@ public sealed class BackendService : IDisposable
             }
         }
 
+        private static readonly object FarmNodeDiagnosticLogLock = new();
+
+        private static string FarmNodeDiagnosticLogPath => Path.Combine(
+            AppContext.BaseDirectory,
+            "logs",
+            "auto-farm-node-diagnostics.jsonl");
+
+        private void PersistFarmNodeDiagnostic(AutoFarmSlotPayload slot, JsonObject diagnostic)
+        {
+            try
+            {
+                var entry = new JsonObject
+                {
+                    ["timestamp_utc"] = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                    ["account_id"] = JsonValue.Create(Id),
+                    ["slot_index"] = JsonValue.Create(slot.Index),
+                    ["node_diagnostics"] = diagnostic.DeepClone()
+                };
+                var path = FarmNodeDiagnosticLogPath;
+                lock (FarmNodeDiagnosticLogLock)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    File.AppendAllText(path, entry.ToJsonString() + Environment.NewLine);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Log($"Could not save Auto Farm node diagnostics: {exception.Message}", "debug");
+            }
+        }
+
+        private JsonObject BuildFarmNodeDiagnostics(AutoFarmSlotPayload slot, string reason)
+        {
+            lock (_farmLock)
+            {
+                var now = DateTime.UtcNow;
+                var excluded = _farmTargets.ExcludedIds(now);
+                var activeTargets = _farmTargets.Targets.ToArray();
+                var nodes = new JsonArray();
+                var matchingCount = 0;
+                var occupiedCount = 0;
+                var depletedCount = 0;
+                var unknownStockCount = 0;
+                var excludedCount = 0;
+
+                foreach (var node in _farmNodes.Values)
+                {
+                    if (node.ResourceConfigId is not uint configId ||
+                        FarmCatalog.NodeByConfigId(configId) is not { } definition ||
+                        definition.Type != slot.Resource)
+                        continue;
+
+                    matchingCount++;
+                    var isOccupied = node.IsOccupied;
+                    var isDepleted = node.RemainingResource == 0;
+                    var isExcluded = excluded.Contains(node.EntityId);
+                    var isUnknownStock = node.RemainingResource is null;
+                    occupiedCount += isOccupied ? 1 : 0;
+                    depletedCount += isDepleted ? 1 : 0;
+                    unknownStockCount += isUnknownStock ? 1 : 0;
+                    excludedCount += isExcluded ? 1 : 0;
+
+                    var reservedLoad = activeTargets
+                        .Where(target => target.EntityId == node.EntityId)
+                        .Aggregate(0UL, (total, target) =>
+                            total + Math.Min(ulong.MaxValue - total, FarmMarchLoad(target.Slot)));
+
+                    var rejectionReasons = new JsonArray();
+                    if (!node.HasPosition)
+                        rejectionReasons.Add("missing_position");
+                    if (isOccupied)
+                        rejectionReasons.Add("occupied");
+                    if (isDepleted)
+                        rejectionReasons.Add("stock_zero");
+                    if (isExcluded)
+                        rejectionReasons.Add("excluded_target_or_cooldown");
+
+                    nodes.Add(new JsonObject
+                    {
+                        ["entity_id"] = JsonValue.Create(node.EntityId),
+                        ["x"] = JsonValue.Create(node.X),
+                        ["y"] = JsonValue.Create(node.Y),
+                        ["has_position"] = node.HasPosition,
+                        ["config_id"] = JsonValue.Create(configId),
+                        ["node_level"] = JsonValue.Create(definition.Level),
+                        ["remaining_resource"] = node.RemainingResource is { } remaining
+                            ? JsonValue.Create(remaining)
+                            : null,
+                        ["occupied"] = isOccupied,
+                        ["excluded"] = isExcluded,
+                        ["reserved_load"] = JsonValue.Create(reservedLoad),
+                        ["last_seen_age_seconds"] = JsonValue.Create(
+                            Math.Max(0, (now - node.LastSeenUtc).TotalSeconds)),
+                        ["rejection_reasons"] = rejectionReasons
+                    });
+                }
+
+                return new JsonObject
+                {
+                    ["reason"] = reason,
+                    ["resource"] = JsonValue.Create(slot.Resource),
+                    ["castle_x"] = JsonValue.Create(_farmCastleX),
+                    ["castle_y"] = JsonValue.Create(_farmCastleY),
+                    ["matching_node_count"] = matchingCount,
+                    ["occupied_count"] = occupiedCount,
+                    ["depleted_count"] = depletedCount,
+                    ["unknown_stock_count"] = unknownStockCount,
+                    ["excluded_count"] = excludedCount,
+                    ["nodes"] = nodes
+                };
+            }
+        }
+
         private void EmitAutoFarmStatus(string status, AutoFarmSlotPayload? slot = null,
             WorldEntity? target = null, string? detail = null, bool includeFormation = true,
-            string? errorKind = null)
+            string? errorKind = null, JsonObject? diagnostics = null)
         {
             var data = new JsonObject
             {
@@ -10016,7 +10145,8 @@ public sealed class BackendService : IDisposable
                 ["hero2_id"] = includeFormation && slot is not null ? JsonValue.Create(slot.Hero2) : null,
                 ["vehicle_id"] = includeFormation && slot is not null ? JsonValue.Create(slot.VehicleId) : null,
                 ["troop_id"] = includeFormation && slot is not null ? JsonValue.Create(slot.TroopId) : null,
-                ["troop_count"] = includeFormation && slot is not null ? JsonValue.Create(slot.TroopCount) : null
+                ["troop_count"] = includeFormation && slot is not null ? JsonValue.Create(slot.TroopCount) : null,
+                ["node_diagnostics"] = diagnostics
             };
             _emit("farm_status", Id, data);
         }
