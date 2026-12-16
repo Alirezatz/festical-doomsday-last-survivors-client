@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Models;
 using FesticalDoomsday.Client.Services;
 
@@ -295,38 +296,17 @@ public partial class AutoFarmWindow : Window
     private ulong TroopsStillFree(uint troopId, int excludeSlot)
     {
         var owned = _account?.FarmArmy.FirstOrDefault(row => row.Id == troopId)?.Count ?? 0;
-        var planned = 0UL;
-        var slots = SlotCount();
-        for (var index = 0; index < slots; index++)
-        {
-            if (index == excludeSlot)
-                continue;
-            var slot = Plan.Slots[index];
-            if (!SlotParticipates(slot))
-                continue;
-            if (slot.TroopId == troopId)
-                planned += slot.TroopCount;
-            if (slot.VehicleId == troopId)
-                planned += 1;
-        }
-
-        return owned - Math.Min(owned, planned);
+        return FarmArmySelectionPolicy.TroopsStillFree(
+            owned, Plan.Slots, SlotCount(), troopId, excludeSlot);
     }
 
-    /// <summary>The most troops one march may take from a stack: the castle's capacity divided by the unit load, and never more than the stack still free.</summary>
+    /// <summary>The most troops one march may take is the remaining amount in the shared army stack.</summary>
     private ulong MaximumTroops(int slotIndex)
     {
         var slot = Plan.Slots[slotIndex];
         if (slot.TroopId == 0)
             return 0;
-        var perUnit = FarmCatalog.LoadOf(slot.TroopId);
-        var free = TroopsStillFree(slot.TroopId, slotIndex);
-        if (perUnit == 0)
-            return free;
-        var capacity = MarchCapacity();
-        if (capacity == 0)
-            return free;
-        return Math.Min(capacity / perUnit, free);
+        return TroopsStillFree(slot.TroopId, slotIndex);
     }
 
     // ---- building the five slot cards --------------------------------------
@@ -356,7 +336,12 @@ public partial class AutoFarmWindow : Window
             CornerRadius = new CornerRadius(9),
             Padding = new Thickness(9, 3),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { FontSize = 10.5, FontWeight = FontWeight.SemiBold }
+            Child = new TextBlock
+            {
+                FontSize = 10.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Brush("InkBrush")
+            }
         };
         ui.StateText = (TextBlock)ui.StateChip.Child!;
 
@@ -419,6 +404,7 @@ public partial class AutoFarmWindow : Window
             FontSize = 11.5,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
+            Foreground = Brush("InkBrush"),
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono"),
             MinWidth = 64
         };
@@ -727,16 +713,11 @@ public partial class AutoFarmWindow : Window
         {
             if (_account?.HasFarmRoster != true)
             {
-                // No roster yet: the castle capacity is the only ceiling, and
-                // the saved count itself must always be reachable.
-                var perUnit = FarmCatalog.LoadOf(slot.TroopId);
-                var capacity = MarchCapacity();
-                var capacityLimit = perUnit > 0 && capacity > 0
-                    ? Math.Min(capacity / perUnit, (ulong)uint.MaxValue)
-                    : (ulong)uint.MaxValue;
-                maximum = Math.Min(Math.Max(capacityLimit, slot.TroopCount), (ulong)uint.MaxValue);
-                if (maximum < slot.TroopCount)
-                    maximum = (ulong)uint.MaxValue;
+                // No roster yet: keep the saved count reachable and do not
+                // impose a castle-march capacity ceiling on the slider.
+                maximum = slot.TroopCount > uint.MaxValue
+                    ? (ulong)uint.MaxValue
+                    : Math.Max((ulong)uint.MaxValue, slot.TroopCount);
             }
             else
             {
@@ -806,6 +787,7 @@ public partial class AutoFarmWindow : Window
                 FontSize = 9,
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
+                Foreground = Brush("InkBrush"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -970,7 +952,10 @@ public partial class AutoFarmWindow : Window
             Opacity = opacity,
             Cursor = new Cursor(StandardCursorType.Hand)
         };
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var panel = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("38,8,*")
+        };
         if (picture is not null)
         {
             panel.Children.Add(new Border
@@ -996,18 +981,23 @@ public partial class AutoFarmWindow : Window
                 {
                     Text = "＋",
                     HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Foreground = Brush("InkBrush")
                 }
             });
         }
 
-        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var text = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(text, 2);
         detailText = new TextBlock
         {
             Text = line,
             FontSize = 10,
             TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 130
+            Foreground = Brush("InkBrush")
         };
         text.Children.Add(detailText);
         noteText = null;
@@ -1019,8 +1009,7 @@ public partial class AutoFarmWindow : Window
                 IsVisible = note is not null,
                 FontSize = 9,
                 Foreground = Brush("WarnBrush"),
-                TextWrapping = TextWrapping.Wrap,
-                MaxWidth = 130
+                TextWrapping = TextWrapping.Wrap
             };
             text.Children.Add(noteText);
         }
@@ -1201,8 +1190,6 @@ public partial class AutoFarmWindow : Window
             Number(load), 100, Number(load), Duration(seconds));
         if (slot.TroopId != 0 && TroopsStillFree(slot.TroopId, index) == 0 && slot.TroopCount > 0)
             summary += " · " + Localizer.Instance["AutoFarmStackSpent"];
-        if (MarchCapacity() > 0 && load > MarchCapacity())
-            summary += " · " + Localizer.Instance["AutoFarmOverCapacity"];
         ui.Summary!.Text = summary;
     }
 
@@ -1297,7 +1284,7 @@ public partial class AutoFarmWindow : Window
     {
         PlanCaption!.Text = FarmCatalog.IsLoaded
             ? Localizer.Instance.Format("AutoFarmPlanCaption",
-                PlannedCastleLevel(), SlotCount(), Number(MarchCapacity()))
+                PlannedCastleLevel(), SlotCount())
             : Localizer.Instance["AutoFarmNoCatalog"];
     }
 

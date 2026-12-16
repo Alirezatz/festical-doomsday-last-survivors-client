@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Platform;
 using System.Net;
 using System.Text.Json;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Services;
 
 namespace FesticalDoomsday.Client.Views;
@@ -94,6 +95,7 @@ public partial class GpcDirectLoginWindow : Window
     {
         try
         {
+            LoginWebView.UserAgent = GpcLogin.BuildEntryUserAgent(_context.GameId);
             var entryUrl = DirectLogin.BuildEntryUrl(_context.Udid, _context.Uiid, _context.GameId);
             var entryUri = new Uri(entryUrl);
             LoginWebView.Source = entryUri;

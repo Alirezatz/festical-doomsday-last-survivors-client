@@ -956,3 +956,67 @@ public static class FarmPlanSendPolicy
         : !connected ? FarmPlanSend.OfflineWillStart
         : FarmPlanSend.Send;
 }
+
+/// <summary>How much of one army stack remains after all participating slots reserve their selections.</summary>
+public static class FarmArmySelectionPolicy
+{
+    public static ulong TroopsStillFree(
+        ulong owned,
+        IReadOnlyList<AutoFarmSlotPlan> slots,
+        uint slotCount,
+        uint troopId,
+        int excludeSlot)
+    {
+        var planned = 0UL;
+        var count = (int)Math.Min(slotCount, (uint)slots.Count);
+        for (var index = 0; index < count; index++)
+        {
+            if (index == excludeSlot)
+                continue;
+
+            var slot = slots[index];
+            if (!slot.Enabled ||
+                slot.TroopId == 0 ||
+                slot.TroopCount == 0 ||
+                slot.Hero1 == 0)
+                continue;
+
+            if (slot.TroopId == troopId)
+                planned += slot.TroopCount;
+            if (slot.VehicleId == troopId)
+                planned += 1;
+        }
+
+        return owned - Math.Min(owned, planned);
+    }
+
+    public static ulong TroopsStillFree(
+        ulong owned,
+        IReadOnlyList<AutoFarmSlotPayload> slots,
+        uint slotCount,
+        uint troopId,
+        int excludeSlot)
+    {
+        var planned = 0UL;
+        var count = (int)Math.Min(slotCount, (uint)slots.Count);
+        for (var index = 0; index < count; index++)
+        {
+            if (index == excludeSlot)
+                continue;
+
+            var slot = slots[index];
+            if (!slot.Enabled ||
+                slot.TroopId == 0 ||
+                slot.TroopCount == 0 ||
+                slot.Hero1 == 0)
+                continue;
+
+            if (slot.TroopId == troopId)
+                planned += slot.TroopCount;
+            if (slot.VehicleId == troopId)
+                planned += 1;
+        }
+
+        return owned - Math.Min(owned, planned);
+    }
+}

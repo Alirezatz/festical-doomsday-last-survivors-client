@@ -16,6 +16,7 @@ public partial class UpdateOpcodesWindow : Window
     private CancellationTokenSource? _cancellation;
     private OpcodeUpdateStage? _currentStage;
     private bool _busy;
+    private bool _restartRequired;
 
     // Ordering guard for progress reports: Avalonia does not guarantee that a
     // Progress<T> callback queued just before the service returned runs before
@@ -122,10 +123,13 @@ public partial class UpdateOpcodesWindow : Window
             "نسخهٔ بازی را با جدول کدهای پیام مقایسه کن. پوشهٔ بازی فقط خواندنی است.");
         GamePathLabel.Text = Text("Game client folder", "پوشهٔ کلاینت بازی");
         BrowseGameButton.Content = Text("Browse…", "انتخاب پوشه…");
-        DetectedVersionLabel.Text = Text("Detected version", "نسخهٔ شناسایی‌شده");
+        DetectedVersionLabel.Text = Text("Game version", "نسخهٔ بازی");
+        CurrentVersionLabel.Text = Text("Client data version", "نسخهٔ داده‌های کلاینت");
         ChangesLabel.Text = Text("Show changed opcodes", "نمایش کدهای پیام تغییر‌یافته");
-        CancelButton.Content = Text("Cancel", "لغو");
-        UpdateButton.Content = _busy ? Text("Updating…", "در حال به‌روزرسانی…") : Text("Update", "به‌روزرسانی");
+        CancelButton.Content = _restartRequired ? Text("Close", "بستن") : Text("Cancel", "لغو");
+        UpdateButton.Content = _restartRequired
+            ? Text("Restart required", "نیاز به راه‌اندازی مجدد")
+            : _busy ? Text("Updating…", "در حال به‌روزرسانی…") : Text("Update", "به‌روزرسانی");
         if (string.IsNullOrEmpty(StatusText.Text))
             StatusText.Text = Text("Choose the original game client folder.", "پوشهٔ اصلی کلاینت بازی را انتخاب کن.");
     }
@@ -169,6 +173,9 @@ public partial class UpdateOpcodesWindow : Window
         ChangesExpander.IsVisible = false;
         ChangesText.Text = string.Empty;
         DetectedVersionText.Text = "—";
+        CurrentVersionText.Text = "—";
+        StatusText.Foreground = this.FindResource("MutedStrongBrush") as IBrush;
+        StatusText.FontWeight = FontWeight.Normal;
         _currentStage = null;
         Volatile.Write(ref _progressClosed, 0);
         _cancellation = new CancellationTokenSource();
@@ -188,44 +195,7 @@ public partial class UpdateOpcodesWindow : Window
             // Close progress before writing the final status: any progress
             // report still queued on the dispatcher must not overwrite it.
             Volatile.Write(ref _progressClosed, 1);
-            if (result.Client is not null)
-                DetectedVersionText.Text = FormatClientVersion(result.Client.Version);
-
-            switch (result.Status)
-            {
-                case OpcodeUpdateStatus.UpToDate:
-                    StatusText.Text = Text(
-                        $"Already up to date (client {FormatClientVersion(result.Client?.Version ?? "unknown")})",
-                        $"به‌روز است (کلاینت {FormatClientVersion(result.Client?.Version ?? "نامشخص")})");
-                    break;
-                case OpcodeUpdateStatus.Updated:
-                    StatusText.Text = Text(
-                        $"Done: {result.Added} added, {result.Removed} removed, {result.Renamed} renamed; protocol layout ({result.LayoutMessageCount} messages) refreshed. Restart the app to use the updated data.",
-                        $"تمام شد: {result.Added} افزوده، {result.Removed} حذف، {result.Renamed} تغییر نام؛ ساختار پروتکل ({result.LayoutMessageCount} پیام) تازه شد. برای استفاده از داده‌های جدید برنامه را دوباره اجرا کن.");
-                    if (!string.IsNullOrWhiteSpace(result.CatalogRefresh))
-                        StatusText.Text += " " + result.CatalogRefresh;
-                    ShowChanges(result.Changes);
-                    break;
-                case OpcodeUpdateStatus.ExtractionNotImplemented:
-                    StatusText.Text = Text("Extraction not implemented yet.", "استخراج هنوز پیاده‌سازی نشده است.");
-                    ShowError(result.Error?.Message);
-                    break;
-                case OpcodeUpdateStatus.OutOfDate:
-                    StatusText.Text = Text("The opcode table is out of date.", "جدول کدهای پیام قدیمی است.");
-                    ShowError(result.Error?.Message);
-                    break;
-                case OpcodeUpdateStatus.Cancelled:
-                    StatusText.Text = Text("Update cancelled.", "به‌روزرسانی لغو شد.");
-                    break;
-                case OpcodeUpdateStatus.Preview:
-                    StatusText.Text = Text("Dry run complete; no files were written.", "پیش‌نمایش تمام شد؛ فایلی نوشته نشد.");
-                    ShowChanges(result.Changes);
-                    break;
-                default:
-                    StatusText.Text = Text("Update failed.", "به‌روزرسانی ناموفق بود.");
-                    ShowError(result.Error?.Message);
-                    break;
-            }
+            ApplyUpdateResult(result);
         }
         catch (OperationCanceledException)
         {
@@ -296,7 +266,7 @@ public partial class UpdateOpcodesWindow : Window
         _busy = busy;
         GamePathTextBox.IsEnabled = !busy;
         BrowseGameButton.IsEnabled = !busy;
-        UpdateButton.IsEnabled = !busy;
+        UpdateButton.IsEnabled = !busy && !_restartRequired;
         // Cancel stays available while busy (except during the brief Writing
         // stage, where ApplyProgress disables it) so there is always an escape.
         CancelButton.IsEnabled = busy ? _currentStage != OpcodeUpdateStage.Writing : true;
@@ -338,6 +308,61 @@ public partial class UpdateOpcodesWindow : Window
 
         ChangesText.Text = text.ToString();
         ChangesExpander.IsVisible = true;
+        ChangesExpander.IsExpanded = true;
+    }
+
+    internal void ApplyUpdateResult(OpcodeUpdateResult result)
+    {
+        if (result.Client is not null)
+            DetectedVersionText.Text = FormatClientVersion(result.Client.Version);
+
+        var clientDataVersion = result.Status == OpcodeUpdateStatus.Updated
+            ? result.Client?.Version
+            : result.CurrentVersion;
+        if (!string.IsNullOrWhiteSpace(clientDataVersion))
+            CurrentVersionText.Text = FormatClientVersion(clientDataVersion);
+
+        switch (result.Status)
+        {
+            case OpcodeUpdateStatus.UpToDate:
+                StatusText.Text = Text(
+                    $"Already up to date (game {FormatClientVersion(result.Client?.Version ?? "unknown")})",
+                    $"به‌روز است (بازی {FormatClientVersion(result.Client?.Version ?? "نامشخص")})");
+                break;
+            case OpcodeUpdateStatus.Updated:
+                _restartRequired = true;
+                StatusText.Text = Text(
+                    $"Update completed successfully. Restart the app to load the updated data. {result.Added} added, {result.Removed} removed, {result.Renamed} renamed; protocol layout ({result.LayoutMessageCount} messages) refreshed.",
+                    $"به‌روزرسانی با موفقیت انجام شد. برای بارگذاری داده‌های جدید، برنامه را ببند و دوباره اجرا کن. {result.Added} مورد افزوده، {result.Removed} مورد حذف و {result.Renamed} مورد تغییر نام یافت؛ ساختار پروتکل ({result.LayoutMessageCount} پیام) تازه شد.");
+                StatusText.Foreground = this.FindResource("AccentLightTextBrush") as IBrush;
+                StatusText.FontWeight = FontWeight.SemiBold;
+                UpdateButton.IsEnabled = false;
+                if (!string.IsNullOrWhiteSpace(result.CatalogRefresh))
+                    StatusText.Text += " " + result.CatalogRefresh;
+                ShowChanges(result.Changes);
+                break;
+            case OpcodeUpdateStatus.ExtractionNotImplemented:
+                StatusText.Text = Text("Extraction not implemented yet.", "استخراج هنوز پیاده‌سازی نشده است.");
+                ShowError(result.Error?.Message);
+                break;
+            case OpcodeUpdateStatus.OutOfDate:
+                StatusText.Text = Text("The opcode table is out of date.", "جدول کدهای پیام قدیمی است.");
+                ShowError(result.Error?.Message);
+                break;
+            case OpcodeUpdateStatus.Cancelled:
+                StatusText.Text = Text("Update cancelled.", "به‌روزرسانی لغو شد.");
+                break;
+            case OpcodeUpdateStatus.Preview:
+                StatusText.Text = Text("Dry run complete; no files were written.", "پیش‌نمایش تمام شد؛ فایلی نوشته نشد.");
+                ShowChanges(result.Changes);
+                break;
+            default:
+                StatusText.Text = Text("Update failed.", "به‌روزرسانی ناموفق بود.");
+                ShowError(result.Error?.Message);
+                break;
+        }
+
+        ApplyLanguage();
     }
 
     private string FormatClientVersion(string version) =>

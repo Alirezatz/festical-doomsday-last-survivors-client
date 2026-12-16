@@ -6,6 +6,7 @@ using System.Reflection;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Models;
 using FesticalDoomsday.Client.Services;
 using FesticalDoomsday.Client.Views;
@@ -80,6 +81,32 @@ public class SectionEAvaloniaTests
     {
         try { if (window.IsVisible) window.Close(); } catch { }
         try { Directory.Delete(directory, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public void MainWindow_ShowsConfiguredGameVersionBesideClientVersion()
+    {
+        RunOnUi(() =>
+        {
+            var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            var window = new MainWindow(Path.Combine(directory, "accounts.json"), false);
+            try
+            {
+                Assert.Equal(
+                    $"Game v{GpcLogin.GameVersion}",
+                    window.FindControl<TextBlock>("GameVersionBadgeText")?.Text);
+                window.ApplyLanguage(true);
+                Assert.Equal(
+                    $"بازی v{GpcLogin.GameVersion}",
+                    window.FindControl<TextBlock>("GameVersionBadgeText")?.Text);
+            }
+            finally
+            {
+                window.Close();
+                CleanupMainWindow(window, directory);
+            }
+        });
     }
 
     [Fact]

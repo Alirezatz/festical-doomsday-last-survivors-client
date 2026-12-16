@@ -73,9 +73,11 @@ public class UpdateOpcodesProgressTests
                 var pathBox = window.FindControl<TextBox>("GamePathTextBox");
                 var statusText = window.FindControl<TextBlock>("StatusText");
                 var detectedText = window.FindControl<TextBlock>("DetectedVersionText");
+                var currentVersionText = window.FindControl<TextBlock>("CurrentVersionText");
                 var updateButton = window.FindControl<Button>("UpdateButton");
                 Assert.NotNull(pathBox);
                 Assert.NotNull(statusText);
+                Assert.NotNull(currentVersionText);
                 Assert.NotNull(updateButton);
                 pathBox!.Text = gameRoot;
 
@@ -98,12 +100,68 @@ public class UpdateOpcodesProgressTests
                     Thread.Sleep(5);
                 }
 
-                Assert.Equal("Already up to date (client v1.63.0)", statusText!.Text);
+                Assert.Equal("Already up to date (game v1.63.0)", statusText!.Text);
                 Assert.Equal("v1.63.0", detectedText!.Text);
+                Assert.Equal("v1.63.0", currentVersionText!.Text);
                 Assert.True(updateButton.IsEnabled);
                 Assert.False(dumper.Called, "Equal versions must not run Il2CppDumper.");
                 Assert.False(File.Exists(Path.Combine(directory, "opcodes.json")),
                     "An up-to-date table must not be rewritten.");
+            }
+            finally
+            {
+                window?.Close();
+                Localizer.Instance.SetLanguage(false);
+                Directory.Delete(directory, recursive: true);
+            }
+        }, CancellationToken.None);
+    }
+
+    [Fact]
+    public void UpdatedResult_ShowsRestartRequirementAndBothVersions()
+    {
+        using var session = HeadlessUnitTestSession.StartNew(
+            typeof(ProgressEntryPoint),
+            AvaloniaTestIsolationLevel.PerTest);
+
+        session.Dispatch(() =>
+        {
+            Localizer.Instance.SetLanguage(false);
+            var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            UpdateOpcodesWindow? window = null;
+            try
+            {
+                var service = new OpcodesUpdateService(
+                    new GameClientLocator(),
+                    new ClientVersionDetector(),
+                    new Il2CppDumperOpcodeSource(),
+                    new OpcodeJsonWriter(),
+                    Path.Combine(directory, "opcodes.json"),
+                    () => new OpcodeSnapshot("1.62.0",
+                        new Dictionary<int, string> { [1] = "compiled" }),
+                    new FakeDumperRunner());
+                window = new UpdateOpcodesWindow(
+                    new OpcodeUpdateSettingsStore(Path.Combine(directory, "settings.json")),
+                    service);
+                window.Show();
+
+                window.ApplyUpdateResult(new OpcodeUpdateResult(
+                    OpcodeUpdateStatus.Updated,
+                    new ClientVersionInfo("1.63.0", "fingerprint", "test"),
+                    "1.62.0",
+                    Added: 1,
+                    Changes: [new OpcodeChange(1, "OldName", "NewName")],
+                    LayoutMessageCount: 2));
+
+                Assert.Equal("v1.63.0", window.FindControl<TextBlock>("DetectedVersionText")!.Text);
+                Assert.Equal("v1.63.0", window.FindControl<TextBlock>("CurrentVersionText")!.Text);
+                Assert.Contains("Update completed successfully", window.FindControl<TextBlock>("StatusText")!.Text);
+                Assert.Contains("Restart the app", window.FindControl<TextBlock>("StatusText")!.Text);
+                Assert.Equal("Restart required", window.FindControl<Button>("UpdateButton")!.Content);
+                Assert.False(window.FindControl<Button>("UpdateButton")!.IsEnabled);
+                Assert.Equal("Close", window.FindControl<Button>("CancelButton")!.Content);
+                Assert.True(window.FindControl<Expander>("ChangesExpander")!.IsExpanded);
             }
             finally
             {
