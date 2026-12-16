@@ -694,8 +694,8 @@ public sealed class Localizer : INotifyPropertyChanged
         ["AutoFarmResume"] = ("Resume", "ادامه"),
         ["AutoFarmStatePaused"] = ("paused", "متوقف شده"),
         ["AutoFarmHeroClaimed"] = ("in slot {0}", "در اسلات {0}"),
-        ["AutoFarmPlanCaption"] = ("Castle {0} · marches {1} · load {2}",
-            "قلعهٔ {0} · اعزام‌های {1} · حمل {2}"),
+        ["AutoFarmPlanCaption"] = ("Castle {0} · marches {1}",
+            "قلعهٔ {0} · اعزام‌های {1}"),
         ["AutoFarmHeroBusy"] = ("Slot {0}: its hero is already leading another march — recall that march or pick a different hero for this slot; the slot retries on its own.",
             "اسلات {0}: قهرمان این اسلات از قبل در یک اعزام دیگر است — آن اعزام را فراخوان یا برای این اسلات قهرمان دیگری انتخاب کن؛ اسلات خودش دوباره تلاش می‌کند."),
 

@@ -15,7 +15,6 @@
     <Grid x:Name="RootGrid" Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" MinHeight="150" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="190" MinHeight="100" />
@@ -27,6 +26,8 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
@@ -51,11 +52,26 @@
                                    Foreground="{StaticResource VersionBadgeTextBrush}"
                                    VerticalAlignment="Center" />
                     </Border>
+                    <Border x:Name="GameVersionBadge"
+                            Background="{StaticResource SurfaceBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
+                        <TextBlock x:Name="GameVersionBadgeText" FontSize="9.5" FontWeight="Bold"
+                                   Foreground="{StaticResource InkBrush}"
+                                   VerticalAlignment="Center" />
+                    </Border>
                 </StackPanel>
                 <TextBlock x:Name="HeaderTitle" Classes="title" Text="{loc:Loc Key=HeaderTitle}"
                            Margin="0,3,0,2" />
                 <TextBlock Classes="subtitle" Text="{loc:Loc Key=HeaderSubtitle}"
                            TextTrimming="CharacterEllipsis" MaxLines="1" />
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,3,0,0">
+                    <Border x:Name="StatusDot" Width="6" Height="6" CornerRadius="3"
+                            Background="{StaticResource MutedBrush}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="StatusLine" Classes="caption"
+                               TextWrapping="Wrap" MaxLines="1" TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                </StackPanel>
             </StackPanel>
 
             <Menu Grid.Column="2" Margin="0,0,10,0">
@@ -140,125 +156,15 @@
                             Click="Persian_Click" />
                 </StackPanel>
             </Border>
+            <Button x:Name="UpdateOpcodesButton" Grid.Column="6" Classes="secondary"
+                    Content="{loc:Loc Key=UpdateOpcodes}" Margin="10,0,0,0"
+                    Click="UpdateOpcodes_Click"
+                    ToolTip.Tip="{loc:Loc Key=UpdateOpcodes}" />
 
         </Grid>
 
-        <!-- ===== control panel ===== -->
-        <Border Grid.Row="1" IsVisible="False" Background="{StaticResource CardGradientBrush}"
-                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                CornerRadius="14" Padding="18,16">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-
-                <Grid Grid.Row="0">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="22" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="22" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-
-                    <!-- connection -->
-                    <StackPanel Grid.Column="0">
-                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,9">
-                            <Border Width="3" Height="12" CornerRadius="2"
-                                    Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
-                            <TextBlock Classes="groupTitle" Text="{loc:Loc Key=ConnectionGroup}" />
-                        </StackPanel>
-                        <TextBlock Classes="label" Text="{loc:Loc Key=ConnectionHint}" Margin="0,0,0,6" />
-                        <Border Background="{StaticResource FieldBrush}"
-                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                                CornerRadius="8" Padding="11,0" Height="36">
-                            <TextBlock x:Name="ConnectionSummary" Text="—"
-                                       Foreground="{StaticResource MutedStrongBrush}" FontSize="11.5"
-                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        </Border>
-                        <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
-                            <Button x:Name="ConnectButton" Grid.Column="0" HorizontalAlignment="Stretch"
-                                    Click="Connect_Click" />
-                            <Button x:Name="DisconnectAll" Grid.Column="2" HorizontalAlignment="Stretch"
-                                    Classes="danger" Click="DisconnectAll_Click" />
-                        </Grid>
-                    </StackPanel>
-
-                    <!-- alliance -->
-                    <StackPanel Grid.Column="2">
-                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,9">
-                            <Border Width="3" Height="12" CornerRadius="2"
-                                    Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
-                            <TextBlock Classes="groupTitle" Text="{loc:Loc Key=AllianceGroup}" />
-                        </StackPanel>
-                        <TextBlock Classes="label" Text="{loc:Loc Key=AllianceIdLabel}" Margin="0,0,0,6" />
-                        <TextBox x:Name="AllianceNameTextBox" VerticalContentAlignment="Center"
-                                 PlaceholderText="_CC"
-                                 ToolTip.Tip="{loc:Loc Key=AllianceIdTip}"
-                                 TextChanged="AllianceName_TextChanged" />
-                        <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
-                            <Button x:Name="JoinAlliance" Grid.Column="0" HorizontalAlignment="Stretch"
-                                    Content="{loc:Loc Key=JoinAlliance}" Click="JoinAlliance_Click"
-                                    ToolTip.Tip="{loc:Loc Key=JoinAllianceTip}" />
-                            <Button x:Name="LeaveAlliance" Grid.Column="2" HorizontalAlignment="Stretch"
-                                    Classes="danger" Content="{loc:Loc Key=LeaveAlliance}"
-                                    Click="LeaveAlliance_Click"
-                                    ToolTip.Tip="{loc:Loc Key=LeaveAllianceTip}" />
-                        </Grid>
-                        <TextBlock Classes="label" Text="{loc:Loc Key=AccountGroupLabel}" Margin="0,10,0,6" />
-                        <TextBox x:Name="AccountGroupTextBox" VerticalContentAlignment="Center"
-                                 PlaceholderText="Group name" />
-                        <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
-                            <Button x:Name="AssignAccountGroup" Grid.Column="0" HorizontalAlignment="Stretch"
-                                    Content="{loc:Loc Key=AccountGroupAssign}" Click="AssignAccountGroup_Click" />
-                            <Button x:Name="RemoveAccountGroup" Grid.Column="2" HorizontalAlignment="Stretch"
-                                    Classes="secondary" Content="{loc:Loc Key=AccountGroupRemove}"
-                                    Click="RemoveAccountGroup_Click" />
-                        </Grid>
-                    </StackPanel>
-
-                    <!-- server -->
-                    <StackPanel Grid.Column="4">
-                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,9">
-                            <Border Width="3" Height="12" CornerRadius="2"
-                                    Background="{StaticResource AccentBrush}" VerticalAlignment="Center" />
-                            <TextBlock Classes="groupTitle" Text="{loc:Loc Key=ServerGroup}" />
-                        </StackPanel>
-                        <TextBlock Classes="label" Text="{loc:Loc Key=CustomServerLabel}" Margin="0,0,0,6" />
-                        <TextBox x:Name="CustomServerHostTextBox" VerticalContentAlignment="Center"
-                                 PlaceholderText="example.com:443"
-                                 ToolTip.Tip="{loc:Loc Key=CustomServerTip}"
-                                 TextChanged="CustomServerHost_TextChanged" />
-                        <Grid ColumnDefinitions="*,8,*" Margin="0,10,0,0">
-                            <Button x:Name="CustomServerButton" Grid.Column="0" HorizontalAlignment="Stretch"
-                                    Click="CustomServer_Click" ToolTip.Tip="{loc:Loc Key=UseCustomServerTip}" />
-                            <Button x:Name="DisableCustomServerButton" Grid.Column="2" HorizontalAlignment="Stretch"
-                                    Classes="secondary" Content="{loc:Loc Key=DisableCustomServer}"
-                                    Click="DisableCustomServer_Click" />
-                        </Grid>
-                    </StackPanel>
-                </Grid>
-
-                <Border Grid.Row="1" Height="1" Background="{StaticResource AccentRuleBrush}"
-                        Margin="0,14,0,0" />
-
-                <Grid Grid.Row="2" Margin="0,12,0,0" ColumnDefinitions="Auto,*,Auto">
-                    <Border x:Name="StatusDot" Width="6" Height="6" CornerRadius="3"
-                            Background="{StaticResource MutedBrush}" VerticalAlignment="Top"
-                            Margin="0,5,0,0" />
-                    <TextBlock x:Name="StatusLine" Grid.Column="1" Classes="caption"
-                               TextWrapping="Wrap" Margin="9,0,0,0" />
-                    <Button x:Name="UpdateOpcodesButton" Grid.Column="2" Classes="secondary"
-                            Content="{loc:Loc Key=UpdateOpcodes}" Margin="12,0,0,0"
-                            Click="UpdateOpcodes_Click" />
-                </Grid>
-            </Grid>
-        </Border>
-
         <!-- ===== accounts ===== -->
-        <Grid Grid.Row="2" Margin="0,16,0,0">
+        <Grid Grid.Row="1" Margin="0,16,0,0">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -626,10 +532,10 @@
         </Grid>
 
         <!-- ===== resizable console ===== -->
-        <GridSplitter x:Name="ConsoleSplitter" Grid.Row="3" Height="10" HorizontalAlignment="Stretch"
+        <GridSplitter x:Name="ConsoleSplitter" Grid.Row="2" Height="10" HorizontalAlignment="Stretch"
                       VerticalAlignment="Center" Background="Transparent" />
 
-        <Border x:Name="ConsolePanel" Grid.Row="4" Background="{StaticResource ConsoleBackgroundBrush}"
+        <Border x:Name="ConsolePanel" Grid.Row="3" Background="{StaticResource ConsoleBackgroundBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                 CornerRadius="14" Padding="6" ClipToBounds="True"
                 FlowDirection="LeftToRight">
@@ -696,7 +602,7 @@
         </Border>
 
         <!-- ===== community ===== -->
-        <Border Grid.Row="5" Background="{StaticResource CardGradientBrush}"
+        <Border Grid.Row="4" Background="{StaticResource CardGradientBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                 CornerRadius="12" Padding="11,8" Margin="0,12,0,0">
             <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto">

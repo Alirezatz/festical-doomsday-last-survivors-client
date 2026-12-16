@@ -21,7 +21,14 @@ public static class OpcodeTable
         "DlsResourceFarm",
         "opcodes.json");
 
-    public static string ActiveClientVersion => Volatile.Read(ref _activeClientVersion);
+    public static string ActiveClientVersion
+    {
+        get
+        {
+            _ = Opcodes.Names;
+            return Volatile.Read(ref _activeClientVersion);
+        }
+    }
 
     public static OpcodeSnapshot CurrentSnapshot()
     {

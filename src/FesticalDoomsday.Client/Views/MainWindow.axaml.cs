@@ -1324,6 +1324,10 @@ public partial class MainWindow : Window
         FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         EnglishButton.Classes.Set("active", !persian);
         PersianButton.Classes.Set("active", persian);
+        GameVersionBadgeText.Text = $"{(persian ? "بازی" : "Game")} v{GpcLogin.GameVersion}";
+        ToolTip.SetTip(GameVersionBadge, persian
+            ? $"نسخهٔ بازی که کلاینت برای ورود IGG استفاده می‌کند: {GpcLogin.GameVersion}"
+            : $"Game version used by the client for IGG login: {GpcLogin.GameVersion}");
         var arrow = persian ? "←" : "→";
         TelegramArrow.Text = arrow;
         YouTubeArrow.Text = arrow;
@@ -1643,51 +1647,15 @@ public partial class MainWindow : Window
         var connectedAccounts = actionAccounts.Where(account => account.IsConnected).ToArray();
         var connectingCount = actionAccounts.Count(account => account.IsConnecting);
 
-        ConnectButton.Content = Localizer.Instance[
-            _bulkConnectRunning ? "ConnectAllBusy" : "ConnectAll"];
-        ConnectButton.IsEnabled = actionAccounts.Count > 0
-                                  && !busy
-                                  && actionAccounts.Any(account => !account.IsConnected);
-
-        DisconnectAll.Content = Localizer.Instance[
-            _disconnectAllRunning ? "DisconnectAllBusy" : "DisconnectAll"];
-        DisconnectAll.IsEnabled = connectedAccounts.Length > 0 && !busy;
-
-        LeaveAlliance.IsEnabled = connectedAccounts.Length > 0 && !busy;
-        JoinAlliance.IsEnabled = connectedAccounts.Length > 0
-                                        && !busy
-                                        && !string.IsNullOrWhiteSpace(AllianceNameTextBox.Text);
         var selectedAccounts = GetSelectedAccounts();
         SelectionMenuItem.IsEnabled = selectedAccounts.Count > 0;
         var hasConnectedSelectedAccount = selectedAccounts
             .Any(account => account.IsConnected);
         JoinSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
         LeaveSelectedMenuItem.IsEnabled = hasConnectedSelectedAccount && !busy;
-        AllianceNameTextBox.IsEnabled = !busy;
-
-        var hasConnectingAccounts = _bulkConnectRunning || _disconnectAllRunning
-                                    || _accounts.Any(account => account.IsConnecting);
-        var targets = GetSelectedOrAllAccounts();
-        CustomServerHostTextBox.IsEnabled = !hasConnectingAccounts;
-        var hasValidCustomServer = TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out _);
-        CustomServerButton.IsEnabled = !hasConnectingAccounts
-                                       && targets.Count > 0
-                                       && hasValidCustomServer;
-        DisableCustomServerButton.IsEnabled = !hasConnectingAccounts && targets.Count > 0;
-        CustomServerButton.Content = Localizer.Instance["UseCustomServer"];
-        DisableCustomServerButton.Content = Localizer.Instance["DisableCustomServer"];
 
         var total = _accounts.Count;
         var selectedCount = _accounts.Count(account => account.IsSelected);
-        var scopedCount = actionAccounts.Count;
-
-        ConnectionSummary.Text = scopedCount == 0
-            ? Localize("No accounts in scope", "اکانتی در محدوده نیست")
-            : selectedCount > 0
-                ? Localize($"{selectedCount} selected · {connectedAccounts.Length} online",
-                    $"{selectedCount} انتخاب‌شده · {connectedAccounts.Length} متصل")
-                : Localize($"{scopedCount} in scope · {connectedAccounts.Length} online",
-                    $"{scopedCount} در محدوده · {connectedAccounts.Length} متصل");
 
         if (total == 0)
         {
@@ -1759,30 +1727,6 @@ public partial class MainWindow : Window
         {
             return false;
         }
-    }
-
-    private void CustomServerHost_TextChanged(object? sender, TextChangedEventArgs e)
-    {
-        var text = CustomServerHostTextBox.Text?.Trim() ?? string.Empty;
-        if (text.Length == 0)
-        {
-            CustomServerHostTextBox.BorderBrush = FindBrush("LineStrongBrush");
-            ToolTip.SetTip(CustomServerHostTextBox, Localizer.Instance["CustomServerTip"]);
-        }
-        else if (TryNormalizeServerHost(text, out _))
-        {
-            CustomServerHostTextBox.BorderBrush = FindBrush("AccentBrush");
-            ToolTip.SetTip(CustomServerHostTextBox, Localizer.Instance["CustomServerTip"]);
-        }
-        else
-        {
-            CustomServerHostTextBox.BorderBrush = FindBrush("DangerLineBrush");
-            ToolTip.SetTip(CustomServerHostTextBox,
-                Localize("Invalid: use a hostname, IP, or IP:port.",
-                    "Non valido: usa un hostname, IP o IP:porta."));
-        }
-
-        UpdateControls();
     }
 
     /// <summary>
@@ -2011,29 +1955,6 @@ public partial class MainWindow : Window
             AddLog(message);
         }
 
-        UpdateControls();
-    }
-
-    private void CustomServer_Click(object? sender, RoutedEventArgs e)
-    {
-        if (!TryNormalizeServerHost(CustomServerHostTextBox.Text ?? string.Empty, out var host))
-        {
-            SetStatus(Localize("Enter a valid hostname or IP with a port (for example 192.168.1.10:443).",
-                "یک میزبان یا IP معتبر همراه با پورت وارد کن (مثلاً 192.168.1.10:443)."), "warn");
-            CustomServerHostTextBox.Focus();
-            return;
-        }
-
-        var targets = GetSelectedOrAllAccounts();
-        foreach (var account in targets)
-        {
-            account.CustomServerHost = host;
-            account.UseCustomServer = true;
-            account.PersistCustomServer();
-        }
-
-        SetStatus(Localize($"Custom server enabled for {targets.Count} selected account(s): {host}",
-            $"سرور سفارشی برای {targets.Count} اکانت انتخاب‌شده فعال شد: {host}"), "success");
         UpdateControls();
     }
 
@@ -2543,64 +2464,8 @@ public partial class MainWindow : Window
         _ => ("human-like", "شبیه‌ساز انسانی")
     };
 
-    private void AllianceName_TextChanged(object? sender, TextChangedEventArgs e)
-    {
-        if (IsLoaded)
-            UpdateControls();
-    }
-
     private static TimeSpan RandomHumanDelay() =>
         TimeSpan.FromSeconds(1.0 + Random.Shared.NextDouble() * 4.0);
-
-    private void AssignAccountGroup_Click(object? sender, RoutedEventArgs e)
-    {
-        var selected = GetSelectedAccounts();
-        if (selected.Count == 0)
-        {
-            AddLog(Localize("Select one or more accounts before assigning a group.",
-                "برای اختصاص گروه، یک یا چند اکانت را انتخاب کن."), "warn");
-            return;
-        }
-
-        var groupName = AccountGroupTextBox.Text?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(groupName))
-        {
-            AddLog(Localize("Enter a group name.", "نام گروه را وارد کن."), "warn");
-            AccountGroupTextBox.Focus();
-            return;
-        }
-
-        foreach (var account in selected)
-        {
-            account.AccountGroup = groupName;
-            account.PersistAccountGroup();
-        }
-
-        RefreshUi();
-        AddLog(Localize($"Assigned {selected.Count} account(s) to group “{groupName}”.",
-            $"{selected.Count} اکانت به گروه «{groupName}» اختصاص یافت."), "success");
-    }
-
-    private void RemoveAccountGroup_Click(object? sender, RoutedEventArgs e)
-    {
-        var selected = GetSelectedAccounts();
-        if (selected.Count == 0)
-        {
-            AddLog(Localize("Select one or more accounts before removing a group.",
-                "برای حذف از گروه، یک یا چند اکانت را انتخاب کن."), "warn");
-            return;
-        }
-
-        foreach (var account in selected)
-        {
-            account.AccountGroup = string.Empty;
-            account.PersistAccountGroup();
-        }
-
-        RefreshUi();
-        AddLog(Localize($"Removed {selected.Count} account(s) from their groups.",
-            $"{selected.Count} اکانت از گروه خود حذف شدند."), "success");
-    }
 
     private async void LeaveAlliance_Click(object? sender, RoutedEventArgs e)
     {
@@ -2624,38 +2489,6 @@ public partial class MainWindow : Window
             return;
 
         await RunGuildActionAsync(connectedAccounts, "leave", null);
-    }
-
-    private async void JoinAlliance_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_guildActionRunning || _bulkConnectRunning || _disconnectAllRunning ||
-            _accounts.Any(account => account.IsConnecting))
-        {
-            return;
-        }
-
-        var connectedAccounts = GetSelectedAccounts().Where(account => account.IsConnected).ToArray();
-        if (connectedAccounts.Length == 0)
-            return;
-        var guildName = AllianceNameTextBox.Text?.Trim() ?? string.Empty;
-        if (guildName.Length == 0)
-        {
-            AddLog(Localize("Enter an Alliance TAG, optionally in [TAG]Name format.",
-                "TAG اتحاد را وارد کن؛ در صورت تمایل با قالب [TAG]Name."), "warn");
-            AllianceNameTextBox.Focus();
-            return;
-        }
-
-        var confirmed = await Dialogs.ConfirmAsync(this,
-            Localize("Confirm join alliance", "تأیید پیوستن به اتحاد"),
-            Localize(
-                $"Search for Alliance TAG/name “{guildName}” and send a join request to {connectedAccounts.Length} connected account(s), one at a time with a random 1-5 second delay? The server may require approval.",
-                $"اتحاد با TAG/نام «{guildName}» جست‌وجو و درخواست پیوستن برای {connectedAccounts.Length} اکانت متصل، یکی‌یکی و با تأخیر تصادفی ۱ تا ۵ ثانیه ارسال شود؟ ممکن است سرور تأیید مدیر اتحاد را لازم بدارد."),
-            Localizer.Instance["DialogJoin"], Localizer.Instance["DialogCancel"]);
-        if (!confirmed)
-            return;
-
-        await RunGuildActionAsync(connectedAccounts, "join_by_name", guildName);
     }
 
     private async Task RunGuildActionAsync(
@@ -3941,9 +3774,9 @@ public partial class MainWindow : Window
     private void ApplyConsoleVisibility()
     {
         var visible = _consoleVisible;
-        RootGrid.RowDefinitions[3].Height = visible ? GridLength.Auto : new GridLength(0);
-        RootGrid.RowDefinitions[4].Height = visible ? new GridLength(190) : new GridLength(0);
-        RootGrid.RowDefinitions[4].MinHeight = visible ? 100 : 0;
+        RootGrid.RowDefinitions[2].Height = visible ? GridLength.Auto : new GridLength(0);
+        RootGrid.RowDefinitions[3].Height = visible ? new GridLength(190) : new GridLength(0);
+        RootGrid.RowDefinitions[3].MinHeight = visible ? 100 : 0;
         ConsoleSplitter.IsVisible = visible;
         ConsolePanel.IsVisible = visible;
         ConsoleToggleButton.Content = Localizer.Instance[visible ? "ConsoleHide" : "ConsoleShow"];

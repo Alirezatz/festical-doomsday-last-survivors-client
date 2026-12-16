@@ -6,6 +6,35 @@ namespace FesticalDoomsday.Client.Tests;
 public class FarmPolicyTests
 {
     [Fact]
+    public void ArmySelection_UsesRemainingStackWithoutMarchCapacityLimit()
+    {
+        var slots = new[]
+        {
+            new AutoFarmSlotPayload
+            {
+                Enabled = true,
+                Hero1 = 10,
+                TroopId = 100,
+                TroopCount = 70
+            },
+            new AutoFarmSlotPayload
+            {
+                Enabled = true,
+                Hero1 = 11,
+                TroopId = 100,
+                TroopCount = 30
+            }
+        };
+
+        Assert.Equal(70UL,
+            FarmArmySelectionPolicy.TroopsStillFree(100, slots, 2u, 100, 0));
+        Assert.Equal(30UL,
+            FarmArmySelectionPolicy.TroopsStillFree(100, slots, 2u, 100, 1));
+        Assert.Equal(0UL,
+            FarmArmySelectionPolicy.TroopsStillFree(100, slots, 2u, 100, -1));
+    }
+
+    [Fact]
     public void ClassifyStop_PrefersNearbyNodeOverNearbyCastle()
     {
         var stop = FarmMarchGeometry.ClassifyStop(

@@ -2,9 +2,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="FesticalDoomsday.Client.Views.UpdateOpcodesWindow"
         Title="Update Client"
-        Width="720" Height="520"
-        MinWidth="620" MinHeight="460"
-        CanResize="False"
+        Width="800" Height="680"
+        MinWidth="680" MinHeight="540"
+        CanResize="True"
         WindowStartupLocation="CenterOwner"
         Background="{StaticResource WindowBackgroundBrush}"
         Foreground="{StaticResource InkBrush}"
@@ -29,34 +29,43 @@
                 Background="{StaticResource SurfaceBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
                 CornerRadius="8">
-            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+            <Grid ColumnDefinitions="Auto,*,Auto,*" ColumnSpacing="10">
                 <TextBlock x:Name="DetectedVersionLabel" Classes="label"
                            VerticalAlignment="Center" />
                 <TextBlock x:Name="DetectedVersionText" Grid.Column="1"
                            Text="—" VerticalAlignment="Center"
-                           Foreground="{StaticResource AccentLightTextBrush}" />
+                           Foreground="{StaticResource AccentLightTextBrush}"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="CurrentVersionLabel" Grid.Column="2" Classes="label"
+                           VerticalAlignment="Center" />
+                <TextBlock x:Name="CurrentVersionText" Grid.Column="3"
+                           Text="—" VerticalAlignment="Center"
+                           Foreground="{StaticResource AccentLightTextBrush}"
+                           TextTrimming="CharacterEllipsis" />
             </Grid>
         </Border>
 
-        <StackPanel Grid.Row="3" Margin="0,14,0,12" Spacing="8">
-            <ProgressBar x:Name="ProgressIndicator" Height="4"
+        <Grid Grid.Row="3" Margin="0,14,0,12"
+              RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8">
+            <ProgressBar x:Name="ProgressIndicator" Grid.Row="0" Height="4"
                          IsIndeterminate="True" IsVisible="False" />
-            <TextBlock x:Name="StatusText" MinHeight="22"
+            <TextBlock x:Name="StatusText" Grid.Row="1" MinHeight="22"
                        Foreground="{StaticResource MutedStrongBrush}"
                        TextWrapping="Wrap" />
-            <TextBlock x:Name="ErrorText" IsVisible="False"
+            <TextBlock x:Name="ErrorText" Grid.Row="2" IsVisible="False"
                        Foreground="{StaticResource DangerTextBrush}"
                        TextWrapping="Wrap" />
-            <Expander x:Name="ChangesExpander" IsVisible="False">
+            <Expander x:Name="ChangesExpander" Grid.Row="3" IsVisible="False"
+                      VerticalAlignment="Stretch">
                 <Expander.Header>
                     <TextBlock x:Name="ChangesLabel" />
                 </Expander.Header>
-                <ScrollViewer MaxHeight="110" Margin="0,7,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,7,0,0">
                     <TextBlock x:Name="ChangesText" FontFamily="Consolas"
                                FontSize="11" TextWrapping="Wrap" />
                 </ScrollViewer>
             </Expander>
-        </StackPanel>
+        </Grid>
 
         <StackPanel Grid.Row="4" Orientation="Horizontal"
                     HorizontalAlignment="Right" Spacing="9">

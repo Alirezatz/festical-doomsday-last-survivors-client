@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using FesticalDoomsday.Client.Updates;
 
 namespace FesticalDoomsday.Client.Backend;
 
@@ -8,7 +10,14 @@ public static class GpcLogin
 {
     public const string DefaultGameId = Protocol.DefaultGameId;
 
-    public const string GameVersion = "1.63.0";
+    private static readonly Regex SupportedGameVersion = new(
+        @"\A\d+\.\d+\.\d+(?:[abfp]\d+)?\z",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static string GameVersion =>
+        SupportedGameVersion.IsMatch(OpcodeTable.ActiveClientVersion)
+            ? OpcodeTable.ActiveClientVersion
+            : "unknown";
     public const string GpcApiBase = "https://apis-dsa.9458.com";
     public const string GpcBindingEndpoint = GpcApiBase + "/ums/member/binding/platform";
     public const string GpcAccessTokenEndpoint = GpcApiBase + "/ums/member/access_token/platform";
@@ -46,12 +55,30 @@ public static class GpcLogin
     }
 
     public static string BuildApiUserAgent(string gameId = DefaultGameId,
-        string version = GameVersion) =>
-        $"Unity/2022.3.62f2 (Windows NT 10.0.26200; Windows) GPC/1.0 (Game/{gameId}_{version}+0; SDK/gpcsdk-unity_0.21.0-su.23-beta.1.0+286)";
+        string? version = null)
+    {
+        version = RequireGameVersion(version);
+        return $"Unity/2022.3.62f2 (Windows NT 10.0.26200; Windows) GPC/1.0 (Game/{gameId}_{version}+0; SDK/gpcsdk-unity_0.21.0-su.23-beta.1.0+286)";
+    }
 
     public static string BuildEntryUserAgent(string gameId = DefaultGameId,
-        string version = GameVersion) =>
-        $"{gameId}/{version} (Windows NT 10.0.26200; Unity 2022.3.62f2) GPCSDK/0.21.0-su.1806-beta.3.0+219 Windows";
+        string? version = null)
+    {
+        version = RequireGameVersion(version);
+        return $"{gameId}/{version} (Windows NT 10.0.26200; Unity 2022.3.62f2) GPCSDK/0.21.0-su.1806-beta.3.0+219 Windows";
+    }
+
+    private static string RequireGameVersion(string? version)
+    {
+        version ??= OpcodeTable.ActiveClientVersion;
+        if (!SupportedGameVersion.IsMatch(version))
+        {
+            throw new InvalidOperationException(
+                "The active game version is unknown. Run Update Client with the installed game, then restart the app before using Direct Login.");
+        }
+
+        return version;
+    }
 
     public static string GenerateEntryNonce() =>
         DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
