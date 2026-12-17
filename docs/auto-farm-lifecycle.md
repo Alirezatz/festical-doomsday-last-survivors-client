@@ -151,10 +151,9 @@ what the plan hopes to send.
    carry the same hero on two active slots, the panel's roster grays out
    heroes another slot claims, and `farm_plan` validation rejects duplicates.
    Vehicles are exempt — the same vehicle may carry every march.
-2. Troop counts are independent per slot: changing one slider does not change
-   the range or count of another slot. Each slider can use up to the stack the
-   account owns; the plan rejects a combined amount above that stock, and no
-   automatic balancing reduces or redistributes the user's choices.
+2. A troop stack's count is shared across the active slots: what a slot plans
+   subtracts from what the others may pick, and the card's slider stops at what
+   is still free. The dispatch-time reservation check stays as the last guard.
 3. A slot participates only when its composition is complete (hero + troop +
    count); untouched slots are skipped silently instead of raising errors, and
    the panel's single Start Farm button saves the plan and applies it in one

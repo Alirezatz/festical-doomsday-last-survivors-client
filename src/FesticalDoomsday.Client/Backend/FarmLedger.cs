@@ -936,7 +936,22 @@ public static class FarmArmySelectionPolicy
         uint troopId,
         int excludeSlot)
     {
-        return owned;
+        var planned = 0UL;
+        var count = (int)Math.Min(slotCount, (uint)slots.Count);
+        for (var index = 0; index < count; index++)
+        {
+            if (index == excludeSlot)
+                continue;
+
+            var slot = slots[index];
+            if (!slot.Enabled || slot.TroopId == 0 || slot.TroopCount == 0 || slot.Hero1 == 0)
+                continue;
+
+            if (slot.TroopId == troopId)
+                planned += slot.TroopCount;
+        }
+
+        return owned - Math.Min(owned, planned);
     }
 
     public static ulong TroopsStillFree(
@@ -946,6 +961,21 @@ public static class FarmArmySelectionPolicy
         uint troopId,
         int excludeSlot)
     {
-        return owned;
+        var planned = 0UL;
+        var count = (int)Math.Min(slotCount, (uint)slots.Count);
+        for (var index = 0; index < count; index++)
+        {
+            if (index == excludeSlot)
+                continue;
+
+            var slot = slots[index];
+            if (!slot.Enabled || slot.TroopId == 0 || slot.TroopCount == 0 || slot.Hero1 == 0)
+                continue;
+
+            if (slot.TroopId == troopId)
+                planned += slot.TroopCount;
+        }
+
+        return owned - Math.Min(owned, planned);
     }
 }

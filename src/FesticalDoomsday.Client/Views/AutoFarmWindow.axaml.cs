@@ -161,7 +161,6 @@ public partial class AutoFarmWindow : Window
     {
         var slots = SlotCount();
         var heroOwners = new Dictionary<ulong, int>();
-        var troopTotals = new Dictionary<uint, ulong>();
         for (var index = 0; index < slots; index++)
         {
             var slot = Plan.Slots[index];
@@ -180,13 +179,11 @@ public partial class AutoFarmWindow : Window
                 heroOwners[hero] = index;
             }
 
-            if (_account?.HasFarmRoster == true)
+            if (_account?.HasFarmRoster == true &&
+                slot.TroopCount > TroopsStillFree(slot.TroopId, index))
             {
-                troopTotals.TryGetValue(slot.TroopId, out var planned);
-                if (ulong.MaxValue - planned < slot.TroopCount)
-                    troopTotals[slot.TroopId] = ulong.MaxValue;
-                else
-                    troopTotals[slot.TroopId] = planned + slot.TroopCount;
+                return Localizer.Instance.Format("AutoFarmTroopsTaken", index + 1,
+                    Number(slot.TroopCount), Number(TroopsStillFree(slot.TroopId, index)));
             }
 
             if (_account?.SpecialVehiclesKnown == true &&
@@ -194,20 +191,6 @@ public partial class AutoFarmWindow : Window
                 _account.FarmSpecialVehicles.All(vehicle => vehicle.Id != slot.VehicleId))
             {
                 return Localizer.Instance["AutoFarmSpecialVehicleNotOwned"];
-            }
-        }
-
-        if (_account?.HasFarmRoster == true)
-        {
-            foreach (var (troopId, total) in troopTotals)
-            {
-                var owned = _account.FarmArmy.FirstOrDefault(row => row.Id == troopId)?.Count ?? 0;
-                if (total > owned)
-                {
-                    return Localizer.Instance.Format("AutoFarmTroopTotalExceeded",
-                        FarmNameBook.Troop(troopId) ?? $"#{troopId}",
-                        Number(total), Number(owned));
-                }
             }
         }
 
@@ -1123,6 +1106,11 @@ public partial class AutoFarmWindow : Window
         ui.CountText!.Text = $"×{Number(slot.TroopCount)}";
         RefreshSummary(index);
         RefreshTroopRows();
+        for (var other = 0; other < _slots.Count; other++)
+        {
+            if (other != index)
+                RefreshCard(other);
+        }
 
         ScheduleSave();
     }
