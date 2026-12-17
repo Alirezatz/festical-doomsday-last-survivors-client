@@ -6,7 +6,7 @@ namespace FesticalDoomsday.Client.Tests;
 public class FarmPolicyTests
 {
     [Fact]
-    public void ArmySelection_UsesRemainingStackWithoutMarchCapacityLimit()
+    public void ArmySelection_SlidersDoNotDependOnOtherSlots()
     {
         var slots = new[]
         {
@@ -26,11 +26,11 @@ public class FarmPolicyTests
             }
         };
 
-        Assert.Equal(70UL,
+        Assert.Equal(100UL,
             FarmArmySelectionPolicy.TroopsStillFree(100, slots, 2u, 100, 0));
-        Assert.Equal(30UL,
+        Assert.Equal(100UL,
             FarmArmySelectionPolicy.TroopsStillFree(100, slots, 2u, 100, 1));
-        Assert.Equal(0UL,
+        Assert.Equal(100UL,
             FarmArmySelectionPolicy.TroopsStillFree(100, slots, 2u, 100, -1));
     }
 

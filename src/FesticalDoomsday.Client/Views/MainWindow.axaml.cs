@@ -908,11 +908,13 @@ public partial class MainWindow : Window
             AutoDisconnectNextFarm = settings.AutoDisconnectNextFarm,
             Slots = settings.Slots.Take((int)slotLimit).Select((slot, index) =>
             {
-                var requestedLevel = slot.NodeLevel > 0 ? slot.NodeLevel : castleLevel;
+                var requestedLevel = slot.NodeLevel;
                 var maximumLevel = FarmCatalog.MaxNodeLevel(slot.Resource);
-                var nodeLevel = maximumLevel > 0
-                    ? Math.Clamp(requestedLevel, 1, maximumLevel)
-                    : requestedLevel;
+                var nodeLevel = requestedLevel == 0
+                    ? 0u
+                    : maximumLevel > 0
+                        ? Math.Clamp(requestedLevel, 1, maximumLevel)
+                        : requestedLevel;
                 return new AutoFarmSlotPayload
                 {
                     Index = index,

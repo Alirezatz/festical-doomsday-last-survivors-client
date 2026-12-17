@@ -37,30 +37,43 @@
             </StackPanel>
             <!-- the two small switches live in the window's corner: the human
                  simulator paces the dispatches, developer mode shows the works -->
-            <WrapPanel Grid.Column="2" Orientation="Horizontal"
-                       ItemWidth="170" ItemHeight="24"
-                       MaxWidth="350" VerticalAlignment="Center"
-                       HorizontalAlignment="Right">
-                <CheckBox x:Name="HumanSimCheck" FontSize="10" Padding="4,0,0,0"
-                          IsCheckedChanged="HumanSimChanged"
-                          AutomationProperties.Name="{loc:Loc Key=AutoFarmHumanSimulate}"
-                          ToolTip.Tip="{loc:Loc Key=AutoFarmHumanSimulateTip}" />
-                <CheckBox x:Name="DevModeCheck" FontSize="10" Padding="4,0,0,0"
-                          IsCheckedChanged="DevModeChanged"
-                          AutomationProperties.Name="{loc:Loc Key=AutoFarmDeveloperMode}"
-                          ToolTip.Tip="{loc:Loc Key=AutoFarmDeveloperModeTip}" />
-                <CheckBox x:Name="AutoDisconnectCheck" FontSize="10" Padding="4,0,0,0"
-                          IsCheckedChanged="AutoDisconnectChanged"
-                          AutomationProperties.Name="{loc:Loc Key=AutoFarmAutoDisconnect}"
-                          ToolTip.Tip="{loc:Loc Key=AutoFarmAutoDisconnectTip}" />
-                <CheckBox x:Name="VipBonusCheck" FontSize="10" Padding="4,0,0,0"
-                          IsCheckedChanged="VipChanged"
-                          AutomationProperties.Name="{loc:Loc Key=AutoFarmVip}" />
-                <Button Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
+            <Grid Grid.Column="2" ColumnDefinitions="Auto,8,Auto" VerticalAlignment="Center">
+                <Button Grid.Column="0" Classes="secondary" Height="32" MinWidth="140"
+                        Padding="10,5" FontSize="10.5"
+                        HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Content="{loc:Loc Key=AutoFarmAdvancedOptions}">
+                    <Button.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedRight">
+                            <Border Width="210" Padding="10"
+                                    Background="{StaticResource CardGradientBrush}"
+                                    BorderBrush="{StaticResource LineBrush}"
+                                    BorderThickness="1" CornerRadius="8">
+                                <StackPanel Spacing="8">
+                                    <CheckBox x:Name="HumanSimCheck" FontSize="10" Padding="4,0,0,0"
+                                              IsCheckedChanged="HumanSimChanged"
+                                              AutomationProperties.Name="{loc:Loc Key=AutoFarmHumanSimulate}"
+                                              ToolTip.Tip="{loc:Loc Key=AutoFarmHumanSimulateTip}" />
+                                    <CheckBox x:Name="DevModeCheck" FontSize="10" Padding="4,0,0,0"
+                                              IsCheckedChanged="DevModeChanged"
+                                              AutomationProperties.Name="{loc:Loc Key=AutoFarmDeveloperMode}"
+                                              ToolTip.Tip="{loc:Loc Key=AutoFarmDeveloperModeTip}" />
+                                    <CheckBox x:Name="AutoDisconnectCheck" FontSize="10" Padding="4,0,0,0"
+                                              IsCheckedChanged="AutoDisconnectChanged"
+                                              AutomationProperties.Name="{loc:Loc Key=AutoFarmAutoDisconnect}"
+                                              ToolTip.Tip="{loc:Loc Key=AutoFarmAutoDisconnectTip}" />
+                                    <CheckBox x:Name="VipBonusCheck" FontSize="10" Padding="4,0,0,0"
+                                              IsCheckedChanged="VipChanged"
+                                              AutomationProperties.Name="{loc:Loc Key=AutoFarmVip}" />
+                                </StackPanel>
+                            </Border>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+                <Button Grid.Column="2" Classes="ghost" Content="✕" Width="32" Height="32" Padding="0"
                         FontSize="12" Click="Close_Click"
                         AutomationProperties.Name="{loc:Loc Key=CloseWindow}"
                         ToolTip.Tip="{loc:Loc Key=CloseWindow}" />
-            </WrapPanel>
+            </Grid>
         </Grid>
 
         <!-- banners above; below: the roster (its own scroll) | the cards (their own scroll) -->
