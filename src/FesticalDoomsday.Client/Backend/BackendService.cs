@@ -1646,6 +1646,35 @@ public sealed class BackendService : IDisposable
         private DateTime _farmLastMapRejectionUtc = DateTime.MinValue;
         private int _farmLastMapError;
         private DateTime _farmLastMapNoticeUtc = DateTime.MinValue;
+        private DateTime _farmLastSyncEntitiesUtc = DateTime.MinValue;
+        private int _farmLastSyncEntityCount;
+        private int _farmMapAddNoticeCount;
+        private int _farmMapUpdateNoticeCount;
+        private int _farmMapRemoveNoticeCount;
+        private int _farmSyncEntityRemoveNoticeCount;
+        private int _farmMapSearchRequestCount;
+        private int _farmMapSearchReplyCount;
+        private DateTime _farmLastMapAddNoticeUtc = DateTime.MinValue;
+        private DateTime _farmLastMapUpdateNoticeUtc = DateTime.MinValue;
+        private DateTime _farmLastMapRemoveNoticeUtc = DateTime.MinValue;
+        private DateTime _farmLastSyncEntityRemoveNoticeUtc = DateTime.MinValue;
+        private DateTime _farmLastMapSearchRequestUtc = DateTime.MinValue;
+        private DateTime _farmLastMapSearchReplyUtc = DateTime.MinValue;
+        private string _farmLastMapAddNoticeDump = string.Empty;
+        private string _farmLastMapUpdateNoticeDump = string.Empty;
+        private string _farmLastMapRemoveNoticeDump = string.Empty;
+        private string _farmLastSyncEntityRemoveNoticeDump = string.Empty;
+        private string _farmLastMapSearchRequestDump = string.Empty;
+        private string _farmLastMapSearchReplyDump = string.Empty;
+        private readonly Dictionary<uint, DateTime> _farmMapSearchLastRequestUtc = new();
+        private const string FarmMapSearchRequested = "Requested";
+        private const string FarmMapSearchReplied = "Replied";
+        private const string FarmMapSearchInMarch = "InMarch";
+        // Requested: search sent, Replied: target ready, InMarch: target was dispatched. One pending entry per resource prevents duplicate searches until arrival.
+        private sealed record FarmMapSearchPending(uint Resource, uint Level, int SlotIndex, string Phase, ulong EntityId, long X, long Y, DateTime RequestedAtUtc);
+        private readonly Dictionary<uint, FarmMapSearchPending> _farmMapSearchPending = new();
+        private int _farmLastSyncCollectNodeCount;
+        private JsonObject _farmLastSyncKinds = new();
         private DateTime _farmWaitingMapSinceUtc = DateTime.MinValue;
         private bool _farmMapUnknownReported;
         private DateTime _farmLastNoNodeNoticeUtc = DateTime.MinValue;
@@ -3113,6 +3142,13 @@ public sealed class BackendService : IDisposable
             lock (_farmLock)
             {
                 var now = DateTime.UtcNow;
+                _farmLastSyncEntitiesUtc = now;
+                _farmLastSyncEntityCount = entities.Count;
+                _farmLastSyncCollectNodeCount = entities.Count(entity => entity.Kind == Protocol.CollectEntityKind);
+                _farmLastSyncKinds = new JsonObject();
+                foreach (var kindGroup in entities.GroupBy(entity => entity.Kind).OrderBy(group => group.Key))
+                    _farmLastSyncKinds[kindGroup.Key.ToString(CultureInfo.InvariantCulture)] = kindGroup.Count();
+
                 foreach (var entity in entities)
                 {
                     if (entity.Kind == Protocol.CollectEntityKind)
@@ -7145,7 +7181,6 @@ public sealed class BackendService : IDisposable
             {
                 if (slot.Index < 0 || slot.Index >= plan.SlotLimit ||
                     slot.Resource is < 1 or > 4 ||
-                    slot.NodeLevel == 0 ||
                     slot.NodeLevel > FarmCatalog.MaxNodeLevel(slot.Resource) ||
                     slot.Hero1 == 0 || slot.Hero1 == slot.Hero2 && slot.Hero2 != 0 ||
                     slot.TroopId == 0 || slot.TroopCount == 0 || slot.TroopCount > uint.MaxValue ||
@@ -9488,22 +9523,6 @@ public sealed class BackendService : IDisposable
             long castleX;
             long castleY;
             ulong regionId;
-            // Snapshot the research state before taking _farmLock (the tech
-            // table lives under _growUpLock; never nest the two). Unknown
-            // state (no AllTechNotice yet this session) must not filter —
-            // only a positively-known missing technology locks a node out.
-            bool techKnown;
-            Dictionary<uint, uint> techSnapshot;
-            lock (_growUpLock)
-            {
-                techKnown = _techKnown;
-                techSnapshot = new Dictionary<uint, uint>(_techLevels);
-            }
-            bool ScienceUnlocked(WorldEntity node) =>
-                !techKnown
-                || node.ResourceConfigId is not uint configId
-                || FarmCatalog.NodeByConfigId(configId) is not { RequestScience: > 0 } definition
-                || techSnapshot.GetValueOrDefault(definition.RequestScience) > 0;
             uint castleLevel;
             lock (_farmLock)
             {
@@ -9584,26 +9603,74 @@ public sealed class BackendService : IDisposable
                     }
                 }
 
-                var used = _farmTargets.ExcludedIds(now);
-                // Level 0: the nearest node of the chosen resource type wins,
-                // whatever level the game spawned it at (levels 1-7 exist).
-                // Nodes whose RequestScience technology is not researched
-                // are locked by the game itself and never targeted.
-                target = FarmCatalog.NearestFreeNode(
-                    _farmNodes.Values, slot.Resource, level: 0, castleX, castleY, used, ScienceUnlocked);
-                if (target is not null && target.RemainingResource is null)
-                    Log($"Auto Farm slot {slot.Index + 1}: no known-stock node matched; " +
-                        $"targeting node {target.EntityId} with unknown remaining stock (config {target.ResourceConfigId} level {target.ResourceLevel}).",
-                        "debug");
+                target = null;
+                if (_farmMapSearchPending.TryGetValue(slot.Resource, out var pendingSearch) &&
+                    pendingSearch.Phase == FarmMapSearchReplied &&
+                    pendingSearch.SlotIndex == slot.Index)
+                {
+                    target = new WorldEntity
+                    {
+                        Kind = Protocol.CollectEntityKind,
+                        EntityId = pendingSearch.EntityId,
+                        X = pendingSearch.X,
+                        Y = pendingSearch.Y,
+                        HasPosition = true,
+                        ResourceConfigId = pendingSearch.Level == 0
+                            ? null
+                            : FarmCatalog.Node(slot.Resource, pendingSearch.Level)?.ConfigId,
+                        ResourceLevel = pendingSearch.Level == 0 ? null : pendingSearch.Level,
+                        IsOccupied = false,
+                        HasOccupancyState = false
+                    };
+                }
             }
 
             if (target is null)
             {
-                if (DateTime.UtcNow - _farmLastNoNodeNoticeUtc >= TimeSpan.FromMinutes(1))
+                var now = DateTime.UtcNow;
+                var sendMapSearch = false;
+                var requestedLevel = slot.NodeLevel;
+                lock (_farmLock)
+                {
+                    if (_farmMapSearchPending.TryGetValue(slot.Resource, out var pending))
+                    {
+                        if (pending.Phase == FarmMapSearchRequested)
+                        {
+                            requestedLevel = pending.Level;
+                            if (now - pending.RequestedAtUtc >= TimeSpan.FromSeconds(30))
+                            {
+                                _farmMapSearchPending[slot.Resource] = pending with { RequestedAtUtc = now };
+                                sendMapSearch = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _farmMapSearchPending[slot.Resource] = new FarmMapSearchPending(
+                            slot.Resource, slot.NodeLevel, slot.Index,
+                            FarmMapSearchRequested, 0, 0, 0, now);
+                        requestedLevel = slot.NodeLevel;
+                        sendMapSearch = true;
+                    }
+                }
+
+                if (sendMapSearch)
+                {
+                    game.Send(Protocol.BuildMapSearchRequest(slot.Resource, requestedLevel, castleX, castleY));
+                    Log($"MapSearch request sent: slot={slot.Index + 1} type={slot.Resource} level={requestedLevel} position=({castleX},{castleY}).", "debug");
+                    EmitAutoFarmStatus("searching", slot,
+                        detail: $"Waiting for a resource MapSearch reply before dispatching type {slot.Resource}.");
+                }
+                else
+                {
+                    EmitAutoFarmStatus("search_pending", slot,
+                        detail: $"A resource search for type {slot.Resource} is already pending or a result is in march.");
+                }
+
+                if (now - _farmLastNoNodeNoticeUtc >= TimeSpan.FromMinutes(1))
                 {
                     _farmLastNoNodeNoticeUtc = DateTime.UtcNow;
                     var diagnostic = BuildFarmNodeDiagnostics(slot, "no_node_passed_selector");
-                    EmitAutoFarmStatus("no_free_node", slot, diagnostics: diagnostic);
                     PersistFarmNodeDiagnostic(slot, diagnostic);
                 }
                 return;
@@ -9896,7 +9963,7 @@ public sealed class BackendService : IDisposable
                         // node on them would farm further and further out while every nearby farm
                         // still holds stock, so the node stays a candidate and the slot retries on
                         // a flat 25 s instead of growing a ladder. Any other code is treated as
-                        // node-suspect: the node leaves the selection for a while.
+                        // MapSearch refreshes the candidate on the next attempt; node loss or rejection is not retained.
                         var heroBusy = reply.ErrorCode == HeroBusyMarchErrorCode;
                         var armyBusy = reply.ErrorCode == ArmyBusyMarchErrorCode;
                         var busyArmy = heroBusy || armyBusy;
@@ -9919,8 +9986,8 @@ public sealed class BackendService : IDisposable
                             // keeps the slot on the node without hammering the server.
                             if (vehicleEquip)
                                 _farmVehicleDisabledSlots.Add(slot.Index);
-                            var delay = _farmTargets.NoteRejectedDispatch(slot.Index, farmTarget, target,
-                                classKey, nodeSuspect: !busyArmy && !vehicleEquip, DateTime.UtcNow,
+                            var delay = _farmTargets.NoteRejectedDispatch(slot.Index, farmTarget,
+                                classKey, DateTime.UtcNow,
                                 heroBusy ? FarmTargetLedger.HeroBusyRetryFloor : null,
                                 vehicleEquip ? TimeSpan.FromSeconds(2)
                                     : armyBusy ? TimeSpan.FromSeconds(25) : null);
@@ -9948,6 +10015,11 @@ public sealed class BackendService : IDisposable
                         _farmTargets.NoteDispatchAccepted(slot.Index);
                         _farmLastIssueUtc.Remove(slot.Index);
                         _farmHumanSimDispatchAt.Remove(slot.Index);
+                        if (_farmMapSearchPending.TryGetValue(slot.Resource, out var pending) &&
+                            pending.EntityId == target.EntityId)
+                        {
+                            _farmMapSearchPending[slot.Resource] = pending with { Phase = FarmMapSearchInMarch };
+                        }
                         farmTarget.MarchIndex = reply.MarchIndex;
                         farmTarget.MarchEntityId = reply.MarchEntityId;
                         if (reply.MarchIndex != 0)
@@ -10051,6 +10123,11 @@ public sealed class BackendService : IDisposable
                 var excluded = _farmTargets.ExcludedIds(now);
                 var activeTargets = _farmTargets.Targets.ToArray();
                 var nodes = new JsonArray();
+                var rawCollectNodes = new JsonArray();
+                var cacheEntityCount = _farmNodes.Values.Count;
+                var collectNodeCount = 0;
+                var missingConfigIdCount = 0;
+                var unknownCatalogConfigCount = 0;
                 var matchingCount = 0;
                 var occupiedCount = 0;
                 var depletedCount = 0;
@@ -10059,6 +10136,68 @@ public sealed class BackendService : IDisposable
 
                 foreach (var node in _farmNodes.Values)
                 {
+                    if (node.Kind != Protocol.CollectEntityKind)
+                        continue;
+
+                    collectNodeCount++;
+                    if (node.ResourceConfigId is not uint rawConfigId)
+                    {
+                        missingConfigIdCount++;
+                        rawCollectNodes.Add(new JsonObject
+                        {
+                            ["entity_id"] = JsonValue.Create(node.EntityId),
+                            ["x"] = JsonValue.Create(node.X),
+                            ["y"] = JsonValue.Create(node.Y),
+                            ["has_position"] = node.HasPosition,
+                            ["config_id"] = null,
+                            ["remaining_resource"] = node.RemainingResource is { } missingConfigRemaining
+                                ? JsonValue.Create(missingConfigRemaining)
+                                : null,
+                            ["occupied"] = node.IsOccupied,
+                            ["last_seen_age_seconds"] = JsonValue.Create(
+                                Math.Max(0, (now - node.LastSeenUtc).TotalSeconds))
+                        });
+                        continue;
+                    }
+
+                    if (FarmCatalog.NodeByConfigId(rawConfigId) is not { } rawDefinition)
+                    {
+                        unknownCatalogConfigCount++;
+                        rawCollectNodes.Add(new JsonObject
+                        {
+                            ["entity_id"] = JsonValue.Create(node.EntityId),
+                            ["x"] = JsonValue.Create(node.X),
+                            ["y"] = JsonValue.Create(node.Y),
+                            ["has_position"] = node.HasPosition,
+                            ["config_id"] = JsonValue.Create(rawConfigId),
+                            ["remaining_resource"] = node.RemainingResource is { } unknownConfigRemaining
+                                ? JsonValue.Create(unknownConfigRemaining)
+                                : null,
+                            ["occupied"] = node.IsOccupied,
+                            ["last_seen_age_seconds"] = JsonValue.Create(
+                                Math.Max(0, (now - node.LastSeenUtc).TotalSeconds))
+                        });
+                    }
+                    else
+                    {
+                        rawCollectNodes.Add(new JsonObject
+                        {
+                            ["entity_id"] = JsonValue.Create(node.EntityId),
+                            ["x"] = JsonValue.Create(node.X),
+                            ["y"] = JsonValue.Create(node.Y),
+                            ["has_position"] = node.HasPosition,
+                            ["config_id"] = JsonValue.Create(rawConfigId),
+                            ["node_level"] = JsonValue.Create(rawDefinition.Level),
+                            ["resource"] = JsonValue.Create(rawDefinition.Type),
+                            ["remaining_resource"] = node.RemainingResource is { } rawRemaining
+                                ? JsonValue.Create(rawRemaining)
+                                : null,
+                            ["occupied"] = node.IsOccupied,
+                            ["last_seen_age_seconds"] = JsonValue.Create(
+                                Math.Max(0, (now - node.LastSeenUtc).TotalSeconds))
+                        });
+                    }
+
                     if (node.ResourceConfigId is not uint configId ||
                         FarmCatalog.NodeByConfigId(configId) is not { } definition ||
                         definition.Type != slot.Resource)
@@ -10116,17 +10255,111 @@ public sealed class BackendService : IDisposable
                     });
                 }
 
+                var activeTargetRows = new JsonArray();
+                foreach (var target in _farmTargets.Targets)
+                {
+                    activeTargetRows.Add(new JsonObject
+                    {
+                        ["slot_index"] = target.Slot.Index,
+                        ["entity_id"] = JsonValue.Create(target.EntityId),
+                        ["phase"] = target.Phase.ToString(),
+                        ["march_entity_id"] = JsonValue.Create(target.MarchEntityId),
+                        ["resource"] = JsonValue.Create(target.Slot.Resource),
+                        ["troop_id"] = JsonValue.Create(target.Slot.TroopId),
+                        ["troop_count"] = JsonValue.Create(target.Slot.TroopCount)
+                    });
+                }
+
+                var busySlots = new JsonArray();
+                foreach (var entry in _farmMarchBusy)
+                {
+                    busySlots.Add(new JsonObject
+                    {
+                        ["slot_index"] = entry.Key,
+                        ["node_entity_id"] = JsonValue.Create(entry.Value.NodeEntityId),
+                        ["busy_until_utc"] = entry.Value.BusyUntilUtc.ToString("O", CultureInfo.InvariantCulture)
+                    });
+                }
+
                 return new JsonObject
                 {
                     ["reason"] = reason,
+                    ["timestamp_utc"] = now.ToString("O", CultureInfo.InvariantCulture),
                     ["resource"] = JsonValue.Create(slot.Resource),
                     ["castle_x"] = JsonValue.Create(_farmCastleX),
                     ["castle_y"] = JsonValue.Create(_farmCastleY),
+                    ["region_id"] = JsonValue.Create(_farmRegionId),
+                    ["kingdom_id"] = JsonValue.Create(_farmKingdomId),
+                    ["has_castle_position"] = _farmHasCastlePosition,
+                    ["last_map_request_age_seconds"] = _farmLastMapRequestUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastMapRequestUtc).TotalSeconds)),
+                    ["last_map_sync_age_seconds"] = _farmLastSyncEntitiesUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastSyncEntitiesUtc).TotalSeconds)),
+                    ["last_map_sync_entity_count"] = _farmLastSyncEntityCount,
+                    ["last_map_sync_collect_node_count"] = _farmLastSyncCollectNodeCount,
+                    ["last_map_sync_kinds"] = _farmLastSyncKinds.DeepClone(),
+                    ["last_map_rejection_error"] = _farmLastMapRejectionUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(_farmLastMapError),
+                    ["last_map_rejection_age_seconds"] = _farmLastMapRejectionUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastMapRejectionUtc).TotalSeconds)),
+                    ["map_add_notice_count"] = _farmMapAddNoticeCount,
+                    ["map_update_notice_count"] = _farmMapUpdateNoticeCount,
+                    ["map_remove_notice_count"] = _farmMapRemoveNoticeCount,
+                    ["sync_entity_remove_notice_count"] = _farmSyncEntityRemoveNoticeCount,
+                    ["map_search_request_count"] = _farmMapSearchRequestCount,
+                    ["map_search_reply_count"] = _farmMapSearchReplyCount,
+                    ["last_map_add_notice_age_seconds"] = _farmLastMapAddNoticeUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastMapAddNoticeUtc).TotalSeconds)),
+                    ["last_map_update_notice_age_seconds"] = _farmLastMapUpdateNoticeUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastMapUpdateNoticeUtc).TotalSeconds)),
+                    ["last_map_remove_notice_age_seconds"] = _farmLastMapRemoveNoticeUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastMapRemoveNoticeUtc).TotalSeconds)),
+                    ["last_sync_entity_remove_notice_age_seconds"] = _farmLastSyncEntityRemoveNoticeUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastSyncEntityRemoveNoticeUtc).TotalSeconds)),
+                    ["last_map_search_request_age_seconds"] = _farmLastMapSearchRequestUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastMapSearchRequestUtc).TotalSeconds)),
+                    ["last_map_search_reply_age_seconds"] = _farmLastMapSearchReplyUtc == DateTime.MinValue
+                        ? null
+                        : JsonValue.Create(Math.Max(0, (now - _farmLastMapSearchReplyUtc).TotalSeconds)),
+                    ["last_map_add_notice_dump"] = string.IsNullOrEmpty(_farmLastMapAddNoticeDump)
+                        ? null
+                        : _farmLastMapAddNoticeDump,
+                    ["last_map_update_notice_dump"] = string.IsNullOrEmpty(_farmLastMapUpdateNoticeDump)
+                        ? null
+                        : _farmLastMapUpdateNoticeDump,
+                    ["last_map_remove_notice_dump"] = string.IsNullOrEmpty(_farmLastMapRemoveNoticeDump)
+                        ? null
+                        : _farmLastMapRemoveNoticeDump,
+                    ["last_sync_entity_remove_notice_dump"] = string.IsNullOrEmpty(_farmLastSyncEntityRemoveNoticeDump)
+                        ? null
+                        : _farmLastSyncEntityRemoveNoticeDump,
+                    ["last_map_search_request_dump"] = string.IsNullOrEmpty(_farmLastMapSearchRequestDump)
+                        ? null
+                        : _farmLastMapSearchRequestDump,
+                    ["last_map_search_reply_dump"] = string.IsNullOrEmpty(_farmLastMapSearchReplyDump)
+                        ? null
+                        : _farmLastMapSearchReplyDump,
+                    ["active_targets"] = activeTargetRows,
+                    ["busy_slots"] = busySlots,
                     ["matching_node_count"] = matchingCount,
                     ["occupied_count"] = occupiedCount,
                     ["depleted_count"] = depletedCount,
                     ["unknown_stock_count"] = unknownStockCount,
                     ["excluded_count"] = excludedCount,
+                    ["cache_entity_count"] = cacheEntityCount,
+                    ["collect_node_count"] = collectNodeCount,
+                    ["missing_config_id_count"] = missingConfigIdCount,
+                    ["unknown_catalog_config_count"] = unknownCatalogConfigCount,
+                    ["raw_collect_nodes"] = rawCollectNodes,
                     ["nodes"] = nodes
                 };
             }
@@ -10225,6 +10458,16 @@ public sealed class BackendService : IDisposable
                             ?? (_farmMarchEntities.TryGetValue(stop.EntityId, out var arrived) ? arrived.Slot : -1);
                         if (atSlot >= 0 && _farmMarchBusy.TryGetValue(atSlot, out var busyAtNode))
                         {
+                            // The node was reached, so the resource search is
+                            // complete and the type becomes searchable again.
+                            foreach (var pendingEntry in _farmMapSearchPending
+                                .Where(entry => entry.Value.EntityId == busyAtNode.NodeEntityId)
+                                .Select(entry => entry.Key)
+                                .ToArray())
+                            {
+                                _farmMapSearchPending.Remove(pendingEntry);
+                            }
+
                             var until = EstimateMarchBusyUntilLocked(
                                 DateTime.UtcNow, busyAtNode.GatherSeconds, busyAtNode.X, busyAtNode.Y);
                             if (until > busyAtNode.BusyUntilUtc)
@@ -12222,6 +12465,205 @@ public sealed class BackendService : IDisposable
         private void ReceiveFrame(ushort opcode, byte[] body)
         {
             LogFrame(opcode, body);
+            var frameUtc = DateTime.UtcNow;
+            switch (opcode)
+            {
+                case 0x2799:
+                    lock (_farmLock)
+                    {
+                        _farmMapAddNoticeCount++;
+                        _farmLastMapAddNoticeUtc = frameUtc;
+                        _farmLastMapAddNoticeDump = DescribeBody(body);
+                    }
+                    break;
+                case 0x279A:
+                    lock (_farmLock)
+                    {
+                        _farmMapUpdateNoticeCount++;
+                        _farmLastMapUpdateNoticeUtc = frameUtc;
+                        _farmLastMapUpdateNoticeDump = DescribeBody(body);
+                    }
+                    break;
+                case 0x279B:
+                    lock (_farmLock)
+                    {
+                        _farmMapRemoveNoticeCount++;
+                        _farmLastMapRemoveNoticeUtc = frameUtc;
+                        _farmLastMapRemoveNoticeDump = DescribeBody(body);
+                    }
+                    break;
+                case 0x298E:
+                    lock (_farmLock)
+                    {
+                        _farmSyncEntityRemoveNoticeCount++;
+                        _farmLastSyncEntityRemoveNoticeUtc = frameUtc;
+                        _farmLastSyncEntityRemoveNoticeDump = DescribeBody(body);
+                    }
+                    try
+                    {
+                        var removeRecords = Protocol.ParseSyncEntitiesRemoveRecords(body);
+                        var removedIds = removeRecords.Select(record => record.EntityId).ToList();
+                        var knownCacheIds = new List<ulong>();
+                        var unknownCacheIds = new List<ulong>();
+                        lock (_farmLock)
+                        {
+                            foreach (var entityId in removedIds)
+                            {
+                                if (_farmNodes.Remove(entityId))
+                                    knownCacheIds.Add(entityId);
+                                else
+                                    unknownCacheIds.Add(entityId);
+                            }
+                        }
+                        if (removedIds.Count > 0)
+                            Log($"0x298E cache_hit={knownCacheIds.Count} cache_miss={unknownCacheIds.Count}; known=[{string.Join(", ", knownCacheIds)}] unknown=[{string.Join(", ", unknownCacheIds)}]", "debug");
+                    }
+                    catch (ProtocolError exception)
+                    {
+                        Log($"Could not decode 0x298E sync remove: {exception.Message}", "warn");
+                    }
+                    break;
+                case 0x28FE:
+                    lock (_farmLock)
+                    {
+                        _farmMapSearchRequestCount++;
+                        _farmLastMapSearchRequestUtc = frameUtc;
+                        _farmLastMapSearchRequestDump = DescribeBody(body);
+                    }
+                    try
+                    {
+                        var request = Protocol.ParseMapSearchRequest(body);
+                        Log($"MapSearch request: type={request.SearchType} level={request.SearchLevel} position=({request.X},{request.Y})", "debug");
+                    }
+                    catch (ProtocolError exception)
+                    {
+                        Log($"Could not decode 0x28FE MapSearch request: {exception.Message}", "warn");
+                    }
+                    break;
+                case 0x28FF:
+                    lock (_farmLock)
+                    {
+                        _farmMapSearchReplyCount++;
+                        _farmLastMapSearchReplyUtc = frameUtc;
+                        _farmLastMapSearchReplyDump = DescribeBody(body);
+                    }
+                    try
+                    {
+                        var reply = Protocol.ParseMapSearchReply(body);
+                        Log($"MapSearch reply: type={reply.SearchType} level={reply.SearchLevel} entity={reply.EntityId} position=({reply.X},{reply.Y}) error={reply.ErrorCode}", "debug");
+                        if (reply.ErrorCode != 0 && reply.SearchType is >= 1 and <= 4)
+                        {
+                            var resourceType = (uint)reply.SearchType;
+                            var slotNumber = 0;
+                            lock (_farmLock)
+                            {
+                                if (_farmMapSearchPending.TryGetValue(resourceType, out var failedPending))
+                                {
+                                    slotNumber = failedPending.SlotIndex + 1;
+                                    // Descend only for this pending attempt. The
+                                    // configured slot level remains unchanged.
+                                    var nextLevel = failedPending.Level > 1
+                                        ? failedPending.Level - 1
+                                        : failedPending.Level == 1 ? 0u : 0u;
+                                    if (nextLevel != failedPending.Level)
+                                    {
+                                        _farmMapSearchPending[resourceType] = failedPending with
+                                        {
+                                            Level = nextLevel,
+                                            Phase = FarmMapSearchRequested,
+                                            EntityId = 0,
+                                            X = 0,
+                                            Y = 0,
+                                            RequestedAtUtc = DateTime.UtcNow.AddSeconds(-30)
+                                        };
+                                    }
+                                    else
+                                    {
+                                        _farmMapSearchPending.Remove(resourceType);
+                                    }
+                                }
+                            }
+                            var attemptedLevel = reply.SearchLevel;
+                            var remainingLevel = attemptedLevel > 1
+                                ? attemptedLevel - 1
+                                : 0u;
+                            var resourceLabel = resourceType switch
+                            {
+                                FarmCatalog.FoodType => "FOOD",
+                                FarmCatalog.WoodType => "WOOD",
+                                FarmCatalog.SteelType => "STEEL",
+                                FarmCatalog.OilType => "OIL",
+                                _ => "UNKNOWN"
+                            };
+                            Log($"Slot {slotNumber}: MapSearch failed: type={resourceLabel} level={attemptedLevel} error={reply.ErrorCode}; retrying level={remainingLevel}.", "warn");
+                            _farmWake.Set();
+                            break;
+                        }
+                        if (reply.ErrorCode == 0 && reply.EntityId != 0 && reply.SearchType is >= 1 and <= 4)
+                        {
+                            var resourceType = (uint)reply.SearchType;
+                            bool techKnown;
+                            uint requiredTech;
+                            lock (_growUpLock)
+                            {
+                                techKnown = _techKnown;
+                                requiredTech = resourceType switch
+                                {
+                                    FarmCatalog.SteelType => FarmScienceSteelTechId,
+                                    FarmCatalog.OilType => FarmScienceOilTechId,
+                                    _ => 0
+                                };
+                                if (requiredTech != 0 && techKnown &&
+                                    _techLevels.GetValueOrDefault(requiredTech) == 0)
+                                {
+                                    Log($"Ignoring MapSearch reply type={resourceType}: technology {requiredTech} is not unlocked.", "warn");
+                                    lock (_farmLock)
+                                        _farmMapSearchPending.Remove(resourceType);
+                                    break;
+                                }
+                            }
+                            lock (_farmLock)
+                            {
+                                if (_farmMapSearchPending.TryGetValue(resourceType, out var pending) &&
+                                    pending.Phase != FarmMapSearchInMarch)
+                                {
+                                    _farmMapSearchPending[resourceType] = new FarmMapSearchPending(
+                                        resourceType,
+                                        pending.Level,
+                                        pending.SlotIndex,
+                                        FarmMapSearchReplied,
+                                        reply.EntityId,
+                                        reply.X,
+                                        reply.Y,
+                                        pending.RequestedAtUtc);
+                                }
+
+                                uint? configId = pending?.Level == 0
+                                    ? null
+                                    : pending is not null
+                                        ? FarmCatalog.Node(resourceType, pending.Level)?.ConfigId
+                                        : null;
+                                _farmNodes.InsertOrMerge(new WorldEntity
+                                {
+                                    Kind = Protocol.CollectEntityKind,
+                                    EntityId = reply.EntityId,
+                                    X = reply.X,
+                                    Y = reply.Y,
+                                    HasPosition = true,
+                                    ResourceConfigId = configId,
+                                    ResourceLevel = pending?.Level == 0 ? null : pending?.Level,
+                                    IsOccupied = false,
+                                    HasOccupancyState = false
+                                }, DateTime.UtcNow);
+                            }
+                        }
+                    }
+                    catch (ProtocolError exception)
+                    {
+                        Log($"Could not decode 0x28FF MapSearch reply: {exception.Message}", "warn");
+                    }
+                    break;
+            }
             switch (opcode)
             {
                 case Protocol.PlayerBaseNotice:
@@ -13093,12 +13535,35 @@ public sealed class BackendService : IDisposable
                     ? (uint)kingdomId
                     : 0;
                 _farmRegionId = 0;
+                _farmLastSyncEntitiesUtc = DateTime.MinValue;
+                _farmLastSyncEntityCount = 0;
+                _farmLastSyncCollectNodeCount = 0;
+                _farmLastSyncKinds = new JsonObject();
+                _farmMapAddNoticeCount = 0;
+                _farmMapUpdateNoticeCount = 0;
+                _farmMapRemoveNoticeCount = 0;
+                _farmSyncEntityRemoveNoticeCount = 0;
+                _farmMapSearchRequestCount = 0;
+                _farmMapSearchReplyCount = 0;
+                _farmLastMapAddNoticeUtc = DateTime.MinValue;
+                _farmLastMapUpdateNoticeUtc = DateTime.MinValue;
+                _farmLastMapRemoveNoticeUtc = DateTime.MinValue;
+                _farmLastSyncEntityRemoveNoticeUtc = DateTime.MinValue;
+                _farmLastMapSearchRequestUtc = DateTime.MinValue;
+                _farmLastMapSearchReplyUtc = DateTime.MinValue;
+                _farmLastMapAddNoticeDump = string.Empty;
+                _farmLastMapUpdateNoticeDump = string.Empty;
+                _farmLastMapRemoveNoticeDump = string.Empty;
+                _farmLastSyncEntityRemoveNoticeDump = string.Empty;
+                _farmLastMapSearchRequestDump = string.Empty;
+                _farmLastMapSearchReplyDump = string.Empty;
+                _farmMapSearchLastRequestUtc.Clear();
+                _farmMapSearchPending.Clear();
                 _farmNodes.Clear();
                 // D1: a reconnect invalidates every confirmed march from the
                 // previous session. Targets that are not seen again at the node
                 // are lost; the fresh session must not inherit them.
                 _farmTargets.ClearTargets();
-                _farmTargets.ClearExclusions();
                 _farmOutcomeUnknownSinceUtc.Clear();
                 _farmRecalledSlots.Clear();
                 _farmVehicleDisabledSlots.Clear();
@@ -13417,12 +13882,35 @@ public sealed class BackendService : IDisposable
             lock (_farmLock)
             {
                 _farmRegionId = 0;
+                _farmLastSyncEntitiesUtc = DateTime.MinValue;
+                _farmLastSyncEntityCount = 0;
+                _farmLastSyncCollectNodeCount = 0;
+                _farmLastSyncKinds = new JsonObject();
+                _farmMapAddNoticeCount = 0;
+                _farmMapUpdateNoticeCount = 0;
+                _farmMapRemoveNoticeCount = 0;
+                _farmSyncEntityRemoveNoticeCount = 0;
+                _farmMapSearchRequestCount = 0;
+                _farmMapSearchReplyCount = 0;
+                _farmLastMapAddNoticeUtc = DateTime.MinValue;
+                _farmLastMapUpdateNoticeUtc = DateTime.MinValue;
+                _farmLastMapRemoveNoticeUtc = DateTime.MinValue;
+                _farmLastSyncEntityRemoveNoticeUtc = DateTime.MinValue;
+                _farmLastMapSearchRequestUtc = DateTime.MinValue;
+                _farmLastMapSearchReplyUtc = DateTime.MinValue;
+                _farmLastMapAddNoticeDump = string.Empty;
+                _farmLastMapUpdateNoticeDump = string.Empty;
+                _farmLastMapRemoveNoticeDump = string.Empty;
+                _farmLastSyncEntityRemoveNoticeDump = string.Empty;
+                _farmLastMapSearchRequestDump = string.Empty;
+                _farmLastMapSearchReplyDump = string.Empty;
+                _farmMapSearchLastRequestUtc.Clear();
+                _farmMapSearchPending.Clear();
                 _farmNodes.Clear();
                 _farmHasCastlePosition = false;
                 // D1: drop every target of the dead session so stale confirmed
                 // marches cannot pin slots after a reconnect.
                 _farmTargets.ClearTargets();
-                _farmTargets.ClearExclusions();
                 _farmOutcomeUnknownSinceUtc.Clear();
                 _farmMarchBusy.Clear();
                 _farmMarchSlots.Clear();
