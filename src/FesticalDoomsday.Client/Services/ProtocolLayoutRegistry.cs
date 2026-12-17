@@ -479,6 +479,8 @@ public static class ProtocolLayoutRegistry
             ["MsgGS2CLGuildJoinNotice"] = new Dictionary<string, int> { ["Info"] = 1 },
             ["MsgGS2CLGuildJoinReply"] = new Dictionary<string, int> { ["GuildId"] = 1, ["ErrorCode"] = 99 },
             ["MsgGS2CLGuildQuitReply"] = new Dictionary<string, int> { ["ErrorCode"] = 99 },
+            ["MsgCL2GSMapSearchRequest"] = new Dictionary<string, int> { ["SearchType"] = 1, ["SearchLevel"] = 2, ["CreatePosition"] = 3 },
+            ["MsgGS2CLMapSearchReply"] = new Dictionary<string, int> { ["SearchType"] = 1, ["SearchLevel"] = 2, ["EntityId"] = 3, ["Position"] = 4, ["ErrorCode"] = 99 },
             ["MsgGS2CLItemUseReply"] = new Dictionary<string, int> { ["Id"] = 1, ["Count"] = 2, ["Reward"] = 4, ["ErrorCode"] = 99 },
             ["MsgGS2CLNewMallActivityTaskDataNotify"] = new Dictionary<string, int> { ["Data"] = 1 },
             ["MsgGS2CLNewMallAllActivityTaskDataNotify"] = new Dictionary<string, int> { ["Data"] = 1 },

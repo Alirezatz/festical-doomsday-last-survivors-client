@@ -600,6 +600,18 @@ public sealed class WorldEntity
     /// <summary>Whether this sync explicitly reports the node's occupancy state.</summary>
     public bool HasOccupancyState { get; init; }
 
+    /// <summary>The node entity included profile component 2 in this sync.</summary>
+    public bool HasProfileComponent { get; init; }
+
+    /// <summary>Byte length of profile component 2; the component's content is not decoded for occupancy.</summary>
+    public int ProfileComponentLength { get; init; }
+
+    /// <summary>Occupancy hint from profile component 2 data.Length > 0.</summary>
+    public bool ProfileIndicatesOccupied { get; init; }
+
+    /// <summary>Explicit occupancy value from collect component 9 field 5, when present.</summary>
+    public bool? CollectIndicatesOccupied { get; init; }
+
     /// <summary>Straight-line distance to a point, in the map's own units.</summary>
     public double DistanceTo(long x, long y)
     {
@@ -654,7 +666,15 @@ public sealed class WorldEntity
             ResourceLevel = update.ResourceLevel ?? current.ResourceLevel,
             IsOccupied = isOccupied,
             HasOccupancyState = update.HasOccupancyState || current.HasOccupancyState,
-            LastSeenUtc = update.LastSeenUtc > current.LastSeenUtc ? update.LastSeenUtc : current.LastSeenUtc
+            LastSeenUtc = update.LastSeenUtc > current.LastSeenUtc ? update.LastSeenUtc : current.LastSeenUtc,
+            HasProfileComponent = update.HasProfileComponent || current.HasProfileComponent,
+            ProfileComponentLength = update.HasProfileComponent
+                ? update.ProfileComponentLength
+                : current.ProfileComponentLength,
+            ProfileIndicatesOccupied = update.HasProfileComponent
+                ? update.ProfileIndicatesOccupied
+                : current.ProfileIndicatesOccupied,
+            CollectIndicatesOccupied = update.CollectIndicatesOccupied ?? current.CollectIndicatesOccupied
         };
     }
 }
@@ -961,6 +981,12 @@ public static class Protocol
     /// <summary>The server has finished processing a map-view request.</summary>
     public const ushort ViewMapReply = 0x2798;
 
+    /// <summary>Searches the map for an entity/resource of a requested type and level.</summary>
+    public const ushort MapSearchRequest = 0x28FE;
+
+    /// <summary>Reply to <see cref="MapSearchRequest"/>.</summary>
+    public const ushort MapSearchReplyOpcode = 0x28FF;
+
     /// <summary>Asks how many entities sit in one map cell.</summary>
     public const ushort ViewCellEntityCount = 0x315E;
 
@@ -1185,6 +1211,30 @@ public static class Protocol
         Concat(EncVarint(((ulong)(uint)num << 3) | 2), EncVarint((ulong)data.Length), data);
 
     public static byte[] FBytes(int num, string data) => FBytes(num, Encoding.UTF8.GetBytes(data));
+
+    public sealed record SyncEntityRemoveRecord(ulong KindCode, ulong EntityId, ulong RegionId);
+
+    public static IReadOnlyList<SyncEntityRemoveRecord> ParseSyncEntitiesRemoveRecords(byte[] body)
+    {
+        var fields = Parse(body);
+        var kindCode = GetVarint(fields, 1);
+        var regionId = GetVarint(fields, 3);
+        var result = new List<SyncEntityRemoveRecord>();
+        foreach (var field in Parse(body).Where(field => field.IsBytes && field.Number == 2))
+        {
+            try
+            {
+                var decoded = DecVarint(field.Data, 0);
+                if (decoded.Pos == field.Data.Length)
+                    result.Add(new SyncEntityRemoveRecord(kindCode, decoded.Value, regionId));
+            }
+            catch (ProtocolError)
+            {
+                // The remove notice is observed; malformed optional blobs must not poison the frame receiver.
+            }
+        }
+        return result;
+    }
 
     public static byte[] FMsg(int num, params byte[][] parts)
     {
@@ -3721,6 +3771,7 @@ public static class Protocol
             uint? resourceLevel = null;
             var isOccupied = false;
             var hasProfileComponent = false;
+            var profileComponentLength = 0;
             var profileIndicatesOccupied = false;
             bool? collectIndicatesOccupied = null;
             for (var component = 0u; component < components; component++)
@@ -3753,6 +3804,7 @@ public static class Protocol
                         if (kind == CollectEntityKind)
                         {
                             hasProfileComponent = true;
+                            profileComponentLength = data.Length;
                             profileIndicatesOccupied = data.Length > 0;
                         }
                     }
@@ -3798,7 +3850,11 @@ public static class Protocol
                 ResourceConfigId = resourceConfigId,
                 ResourceLevel = resourceLevel,
                 IsOccupied = isOccupied,
-                HasOccupancyState = hasOccupancyState
+                HasOccupancyState = hasOccupancyState,
+                HasProfileComponent = hasProfileComponent,
+                ProfileComponentLength = profileComponentLength,
+                ProfileIndicatesOccupied = profileIndicatesOccupied,
+                CollectIndicatesOccupied = collectIndicatesOccupied
             });
         }
 
@@ -4528,6 +4584,76 @@ public static class Protocol
     /// code; absent means 0 (success). Anything non-zero must be treated as a
     /// failed refresh.
     /// </summary>
+    public sealed class MapSearchResult
+    {
+        public ulong SearchType { get; init; }
+        public ulong SearchLevel { get; init; }
+        public ulong EntityId { get; init; }
+        public long X { get; init; }
+        public long Y { get; init; }
+        public ulong ErrorCode { get; init; }
+    }
+
+    public sealed class MapSearchRequestData
+    {
+        public ulong SearchType { get; init; }
+        public ulong SearchLevel { get; init; }
+        public long X { get; init; }
+        public long Y { get; init; }
+    }
+
+    public static MapSearchRequestData ParseMapSearchRequest(byte[] body)
+    {
+        var fields = Parse(body);
+        long x = 0;
+        long y = 0;
+        if (GetBytes(fields, LayoutField("MsgCL2GSMapSearchRequest", "CreatePosition", 3)) is { } position)
+        {
+            var positionFields = Parse(position);
+            x = unchecked((long)GetVarint(positionFields, LayoutField("vector2d", "X", 1)));
+            y = unchecked((long)GetVarint(positionFields, LayoutField("vector2d", "Y", 2)));
+        }
+
+        return new MapSearchRequestData
+        {
+            SearchType = GetVarint(fields, LayoutField("MsgCL2GSMapSearchRequest", "SearchType", 1)),
+            SearchLevel = GetVarint(fields, LayoutField("MsgCL2GSMapSearchRequest", "SearchLevel", 2)),
+            X = x,
+            Y = y
+        };
+    }
+
+    public static byte[] BuildMapSearchRequest(ulong searchType, ulong searchLevel, long x, long y) =>
+        Pack(MapSearchRequest, Concat(
+            FVarint(LayoutField("MsgCL2GSMapSearchRequest", "SearchType", 1), searchType),
+            FVarint(LayoutField("MsgCL2GSMapSearchRequest", "SearchLevel", 2), searchLevel),
+            FMsg(LayoutField("MsgCL2GSMapSearchRequest", "CreatePosition", 3),
+                FVarint(LayoutField("vector2d", "X", 1), (ulong)x),
+                FVarint(LayoutField("vector2d", "Y", 2), (ulong)y))));
+
+    public static MapSearchResult ParseMapSearchReply(byte[] body)
+    {
+        var fields = Parse(body);
+        long x = 0;
+        long y = 0;
+        if (GetBytes(fields, LayoutField("MsgGS2CLMapSearchReply", "Position", 4)) is { } position)
+        {
+            var positionFields = Parse(position);
+            x = unchecked((long)GetVarint(positionFields, LayoutField("vector2d", "X", 1)));
+            y = unchecked((long)GetVarint(positionFields, LayoutField("vector2d", "Y", 2)));
+        }
+
+        return new MapSearchResult
+        {
+            SearchType = GetVarint(fields, LayoutField("MsgGS2CLMapSearchReply", "SearchType", 1)),
+            SearchLevel = GetVarint(fields, LayoutField("MsgGS2CLMapSearchReply", "SearchLevel", 2)),
+            EntityId = GetVarint(fields, LayoutField("MsgGS2CLMapSearchReply", "EntityId", 3)),
+            X = x,
+            Y = y,
+            ErrorCode = GetVarint(fields, LayoutField("MsgGS2CLMapSearchReply", "ErrorCode", 99))
+        };
+    }
+
     public static ViewMapReply ParseViewMapReply(byte[] body)
     {
         var errorCode = GetVarint(Parse(body), LayoutField("MsgGS2CLViewMapReply", "ErrorCode", 99));

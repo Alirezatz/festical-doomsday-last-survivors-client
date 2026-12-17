@@ -77,6 +77,27 @@ public class SectionBBackendServiceTests
         ]
     };
 
+    [Theory]
+    [InlineData(100UL, 23UL, 1000UL, 5UL)]
+    [InlineData(1000UL, 23UL, 100UL, 44UL)]
+    [InlineData(10UL, 23UL, 100UL, 1UL)]
+    [InlineData(1000UL, 23UL, 1000UL, 44UL)]
+    public void AutoFarm_TroopCountIsMinConfiguredAndRemainingStockUnits(
+        ulong remainingResource,
+        ulong troopLoad,
+        ulong configuredTroopCount,
+        ulong expected)
+    {
+        var method = AccountType.GetMethod(
+            "CalculateTroopCountForRemainingStock",
+            BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        var result = (ulong)method.Invoke(null,
+            [remainingResource, troopLoad, configuredTroopCount])!;
+
+        Assert.Equal(expected, result);
+    }
+
     private static HashSet<int> Recalled(object account) =>
         (HashSet<int>)GetField(account, "_farmRecalledSlots")!;
 

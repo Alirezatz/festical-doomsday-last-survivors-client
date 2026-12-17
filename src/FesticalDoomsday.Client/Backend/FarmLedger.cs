@@ -93,15 +93,6 @@ public sealed class FarmTargetDurations
     /// </summary>
     public TimeSpan ActiveFreeGrace { get; init; } = TimeSpan.FromSeconds(20);
 
-    /// <summary>How long a lost/depleted node is excluded from re-selection per slot.</summary>
-    public TimeSpan LostExclusion { get; init; } = TimeSpan.FromMinutes(30);
-
-    /// <summary>
-    /// How long a node a rejected dispatch aimed at is left out of the
-    /// selection (only when the rejection says something about the node).
-    /// </summary>
-    public TimeSpan RejectionExclusion { get; init; } = TimeSpan.FromMinutes(10);
-
     /// <summary>Node cache TTL: anything not refreshed by a map view for this long is evicted.</summary>
     public TimeSpan NodeCacheTtl { get; init; } = TimeSpan.FromMinutes(10);
 
@@ -424,7 +415,6 @@ public sealed class FarmTargetLedger
     private readonly Dictionary<int, FarmTargetMachine> _targets = new();
     // Recently resolved nodes are account-wide, not per slot: two marches of the
     // same account must not ping-pong onto a node that just finished.
-    private readonly List<(ulong EntityId, DateTime ExpiresUtc)> _exclusions = new();
     private readonly Dictionary<int, (DateTime RetryAtUtc, FarmCooldownKind Kind, string ClassKey)> _nextAttemptUtc = new();
     private readonly Dictionary<int, Dictionary<string, int>> _serverErrorClasses = new();
     private readonly Dictionary<int, int> _serverErrorTotal = new();
@@ -458,10 +448,7 @@ public sealed class FarmTargetLedger
 
     public bool Contains(int slotIndex) => _targets.ContainsKey(slotIndex);
 
-    /// <summary>Drop only the node exclusions. Targets, cooldowns and ladders survive; session-boundary callers pair this with <see cref="ClearTargets"/>.</summary>
-    public void ClearExclusions() => _exclusions.Clear();
-
-    /// <summary>Drop targets, cooldowns and server-error ladders (reconnect / session reset). Exclusions survive unless the caller also clears them.</summary>
+    /// <summary>Drop targets, cooldowns and server-error ladders (reconnect / session reset).</summary>
     public void ClearTargets()
     {
         _targets.Clear();
@@ -471,11 +458,10 @@ public sealed class FarmTargetLedger
         _lastResolved.Clear();
     }
 
-    /// <summary>Drop targets and exclusions (full shutdown).</summary>
+    /// <summary>Drop targets and cooldown state (full shutdown).</summary>
     public void ClearAll()
     {
         ClearTargets();
-        _exclusions.Clear();
         _serverErrorClasses.Clear();
         _serverErrorTotal.Clear();
     }
@@ -486,14 +472,10 @@ public sealed class FarmTargetLedger
     public IReadOnlySet<ulong> TargetedIds =>
         _targets.Values.Select(target => target.EntityId).ToHashSet();
 
-    /// <summary>Ids every dispatch must leave alone right now: targeted nodes plus recently resolved nodes (expired entries purged). Account-wide.</summary>
+    /// <summary>Ids every dispatch must leave alone right now: nodes already targeted by live machines.</summary>
     public IReadOnlySet<ulong> ExcludedIds(DateTime now)
     {
-        _exclusions.RemoveAll(entry => entry.ExpiresUtc <= now);
-        var excluded = _exclusions.Select(entry => entry.EntityId).ToHashSet();
-        foreach (var target in _targets.Values)
-            excluded.Add(target.EntityId);
-        return excluded;
+        return TargetedIds;
     }
 
     /// <summary>Record a new dispatch and return the machine.</summary>
@@ -518,10 +500,6 @@ public sealed class FarmTargetLedger
     /// <summary>Clear one slot's retry pause (the march entity confirmed it is home).</summary>
     public void ClearSlotCooldown(int slotIndex) => _nextAttemptUtc.Remove(slotIndex);
 
-    /// <summary>Exclude one node from re-selection until <paramref name="expiresUtc"/>.</summary>
-    public void Exclude(ulong entityId, DateTime expiresUtc) =>
-        _exclusions.Add((entityId, expiresUtc));
-
     /// <summary>True when this slot resolved a march on <paramref name="entityId"/> within <paramref name="window"/> — that occupied sighting is the slot's own finishing march, not a pre-existing one to adopt.</summary>
     public bool RecentlyResolvedNode(int slotIndex, ulong entityId, DateTime now, TimeSpan window) =>
         _lastResolved.TryGetValue(slotIndex, out var last) &&
@@ -544,13 +522,8 @@ public sealed class FarmTargetLedger
         {
             machine = current;
             _lastResolved[slotIndex] = (machine.EntityId, now);
-            // A node the march successfully gathered from is NOT excluded: the
-            // march goes back to the same node until it is drained (the user's
-            // rule: stay on one node until it is finished, then move on). Only
-            // nodes that vanished or were rejected stay excluded. Concurrent
-            // targeting is already prevented by the live TargetedIds set.
-            if (!returned)
-                _exclusions.Add((machine.EntityId, now + Durations.LostExclusion));
+            // MapSearch finds a fresh candidate for the next march. Lost,
+            // vanished, or rejected nodes are not remembered as exclusions.
 
             _targets.Remove(slotIndex);
         }
@@ -605,22 +578,16 @@ public sealed class FarmTargetLedger
 
     /// <summary>
     /// Book one dispatch the server refused: drop its target record, arm the
-    /// rejection ladder and — only when the refusal says something about the
-    /// <em>node</em> — keep that node out of the next selections. A refusal
-    /// that is about the formation (the hero already leads another march) says
-    /// nothing about the node, which stays a perfectly good target; excluding
-    /// it would make the retries march further and further out for no reason
-    /// and run the view out of nodes. Returns the delay applied.
+    /// rejection ladder. MapSearch supplies a fresh candidate for the next
+    /// attempt, so node loss or rejection never permanently poisons a node.
+    /// Returns the delay applied.
     /// </summary>
-    public TimeSpan NoteRejectedDispatch(int slotIndex, FarmTargetMachine dispatched, WorldEntity target,
-        string classKey, bool nodeSuspect, DateTime now,
+    public TimeSpan NoteRejectedDispatch(int slotIndex, FarmTargetMachine dispatched,
+        string classKey, DateTime now,
         TimeSpan? minimumDelay = null, TimeSpan? flatDelay = null)
     {
         if (_targets.TryGetValue(slotIndex, out var current) && ReferenceEquals(current, dispatched))
             _targets.Remove(slotIndex);
-
-        if (nodeSuspect)
-            Exclude(target.EntityId, now + Durations.RejectionExclusion);
 
         return NoteServerError(slotIndex, classKey, now, minimumDelay, flatDelay);
     }
@@ -759,6 +726,8 @@ public sealed class FarmNodeCache
     }
 
     public bool Contains(ulong entityId) => _nodes.ContainsKey(entityId);
+
+    public bool Remove(ulong entityId) => _nodes.Remove(entityId);
 
     /// <summary>Insert or merge a synced entity; refreshes its last-seen time.</summary>
     public void InsertOrMerge(WorldEntity entity, DateTime now)
@@ -975,16 +944,11 @@ public static class FarmArmySelectionPolicy
                 continue;
 
             var slot = slots[index];
-            if (!slot.Enabled ||
-                slot.TroopId == 0 ||
-                slot.TroopCount == 0 ||
-                slot.Hero1 == 0)
+            if (!slot.Enabled || slot.TroopId == 0 || slot.TroopCount == 0 || slot.Hero1 == 0)
                 continue;
 
             if (slot.TroopId == troopId)
                 planned += slot.TroopCount;
-            if (slot.VehicleId == troopId)
-                planned += 1;
         }
 
         return owned - Math.Min(owned, planned);
@@ -1005,16 +969,11 @@ public static class FarmArmySelectionPolicy
                 continue;
 
             var slot = slots[index];
-            if (!slot.Enabled ||
-                slot.TroopId == 0 ||
-                slot.TroopCount == 0 ||
-                slot.Hero1 == 0)
+            if (!slot.Enabled || slot.TroopId == 0 || slot.TroopCount == 0 || slot.Hero1 == 0)
                 continue;
 
             if (slot.TroopId == troopId)
                 planned += slot.TroopCount;
-            if (slot.VehicleId == troopId)
-                planned += 1;
         }
 
         return owned - Math.Min(owned, planned);

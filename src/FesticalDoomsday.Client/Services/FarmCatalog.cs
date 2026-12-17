@@ -158,6 +158,9 @@ public static class FarmCatalog
         CastleRows = (catalog?.Castles ?? []).Where(row => row is not null).ToList();
         VipRows = (catalog?.Vip ?? []).Where(row => row is not null).ToList();
         RefineryLevelExpCosts = catalog?.RefineryLevelExpCosts ?? [];
+        ApproximateMaxFarmNodeResourceStock = catalog?.ApproximateMaxFarmNodeResourceStock is > 0
+            ? catalog.ApproximateMaxFarmNodeResourceStock
+            : 1_320_000;
         RefineryOreBySeedId = (catalog?.RefinerySeeds ?? [])
             .Where(seed => seed is not null)
             .GroupBy(seed => seed.SeedId)
@@ -297,7 +300,9 @@ public static class FarmCatalog
         return Math.Clamp(slots, 1, 5);
     }
 
-    /// <summary>The troop capacity of one march at this castle level.</summary>
+    /// <summary>Approximate maximum resources in one farm node, used to estimate troop-count ceilings.</summary>
+    public static ulong ApproximateMaxFarmNodeResourceStock { get; }
+
     public static ulong MarchCapacity(uint castleLevel)
     {
         if (CastleRows.Count == 0)
@@ -375,6 +380,7 @@ public static class FarmCatalog
         public List<FarmCastleLimit>? Slots { get; init; }
         public List<FarmVipLimit>? Vip { get; init; }
         public List<ulong>? RefineryLevelExpCosts { get; init; }
+        public ulong ApproximateMaxFarmNodeResourceStock { get; init; }
         public List<FarmRefinerySeedDefinition>? RefinerySeeds { get; init; }
         public List<FarmSpecialVehicleDefinition>? SpecialVehicles { get; init; }
 

@@ -27,8 +27,8 @@ namespace FesticalDoomsday.Client.Views;
 ///
 /// The rules the game enforces are mirrored here before the plan is sent: a
 /// hero leads only one march (a hero claimed by a slot is dimmed for the
-/// others — vehicles are exempt), and a troop stack's count is shared
-/// (what one slot takes subtracts from what is left for the others). Untouched
+/// others — vehicles are exempt). Troop counts are independent per slot; the
+/// plan rejects a combined stack total above account ownership. Untouched
 /// slots stay empty: the farm simply ignores them.
 /// </summary>
 public partial class AutoFarmWindow : Window
@@ -55,6 +55,8 @@ public partial class AutoFarmWindow : Window
     private bool _building;
     private bool _ready;
     private bool _troopsMode;
+    private bool _planSaved;
+    private readonly AutoFarmSettings _initialPlan = new();
 
     public AutoFarmWindow() : this(null)
     {
@@ -64,6 +66,7 @@ public partial class AutoFarmWindow : Window
     {
         _account = account;
         InitializeComponent();
+        SnapshotInitialPlan();
         if (account is not null)
             DataContext = account;
         var persian = Localizer.Instance.IsPersian;
@@ -225,6 +228,7 @@ public partial class AutoFarmWindow : Window
     private uint SlotCount() => FarmCatalog.MarchSlots(PlannedCastleLevel(), vipBonus: Plan.VipBonus);
 
     /// <summary>The load one march of this castle level can carry.</summary>
+
     private ulong MarchCapacity() => FarmCatalog.MarchCapacity(PlannedCastleLevel());
 
     private uint NodeLevelFor(AutoFarmSlotPlan plan)
@@ -287,12 +291,7 @@ public partial class AutoFarmWindow : Window
         return -1;
     }
 
-    /// <summary>
-    /// The troops of one stack that are still free: what the account owns minus
-    /// what the other participating slots already plan to send. A vehicle is
-    /// reserved one-per-march by the backend, so each participating slot that
-    /// rides this vehicle subtracts one.
-    /// </summary>
+    /// <summary>The troop count owned for an independent slot slider.</summary>
     private ulong TroopsStillFree(uint troopId, int excludeSlot)
     {
         var owned = _account?.FarmArmy.FirstOrDefault(row => row.Id == troopId)?.Count ?? 0;
@@ -300,7 +299,7 @@ public partial class AutoFarmWindow : Window
             owned, Plan.Slots, SlotCount(), troopId, excludeSlot);
     }
 
-    /// <summary>The most troops one march may take is the remaining amount in the shared army stack.</summary>
+    /// <summary>The approximate troop ceiling for the largest known farm node, never more than the stack still free.</summary>
     private ulong MaximumTroops(int slotIndex)
     {
         var slot = Plan.Slots[slotIndex];
@@ -443,8 +442,27 @@ public partial class AutoFarmWindow : Window
         };
         ui.StatusLine.Classes.Add("caption");
 
+        ui.NodeLevelCombo = new ComboBox
+        {
+            Width = 96,
+            FontSize = 10.5,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ui.NodeLevelCombo.SelectionChanged += (_, _) => OnNodeLevelChanged(index);
+        ui.NodeLevelLabel = new TextBlock
+        {
+            Text = Localizer.Instance["AutoFarmNodeLevel"],
+            FontSize = 10.5,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var nodeLevelRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*") };
+        nodeLevelRow.Children.Add(ui.NodeLevelLabel);
+        Grid.SetColumn(ui.NodeLevelCombo, 2);
+        nodeLevelRow.Children.Add(ui.NodeLevelCombo);
+
         ui.Body = new StackPanel { Spacing = 9 };
         ui.Body.Children.Add(squares);
+        ui.Body.Children.Add(nodeLevelRow);
         ui.Body.Children.Add(sliderRow);
 
         var content = new StackPanel { Spacing = 9 };
@@ -713,11 +731,9 @@ public partial class AutoFarmWindow : Window
         {
             if (_account?.HasFarmRoster != true)
             {
-                // No roster yet: keep the saved count reachable and do not
-                // impose a castle-march capacity ceiling on the slider.
-                maximum = slot.TroopCount > uint.MaxValue
-                    ? (ulong)uint.MaxValue
-                    : Math.Max((ulong)uint.MaxValue, slot.TroopCount);
+                // No roster yet: the saved count remains reachable until the
+                // real owned-stack count arrives.
+                maximum = (ulong)uint.MaxValue;
             }
             else
             {
@@ -741,6 +757,8 @@ public partial class AutoFarmWindow : Window
 
         foreach (var (type, pick) in ui.Resources)
             pick.IsChecked = slot.Resource == type;
+
+        RefreshNodeLevelCombo(index);
 
         ui.Lock.Text = locked
             ? Localizer.Instance.Format("AutoFarmSlotLocked", FarmCatalog.CastleForSlots((uint)index + 1))
@@ -1073,8 +1091,6 @@ public partial class AutoFarmWindow : Window
         ui.CountText!.Text = $"×{Number(slot.TroopCount)}";
         RefreshSummary(index);
         RefreshTroopRows();
-        // Other slots' slider maxima depend on this slot's count: recompute
-        // every card's range (display-only), not just this one's text.
         for (var other = 0; other < _slots.Count; other++)
         {
             if (other != index)
@@ -1099,6 +1115,55 @@ public partial class AutoFarmWindow : Window
         }
     }
 
+    // Level 0 means automatic search; each other value is sent as SearchLevel.
+    private void RefreshNodeLevelCombo(int index)
+    {
+        var slot = Plan.Slots[index];
+        var maxLevel = FarmCatalog.MaxNodeLevel(slot.Resource);
+        if (maxLevel == 0)
+            maxLevel = 7;
+
+        _building = true;
+        try
+        {
+            var ui = _slots[index];
+            ui.NodeLevelCombo.Items.Clear();
+            ui.NodeLevelCombo.Items.Add(new ComboBoxItem
+            {
+                Content = Localizer.Instance["AutoFarmNodeLevelAuto"],
+                Tag = 0u
+            });
+            for (uint level = 1; level <= maxLevel; level++)
+            {
+                ui.NodeLevelCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = level.ToString(CultureInfo.InvariantCulture),
+                    Tag = level
+                });
+            }
+
+            var selected = Math.Clamp(slot.NodeLevel, 0, maxLevel);
+            ui.NodeLevelCombo.SelectedIndex = selected == 0
+                ? 0
+                : (int)selected;
+        }
+        finally
+        {
+            _building = false;
+        }
+    }
+
+    private void OnNodeLevelChanged(int index)
+    {
+        if (_building || _slots.Count <= index)
+            return;
+        if (_slots[index].NodeLevelCombo.SelectedItem is ComboBoxItem item && item.Tag is uint level)
+        {
+            Plan.Slots[index].NodeLevel = level;
+            ScheduleSave();
+        }
+    }
+
     private void PickResource(int index, uint resource)
     {
         var slot = Plan.Slots[index];
@@ -1107,6 +1172,7 @@ public partial class AutoFarmWindow : Window
             slot.NodeLevel = 0;
         foreach (var (type, pick) in _slots[index].Resources)
             pick.IsChecked = type == resource;
+        RefreshNodeLevelCombo(index);
         if (_ready)
         {
             RefreshSummary(index);
@@ -1181,13 +1247,9 @@ public partial class AutoFarmWindow : Window
                           ? FarmCatalog.LoadOf(slot.VehicleId)
                           : 0);
         var load = load128 > ulong.MaxValue ? ulong.MaxValue : (ulong)load128;
-        var node = FarmCatalog.Node(slot.Resource, NodeLevelFor(slot));
-        var seconds = node is { Hourly: > 0 } && load > 0
-            ? (double)load / node.Hourly * 3600
-            : 0;
 
         var summary = Localizer.Instance.Format("AutoFarmSlotSummary",
-            Number(load), 100, Number(load), Duration(seconds));
+            Number(load), 100, Number(load));
         if (slot.TroopId != 0 && TroopsStillFree(slot.TroopId, index) == 0 && slot.TroopCount > 0)
             summary += " · " + Localizer.Instance["AutoFarmStackSpent"];
         ui.Summary!.Text = summary;
@@ -1286,6 +1348,36 @@ public partial class AutoFarmWindow : Window
             ? Localizer.Instance.Format("AutoFarmPlanCaption",
                 PlannedCastleLevel(), SlotCount())
             : Localizer.Instance["AutoFarmNoCatalog"];
+    }
+
+    // Cancel/Escape restores this snapshot; Save explicitly keeps the draft.
+    private void SnapshotInitialPlan()
+    {
+        CopyAutoFarmSettings(Plan, _initialPlan);
+    }
+
+    private static void CopyAutoFarmSettings(AutoFarmSettings source, AutoFarmSettings target)
+    {
+        target.Enabled = source.Enabled;
+        target.CastleLevel = source.CastleLevel;
+        target.VipBonus = source.VipBonus;
+        target.HumanSimulate = source.HumanSimulate;
+        target.DeveloperMode = source.DeveloperMode;
+        target.AutoDisconnectNextFarm = source.AutoDisconnectNextFarm;
+        for (var index = 0; index < target.Slots.Count && index < source.Slots.Count; index++)
+        {
+            var from = source.Slots[index];
+            var to = target.Slots[index];
+            to.Enabled = from.Enabled;
+            to.Resource = from.Resource;
+            to.NodeLevel = from.NodeLevel;
+            to.Hero1 = from.Hero1;
+            to.Hero2 = from.Hero2;
+            to.VehicleId = from.VehicleId;
+            to.TroopId = from.TroopId;
+            to.TroopCount = from.TroopCount;
+            to.TargetPercent = from.TargetPercent;
+        }
     }
 
     private void LoadPlan()
@@ -1468,11 +1560,11 @@ public partial class AutoFarmWindow : Window
             }
         }
 
-        // The saved list is a template: it is stored disabled, and the
-        // host applies it live only while the toolbar toggle is on.
-        Plan.Enabled = false;
+        // The saved list preserves the user's ON/OFF state. Starting or
+        // stopping remains the toolbar toggle's responsibility.
         var args = new AutoFarmPlanSavedEventArgs();
         PlanSaved?.Invoke(this, args);
+        _planSaved = args.ResultLevel != "error";
         FarmStateRequested?.Invoke(); // the chips must show the fresh truth
         if (args.ResultMessage is { Length: > 0 })
             SetStatus(args.ResultMessage, args.ResultLevel);
@@ -1522,6 +1614,8 @@ public partial class AutoFarmWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (!_planSaved && _account is not null)
+            CopyAutoFarmSettings(_initialPlan, _account.AutoFarm);
         Localizer.Instance.LanguageChanged -= _languageHandler;
         if (_account is not null)
             _account.PropertyChanged -= _accountHandler;
@@ -1556,6 +1650,8 @@ public partial class AutoFarmWindow : Window
         public TextBlock StatusLine = null!;
         public Dictionary<uint, ToggleButton> Resources { get; } = [];
         public TextBlock Summary = null!;
+        public TextBlock NodeLevelLabel = null!;
+        public ComboBox NodeLevelCombo = null!;
     }
 
     private sealed record TroopRosterRow(
