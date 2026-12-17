@@ -1,17 +1,14 @@
 # Festical Doomsday Last Survivors Client
 
-Unofficial multi-account manager for **Doomsday: Last Survivors** (Festical Doomsday). **Version 4.2.0**.
+Unofficial multi-account manager for **Doomsday: Last Survivors** (Festical Doomsday). **Version 4.3.0**.
 
 One window for all your accounts: connect them together, run alliance actions, automations and a shared log — with the game protocol, raw TCP client and edge routing written from scratch in C#.
 
 > Unofficial community client — **not** made, endorsed or supported by IGG. Use at your own risk and only with throwaway accounts (see below).
 
-## What's new in 4.2.0
+## What's new in 4.3.0
 
-Special thanks to **@madcowzz** for both contributions:
-
-- **Direct IGG Login (#1)** — log in with email/password in the official IGG page (WebView2), no capture needed.
-- **Account Workspace and Settings (#2)** — account groups & alliance sidebar, per-account settings dialog, custom names/hosts, bulk actions, persistent per-account automation state.
+- **Fix: Auto Farm MapSearch, node fallback and slot controls by @madcowzz**
 
 ## Features
 

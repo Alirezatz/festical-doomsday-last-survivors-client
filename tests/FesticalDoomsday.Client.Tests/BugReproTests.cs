@@ -686,7 +686,7 @@ public class BugReproTests
         var localizer = new Localizer();
         localizer.SetLanguage(true);
 
-        Assert.Contains("۴.۲.۰", localizer["VersionTip"]);
-        Assert.Contains("4.2.0", localizer["Version"]);
+        Assert.Contains("۴.۳.۰", localizer["VersionTip"]);
+        Assert.Contains("4.3.0", localizer["Version"]);
     }
 }
