@@ -1,8 +1,10 @@
 # Auto Farm — farm lifecycle state machine (design)
 
 Scope: `FesticalDoomsday.Client` backend (`BackendService.Account`), one Auto Farm slot.
-No wire format changes: the states are driven entirely by already-captured signals
-(`0x278F` create-march reply, `0x298D` entity sync, `0x2798` view-map reply, `0x2BBB` region).
+The states are driven by captured protocol signals (`0x28FE/0x28FF` MapSearch,
+`0x278F` create-march reply, `0x298D` entity sync, `0x2798` view-map reply,
+`0x2BBB` region). `0x298D` remains entity evidence, but it is not the primary
+source for choosing a currently free node.
 
 ## States (per slot)
 
@@ -10,9 +12,9 @@ No wire format changes: the states are driven entirely by already-captured signa
                 dispatch                 0x278F error != 0            (conclusive)
    Idle ───────────────► Dispatched ────────────────► Blocked(backoff by error class)
                             │  ▲                         │  after ladder delay
-            0x278F ok       │  │ 12 s, no reply            ▼
+            0x278F ok       │  │ 30 s, no reply            ▼
                             ▼  │                        Idle
-                     PendingConfirm ──(no occupied sighting for 15 min)──► Unknown (pause until reconnect)
+                     PendingConfirm ──(no occupied sighting for 15 min)──► Unknown (1 min recovery window)
                             │                                                       ▲
          node occupied      │                                                       │
                             ▼                                                       │
@@ -21,9 +23,8 @@ No wire format changes: the states are driven entirely by already-captured signa
          node free /        │                                  node free / vanish   │
          vanish / remaining=0 (expires)
                             ▼                                             ▼         │
-                          Idle (re-dispatch the nearest free node — the returned
-                          node stays a candidate; only lost or node-suspect-
-                          rejected nodes are excluded 10–30 min)
+                          Idle (run a fresh MapSearch for the resource — every march
+                          gets a fresh server-selected candidate)
 ```
 
 Unknown: never treated as success, and never blocks the fleet. A slot-level
@@ -43,13 +44,17 @@ stops a slot (or the farm) outright is the user's own Stop.
 
 | Transition | Driver |
 |---|---|
+| Idle → TargetSearch | slot has no live candidate: `0x28FE` is sent with resource type and requested level |
+| TargetSearch → Idle | `0x28FF` succeeds: candidate entity/position is stored and the slot proceeds to dispatch |
+| TargetSearch → RetryLevel | `0x28FF` reports an error: the pending search descends to the next fallback level |
+| TargetSearch → Blocked | no usable target remains after fallback; the slot retries on the normal search schedule |
 | Idle → Dispatched | `0x278E` sent by the worker (reply queue drained first, see D4) |
 | Dispatched → PendingConfirm | `0x278F` with field 99 == 0 (conclusive success) |
 | Dispatched → Blocked | `0x278F` with field 99 != 0 — retry ladder keyed by error code (distinct counters per class) |
-| Dispatched → Unknown | no `0x278F` within 12 s |
+| Dispatched → Unknown | no `0x278F` within 30 s |
 | PendingConfirm → Active | `0x298D`: matching `kind=103` node reports occupied (component 2 profile present **or** component 9 field 5 != 0) |
-| PendingConfirm → Lost(node gone) | node absent from the cache (10 min TTL) or reports remaining 0 — march target is gone, re-dispatch is safe |
-| PendingConfirm → Unknown | no occupied sighting for 15 min — outcome unknown, pause until reconnect |
+| PendingConfirm → Lost(node gone) | node absent from the cache or reports remaining 0 — MapSearch finds a fresh target for the next march |
+| PendingConfirm → Unknown | no occupied sighting for 15 min — slot-level unknown with a 1-minute recovery window |
 | Active → Returning | `0x298D`: node present but `component 9 field 4` (remaining) dropped to 0 while still occupied |
 | Active/Returning → Idle (Returned) | `0x298D`: node explicitly **free**, or node vanished/evicted — conclusive "gathering ended" |
 | Returning → Idle (Returned) | 45 min TTL without a conclusive signal |
@@ -97,9 +102,9 @@ nearer to (`FarmMarchGeometry.ClassifyStop`): a stop on the node is the arrival
 — **even when the node sits right next to the castle** — and only a stop nearer
 the castle than to its node is the return home. The old castle-first ±20000 box
 read every such arrival as "back home" and resolved gathering marches, which
-freed the slot to dispatch a busy army. A node the march successfully gathered
-from is **not** excluded: the march returns to the same node until it is
-drained — only vanished or rejected nodes stay excluded.
+freed the slot to dispatch a busy army. Every successful or rejected node is
+eligible again through MapSearch; no lost/suspect/rejected-node exclusion list
+is retained.
 
 ## Recall (returning a march home)
 
@@ -146,9 +151,10 @@ what the plan hopes to send.
    carry the same hero on two active slots, the panel's roster grays out
    heroes another slot claims, and `farm_plan` validation rejects duplicates.
    Vehicles are exempt — the same vehicle may carry every march.
-2. A troop stack's count is shared across the active slots: what a slot plans
-   subtracts from what the others may pick, and the card's slider stops at what
-   is still free. The dispatch-time reservation check stays as the last guard.
+2. Troop counts are independent per slot: changing one slider does not change
+   the range or count of another slot. Each slider can use up to the stack the
+   account owns; the plan rejects a combined amount above that stock, and no
+   automatic balancing reduces or redistributes the user's choices.
 3. A slot participates only when its composition is complete (hero + troop +
    count); untouched slots are skipped silently instead of raising errors, and
    the panel's single Start Farm button saves the plan and applies it in one
@@ -216,23 +222,56 @@ Heroes without an image use the fallback avatar.
 
 ## Exclusions
 
-A node whose march was **lost** (gone/unknown) is excluded from re-selection for
-30 minutes, and a node a **node-suspect rejection** aimed at (any `0x278F` error
-outside the busy-army classes) for 10 minutes. A node whose march **returned**,
-and a node whose dispatch was refused by a busy-army code (5017/5043), are never
-excluded: the march goes back to the same node until it is drained, and a
-busy-army refusal says nothing about the node. Exclusions are in-memory only and
-cleared on reconnect.
+Nodes are not excluded after loss, return, suspect rejection, or busy-army
+rejection. MapSearch runs for every new march and lets the server choose a fresh
+candidate. The only node-level exclusion is the live target assignment: one active
+march cannot be assigned twice to the same slot cycle. Server busy-army rejections
+(5017/5043) remain handled by cooldown/backoff and never poison a node.
 
-## Node selection preference order
+## Target acquisition and node level
 
-Nodes match on the **resource type alone** — level is not part of the plan. The game
-spawns node levels 1–7 (its own `world_resource` table also carries unused level-8
-rows, which the catalog drops), and the nearest node of the chosen type wins whatever
-level it spawned at; the slot statuses report the real level of the node the march
-went to. Within that match: known remaining > 0 (nearest) → unknown remaining (null)
-(nearest) → never known-0. An unknown-stock candidate is only used when no
-known-positive match exists, and the choice is logged.
+The target machine is search-first. Before dispatch, the slot must obtain a
+candidate through `0x28FE`/`0x28FF` MapSearch:
+
+1. `0x28FE` carries `SearchType`, `SearchLevel`, and the castle position.
+   Search types are 1 FOOD, 2 WOOD, 3 STEEL, and 4 OIL.
+2. A success reply `0x28FF` carries entity id, position, search type and
+   search level. The reply is authoritative for that resource search and becomes
+   the candidate inserted into the local node ledger.
+3. A reply with `ErrorCode != 0` is negative for the requested level. The
+   pending attempt decrements that level and searches again. The ladder is
+   `7 → 6 → 5 → 4 → 3 → 2 → 1 → 0`; `0` means automatic level selection.
+   The configured slot level is not changed during fallback.
+4. At level `0`, the server can return any compatible node level. The slot
+   reports the real returned level and dispatches to that result.
+5. If level `0` is also rejected, the pending search is cleared; the worker
+   retries later. No stale cache candidate is dispatched while MapSearch is
+   actively determining the next target.
+
+Only one pending MapSearch entry exists per resource type:
+
+- `Requested`: search is in flight or waiting for a reply.
+- `Replied`: candidate is known and waiting for dispatch.
+- `InMarch`: the chosen candidate is owned by an active march, preventing
+  duplicate searches for the same resource while it is in use.
+
+A repeated search while `Requested` or `InMarch` is not sent. `Requested` retries
+sending after 30 seconds if no reply has arrived. On success, the entry is retained
+until the march target is resolved; on explicit node loss or removal, the entry is
+released and a fresh search starts.
+
+The legacy `FarmNodeCache` remains fallback/support data and receives/merges
+MapSearch candidates and `0x298D` updates. It is not allowed to override a live
+MapSearch result. Cache behavior still follows stock evidence: known remaining > 0,
+unknown remaining (null), then never known-0. Search is asynchronous; the dispatch
+loop may inspect the reply later and must never consume a stale reply from another
+slot. Reply and dispatch accounting stay serialized under `_farmLock` and by the
+worker's reply drain.
+
+The panel exposes node level as **Auto** or a resource-specific level in the
+supported range `1..MaxNodeLevel`. Auto persists as `NodeLevel=0`; a numeric
+choice is preserved on Save and remains the preferred search level. Negative
+MapSearch replies change only the temporary attempt level, never the saved plan.
 
 ## Live-verified corrections (2026-12-08, GUI session, account 135)
 
