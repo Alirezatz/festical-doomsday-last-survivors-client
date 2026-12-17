@@ -453,6 +453,23 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void ParseSyncEntitiesRemoveIds_DecodesObservedField2Blob()
+    {
+        const ulong entityId = 28991922601285374UL;
+        var body = Protocol.Concat(
+            Protocol.FVarint(1, 1),
+            Protocol.FBytes(2, Protocol.EncVarint(entityId)),
+            Protocol.FVarint(3, 282634617946112UL));
+
+        var records = Protocol.ParseSyncEntitiesRemoveRecords(body);
+
+        var record = Assert.Single(records);
+        Assert.Equal(1UL, record.KindCode);
+        Assert.Equal(entityId, record.EntityId);
+        Assert.Equal(282634617946112UL, record.RegionId);
+    }
+
+    [Fact]
     public void ParseSyncEntitiesNotice_InflatesBlobsOver64KiB()
     {
         // 4000 component-less entities = 80,004 bytes inflated: above the old
