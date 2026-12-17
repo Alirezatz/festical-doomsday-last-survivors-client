@@ -1,4 +1,5 @@
 using System.IO;
+using FesticalDoomsday.Client.Backend;
 using FesticalDoomsday.Client.Updates;
 
 namespace FesticalDoomsday.Client.Tests;
@@ -15,11 +16,11 @@ public class OpcodeTableTests
         var result = OpcodeTable.Load(
             path,
             new Dictionary<int, string> { [1] = "compiled" },
-            "1.0.0",
+            Opcodes.CompiledClientVersion,
             warnings.Add);
 
         Assert.False(result.LoadedRuntimeData);
-        Assert.Equal("1.0.0", result.ClientVersion);
+        Assert.Equal("1.64.0", result.ClientVersion);
         Assert.Equal("compiled", result.Names[1]);
         Assert.Equal("MissingRuntimeData", Assert.Single(warnings));
     }
@@ -32,14 +33,14 @@ public class OpcodeTableTests
         var writer = new OpcodeJsonWriter();
         var write = await writer.WriteAsync(
             path,
-            "1.2.0",
+            "1.65.0",
             new Dictionary<int, string> { [0x1001] = "KMsgExample" });
 
-        var result = OpcodeTable.Load(path, new Dictionary<int, string>(), "1.0.0");
+        var result = OpcodeTable.Load(path, new Dictionary<int, string>(), "1.64.0");
 
         Assert.True(write.Succeeded);
         Assert.True(result.LoadedRuntimeData);
-        Assert.Equal("1.2.0", result.ClientVersion);
+        Assert.Equal("1.65.0", result.ClientVersion);
         Assert.Equal("KMsgExample", result.Names[0x1001]);
     }
 

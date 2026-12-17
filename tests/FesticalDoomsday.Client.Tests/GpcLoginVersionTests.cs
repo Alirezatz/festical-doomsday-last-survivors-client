@@ -9,13 +9,9 @@ public class GpcLoginVersionTests
     public void ApiUserAgent_UsesActiveOpcodeGameVersion()
     {
         var activeVersion = OpcodeTable.ActiveClientVersion;
-        if (GpcLogin.GameVersion == "unknown")
-        {
-            Assert.Throws<InvalidOperationException>(() => GpcLogin.BuildApiUserAgent());
-            return;
-        }
 
         Assert.Equal(activeVersion, GpcLogin.GameVersion);
+        Assert.NotEqual("unknown", GpcLogin.GameVersion);
         Assert.Contains(
             $"Game/{GpcLogin.DefaultGameId}_{activeVersion}+0",
             GpcLogin.BuildApiUserAgent());
@@ -25,14 +21,20 @@ public class GpcLoginVersionTests
     public void EntryUserAgent_UsesActiveOpcodeGameVersion()
     {
         var activeVersion = OpcodeTable.ActiveClientVersion;
-        if (GpcLogin.GameVersion == "unknown")
-        {
-            Assert.Throws<InvalidOperationException>(() => GpcLogin.BuildEntryUserAgent());
-            return;
-        }
 
         Assert.StartsWith($"{GpcLogin.DefaultGameId}/{activeVersion} ",
             GpcLogin.BuildEntryUserAgent());
+    }
+
+    [Fact]
+    public void CompiledVersion_IsUsedUntilRuntimeVersionIsUpdated()
+    {
+        Assert.Equal("1.64.0", Opcodes.CompiledClientVersion);
+        Assert.Contains(
+            $"Game/{GpcLogin.DefaultGameId}_1.64.0+0",
+            GpcLogin.BuildApiUserAgent(version: Opcodes.CompiledClientVersion));
+        Assert.StartsWith($"{GpcLogin.DefaultGameId}/1.64.0 ",
+            GpcLogin.BuildEntryUserAgent(version: Opcodes.CompiledClientVersion));
     }
 
     [Fact]

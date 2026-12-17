@@ -8,7 +8,7 @@ namespace FesticalDoomsday.Client.Backend;
 /// </summary>
 internal static class Opcodes
 {
-    internal const string CompiledClientVersion = "unknown";
+    internal const string CompiledClientVersion = "1.64.0";
 
     public static readonly Dictionary<int, string> Names = new()
     {
