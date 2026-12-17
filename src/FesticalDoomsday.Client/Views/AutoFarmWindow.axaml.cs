@@ -305,14 +305,7 @@ public partial class AutoFarmWindow : Window
         var slot = Plan.Slots[slotIndex];
         if (slot.TroopId == 0)
             return 0;
-        var perUnit = FarmCatalog.LoadOf(slot.TroopId);
-        var free = TroopsStillFree(slot.TroopId, slotIndex);
-        if (perUnit == 0)
-            return free;
-        var estimatedStock = FarmCatalog.ApproximateMaxFarmNodeResourceStock;
-        var estimatedTroopLimit = estimatedStock / perUnit
-            + (estimatedStock % perUnit == 0 ? 0UL : 1UL);
-        return Math.Min(estimatedTroopLimit, free);
+        return TroopsStillFree(slot.TroopId, slotIndex);
     }
 
     // ---- building the five slot cards --------------------------------------
@@ -738,17 +731,9 @@ public partial class AutoFarmWindow : Window
         {
             if (_account?.HasFarmRoster != true)
             {
-                // No roster yet: use the approximate farm-node stock divided
-                // by unit load. The saved count itself must always be reachable.
-                var perUnit = FarmCatalog.LoadOf(slot.TroopId);
-                var estimatedStock = FarmCatalog.ApproximateMaxFarmNodeResourceStock;
-                var capacityLimit = perUnit > 0
-                    ? Math.Min(estimatedStock / perUnit
-                        + (estimatedStock % perUnit == 0 ? 0UL : 1UL), (ulong)uint.MaxValue)
-                    : (ulong)uint.MaxValue;
-                maximum = Math.Min(Math.Max(capacityLimit, slot.TroopCount), (ulong)uint.MaxValue);
-                if (maximum < slot.TroopCount)
-                    maximum = (ulong)uint.MaxValue;
+                // No roster yet: the saved count remains reachable until the
+                // real owned-stack count arrives.
+                maximum = (ulong)uint.MaxValue;
             }
             else
             {

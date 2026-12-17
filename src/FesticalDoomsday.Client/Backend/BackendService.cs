@@ -7433,35 +7433,22 @@ public sealed class BackendService : IDisposable
             return null;
         }
 
+        private static ulong FarmMarchLoad(AutoFarmSlotPayload slot) =>
+            FarmCatalog.LoadOf(slot.TroopId) * slot.TroopCount +
+            (slot.VehicleId != 0 && slot.VehicleId != slot.TroopId ? FarmCatalog.LoadOf(slot.VehicleId) : 0UL);
+
         private static ulong CalculateTroopCountForRemainingStock(
             ulong remainingResource,
             ulong troopLoad,
-            ulong vehicleLoad,
-            ulong marchCapacity,
             ulong configuredTroopCount)
         {
-            if (configuredTroopCount == 0 || remainingResource == 0)
-                return 0;
-            if (troopLoad == 0)
+            if (configuredTroopCount == 0 || remainingResource == 0 || troopLoad == 0)
                 return 0;
 
             var required = remainingResource / troopLoad
                 + (remainingResource % troopLoad == 0 ? 0UL : 1UL);
-            var capacityLimit = configuredTroopCount;
-            if (marchCapacity > 0)
-            {
-                var troopCapacity = marchCapacity > vehicleLoad
-                    ? marchCapacity - vehicleLoad
-                    : 0UL;
-                capacityLimit = troopCapacity / troopLoad;
-            }
-
-            return Math.Min(configuredTroopCount, Math.Min(required, capacityLimit));
+            return Math.Min(configuredTroopCount, required);
         }
-
-        private static ulong FarmMarchLoad(AutoFarmSlotPayload slot) =>
-            FarmCatalog.LoadOf(slot.TroopId) * slot.TroopCount +
-            (slot.VehicleId != 0 && slot.VehicleId != slot.TroopId ? FarmCatalog.LoadOf(slot.VehicleId) : 0UL);
 
         private static double? FarmCatalogRatePerSecond(WorldEntity? node)
         {
@@ -9729,10 +9716,6 @@ public sealed class BackendService : IDisposable
 
             var troopCount = slot.TroopCountForDispatch;
             var troopLoad = FarmCatalog.LoadOf(slot.TroopId);
-            var vehicleLoad = slot.VehicleId != 0 && slot.VehicleId != slot.TroopId
-                ? FarmCatalog.LoadOf(slot.VehicleId)
-                : 0UL;
-            var marchCapacity = FarmCatalog.MarchCapacity(castleLevel);
 
             if (target.RemainingResource is { } remainingResource)
             {
@@ -9763,17 +9746,6 @@ public sealed class BackendService : IDisposable
                 troopCount = CalculateTroopCountForRemainingStock(
                     remainingAfterReservations,
                     troopLoad,
-                    vehicleLoad,
-                    marchCapacity,
-                    troopCount);
-            }
-            else if (troopLoad > 0)
-            {
-                troopCount = CalculateTroopCountForRemainingStock(
-                    FarmCatalog.ApproximateMaxFarmNodeResourceStock,
-                    troopLoad,
-                    vehicleLoad,
-                    marchCapacity,
                     troopCount);
             }
 
