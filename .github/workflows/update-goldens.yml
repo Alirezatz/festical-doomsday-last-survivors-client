@@ -1,0 +1,24 @@
+name: update-goldens
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  goldens:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - run: dotnet restore FesticalDoomsdayClient.sln
+      - env:
+          UPDATE_GOLDENS: "1"
+        run: dotnet test tests/FesticalDoomsday.Client.Tests/FesticalDoomsday.Client.Tests.csproj --configuration Release --no-restore --filter "FullyQualifiedName~FesticalDoomsday.Client.Tests.GoldenImageTests"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: golden-images
+          path: tests/FesticalDoomsday.Client.Tests/GoldenImages/*.png
+          if-no-files-found: error
