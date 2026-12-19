@@ -91,6 +91,9 @@
     <Compile Remove="Services\OpcodeJsonWriter.cs" />
     <Compile Remove="Services\ProtocolBindings.cs" />
     <Compile Remove="Services\ProtocolLayoutJsonWriter.cs" />
+    <Compile Remove="Services\GpcLoginJsonWriter.cs" />
+    <Compile Remove="Services\GpcLoginSource.cs" />
+    <Compile Remove="Services\Il2CppLiteralIndex.cs" />
     <Compile Remove="Services\ProtocolLayoutRegistry.cs" />
     <Compile Remove="Services\OpcodesUpdateService.cs" />
     <Compile Remove="Services\OpcodeTable.cs" />

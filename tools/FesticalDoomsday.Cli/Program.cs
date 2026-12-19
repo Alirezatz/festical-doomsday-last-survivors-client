@@ -373,6 +373,8 @@ static async Task<int> RunUpdateClientAsync(string[] arguments)
                 Console.WriteLine($"Protocol layout: {result.LayoutMessageCount} messages extracted.");
             if (result.CatalogRefresh is not null)
                 Console.WriteLine(result.CatalogRefresh);
+            if (result.GpcLoginRefresh is not null)
+                Console.WriteLine(result.GpcLoginRefresh);
             if (result.Status == OpcodeUpdateStatus.Preview)
                 Console.WriteLine("Dry run complete; no files were written.");
             else if (result.BackupPath is not null)

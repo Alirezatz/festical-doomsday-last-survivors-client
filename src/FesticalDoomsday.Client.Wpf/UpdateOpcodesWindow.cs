@@ -266,6 +266,8 @@ public sealed class UpdateOpcodesWindow : Window
                         $"تمام شد: {result.Added} افزوده، {result.Removed} حذف، {result.Renamed} تغییر نام؛ ساختار پروتکل ({result.LayoutMessageCount} پیام) تازه شد. برای استفاده از داده‌های جدید برنامه را دوباره اجرا کن.");
                     if (!string.IsNullOrWhiteSpace(result.CatalogRefresh))
                         _status.Text += " " + result.CatalogRefresh;
+                    if (!string.IsNullOrWhiteSpace(result.GpcLoginRefresh))
+                        _status.Text += " " + result.GpcLoginRefresh;
                     break;
                 case OpcodeUpdateStatus.ExtractionNotImplemented:
                     _status.Text = Text("Extraction not implemented yet.", "استخراج هنوز پیاده‌سازی نشده است.");
@@ -280,6 +282,8 @@ public sealed class UpdateOpcodesWindow : Window
                     break;
                 case OpcodeUpdateStatus.Preview:
                     _status.Text = Text("Dry run complete; no files were written.", "پیش‌نمایش تمام شد؛ فایلی نوشته نشد.");
+                    if (!string.IsNullOrWhiteSpace(result.GpcLoginRefresh))
+                        _status.Text += " " + result.GpcLoginRefresh;
                     break;
                 default:
                     _status.Text = Text("Update failed.", "به‌روزرسانی ناموفق بود.");

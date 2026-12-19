@@ -18,20 +18,43 @@ public static class GpcLogin
         SupportedGameVersion.IsMatch(OpcodeTable.ActiveClientVersion)
             ? OpcodeTable.ActiveClientVersion
             : "unknown";
-    public const string GpcApiBase = "https://apis-dsa.9458.com";
-    public const string GpcBindingEndpoint = GpcApiBase + "/ums/member/binding/platform";
-    public const string GpcAccessTokenEndpoint = GpcApiBase + "/ums/member/access_token/platform";
-    public const string IggAccountsBase = "https://accounts.igg.com";
-    public const string IggEntryBase = "https://account.igg.com";
-    public const string GpcHmacSecret = "xCKiHZhATFsS4ynqXopFTcMM5zJpnGxhSeeDUN4l";
+    // Compiled copies of the GPC settings, from game client 1.64.0 (GPC SDK
+    // 0.21.0-su.23-beta.1.0+286). Update Client refreshes the ones the
+    // installed client carries (GpcLoginTable); the rest are not in the
+    // game files at all and stay as compiled.
+    public const string CompiledGpcApiBase = "https://apis-dsa.9458.com";
+    public const string CompiledIggAccountsBase = "https://accounts.igg.com";
+    public const string CompiledIggEntryBase = "https://account.igg.com";
+    public const string CompiledGpcHmacSecret = "xCKiHZhATFsS4ynqXopFTcMM5zJpnGxhSeeDUN4l";
+    public const string CompiledGpcFamily = "bmbkf3";
+    public const string CompiledGpcApiVersion = "3.4";
+    public const string CompiledGpcEntryVersion = "3.0";
+    public const string CompiledGpcEvolution = "1;gpc=s2";
+    public const string CompiledGpcScenario = "sign_in";
+    public const string CompiledUnityVersion = "2022.3.62f2";
+    public const string CompiledSdkVersion = "0.21.0-su.23-beta.1.0+286";
+
+    // Not present in the game files: the entry-page signing secret (it is
+    // served to the web view), the web view's SDK build, the audit flag and
+    // the JS bridge identifier.
     public const string GpcEntrySecret = "fe73ea9c27fcc594a152bd49e826e6a4";
-    public const string GpcFamily = "bmbkf3";
-    public const string GpcApiVersion = "3.4";
-    public const string GpcEntryVersion = "3.0";
-    public const string GpcEvolution = "1;gpc=s2";
-    public const string GpcScenario = "sign_in";
+    public const string GpcEntrySdkVersion = "0.21.0-su.1806-beta.3.0+219";
     public const string GpcForAuditing = "0";
     public const string GpcJsBridge = "gpc_jsbridge_common/3.0.0_3";
+
+    public static string GpcApiBase => GpcLoginTable.Active.ApiBase;
+    public static string GpcBindingEndpoint => GpcApiBase + "/ums/member/binding/platform";
+    public static string GpcAccessTokenEndpoint => GpcApiBase + "/ums/member/access_token/platform";
+    public static string IggAccountsBase => GpcLoginTable.Active.AccountsBase;
+    public static string IggEntryBase => GpcLoginTable.Active.EntryBase;
+    public static string GpcHmacSecret => GpcLoginTable.Active.HmacSecret;
+    public static string GpcFamily => GpcLoginTable.Active.Family;
+    public static string GpcApiVersion => GpcLoginTable.Active.ApiVersion;
+    public static string GpcEntryVersion => GpcLoginTable.Active.EntryVersion;
+    public static string GpcEvolution => GpcLoginTable.Active.Evolution;
+    public static string GpcScenario => GpcLoginTable.Active.Scenario;
+    public static string UnityVersion => GpcLoginTable.Active.UnityVersion;
+    public static string SdkVersion => GpcLoginTable.Active.SdkVersion;
 
     public static string BuildAuthorization(string gameId, string signedHeaders, string signature) =>
         $"hmac username=\"{gameId}\", algorithm=\"hmac-sha256\", headers=\"{signedHeaders}\", signature=\"{signature}\"";
@@ -58,14 +81,14 @@ public static class GpcLogin
         string? version = null)
     {
         version = RequireGameVersion(version);
-        return $"Unity/2022.3.62f2 (Windows NT 10.0.26200; Windows) GPC/1.0 (Game/{gameId}_{version}+0; SDK/gpcsdk-unity_0.21.0-su.23-beta.1.0+286)";
+        return $"Unity/{UnityVersion} (Windows NT 10.0.26200; Windows) GPC/1.0 (Game/{gameId}_{version}+0; SDK/gpcsdk-unity_{SdkVersion})";
     }
 
     public static string BuildEntryUserAgent(string gameId = DefaultGameId,
         string? version = null)
     {
         version = RequireGameVersion(version);
-        return $"{gameId}/{version} (Windows NT 10.0.26200; Unity 2022.3.62f2) GPCSDK/0.21.0-su.1806-beta.3.0+219 Windows";
+        return $"{gameId}/{version} (Windows NT 10.0.26200; Unity {UnityVersion}) GPCSDK/{GpcEntrySdkVersion} Windows";
     }
 
     private static string RequireGameVersion(string? version)

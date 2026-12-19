@@ -122,7 +122,7 @@ public static class OpcodeTable
         return new OpcodeTableLoadResult(defaults, clientVersion, false, warningCode);
     }
 
-    private static bool IsOlder(string candidate, string compiled)
+    internal static bool IsOlder(string candidate, string compiled)
     {
         if (string.Equals(candidate, compiled, StringComparison.Ordinal))
             return false;

@@ -30,6 +30,7 @@
     <Compile Include="..\FesticalDoomsday.Client\Backend\GameClient.cs" Link="Backend\GameClient.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLogin.cs" Link="Backend\GpcLogin.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLoginExchange.cs" Link="Backend\GpcLoginExchange.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLoginTable.cs" Link="Backend\GpcLoginTable.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\LiveCapture.cs" Link="Backend\LiveCapture.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\Opcodes.cs" Link="Backend\Opcodes.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Backend\Protocol.cs" Link="Backend\Protocol.cs" />
@@ -65,6 +66,9 @@
     <Compile Include="..\FesticalDoomsday.Client\Services\OpcodeUpdateContracts.cs" Link="Services\OpcodeUpdateContracts.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\ProtocolBindings.cs" Link="Services\ProtocolBindings.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\ProtocolLayoutJsonWriter.cs" Link="Services\ProtocolLayoutJsonWriter.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\GpcLoginJsonWriter.cs" Link="Services\GpcLoginJsonWriter.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\GpcLoginSource.cs" Link="Services\GpcLoginSource.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\Il2CppLiteralIndex.cs" Link="Services\Il2CppLiteralIndex.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\ProtocolLayoutRegistry.cs" Link="Services\ProtocolLayoutRegistry.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\GameClientLocator.cs" Link="Services\GameClientLocator.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\ClientVersionDetector.cs" Link="Services\ClientVersionDetector.cs" />
@@ -110,6 +114,7 @@
 
   <ItemGroup>
     <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\BundleTableReader.cs" Link="Services\CatalogExtraction\BundleTableReader.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\GameTextAssets.cs" Link="Services\CatalogExtraction\GameTextAssets.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\PooledStringTable.cs" Link="Services\CatalogExtraction\PooledStringTable.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\CatalogExtractors.cs" Link="Services\CatalogExtraction\CatalogExtractors.cs" />
   </ItemGroup>

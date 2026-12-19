@@ -339,6 +339,8 @@ public partial class UpdateOpcodesWindow : Window
                 UpdateButton.IsEnabled = false;
                 if (!string.IsNullOrWhiteSpace(result.CatalogRefresh))
                     StatusText.Text += " " + result.CatalogRefresh;
+                if (!string.IsNullOrWhiteSpace(result.GpcLoginRefresh))
+                    StatusText.Text += " " + result.GpcLoginRefresh;
                 ShowChanges(result.Changes);
                 break;
             case OpcodeUpdateStatus.ExtractionNotImplemented:
@@ -354,6 +356,8 @@ public partial class UpdateOpcodesWindow : Window
                 break;
             case OpcodeUpdateStatus.Preview:
                 StatusText.Text = Text("Dry run complete; no files were written.", "پیش‌نمایش تمام شد؛ فایلی نوشته نشد.");
+                if (!string.IsNullOrWhiteSpace(result.GpcLoginRefresh))
+                    StatusText.Text += " " + result.GpcLoginRefresh;
                 ShowChanges(result.Changes);
                 break;
             default:

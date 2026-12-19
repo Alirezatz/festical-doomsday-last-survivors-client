@@ -11,7 +11,8 @@ once at startup.
 ## What gets refreshed
 
 All files land in `%LocalAppData%\DlsResourceFarm\`, next to each other,
-with a timestamped `.bak` kept for the tables that replace a previous copy.
+with a timestamped `.bak` kept for the tables that replace a previous copy
+(`gpc-login.json` is simply replaced in place).
 Nothing is written if dumping, parsing, or validation fails.
 
 | File | Source | Consumed by |
@@ -27,18 +28,19 @@ Nothing is written if dumping, parsing, or validation fails.
 | `trading_post_levels.json` | `CatalogExtractors.ExtractTradingPostLevels` (`CityTradingpostLv`) | `TradingPostLevels` |
 | `name_book.json` | `CatalogExtractors.ExtractNameBook` (`hero_name{id}` / `troop_name{id}` string keys) | `FarmNameBook` |
 | `bounty_catalog.json` | `CatalogExtractors.ExtractBountyCatalog` (`ChickenParam` 17/18, activity 104053) | Bounty turntable constants in `Protocol` |
+| `gpc-login.json` | `GpcLoginSource` (see [Direct Login settings](#direct-login-igg-gpc-settings) below) | `GpcLogin` / `GpcLoginExchange` |
 
 The catalogs are extracted **in-process** by the C# ports in
 `Services/CatalogExtraction/` (AssetsTools.NET reads the same MonoBehaviour
 tables UnityPy used to). No Python, no loose script files: a published
 single-file build refreshes everything by itself. Extraction is
 best-effort per catalog — a shape drift in one table reports itself failed
-with the reason and the embedded snapshot keeps working, without failing
-the opcode/layout update.
+with the reason and the embedded snapshot keeps working, without failing the
+opcode/layout update.
 
 If the detected version already matches the active table but the layout
-file or any catalog file is missing, the missing pieces are regenerated
-instead of reporting "already up to date" forever.
+file, the Direct Login settings or any catalog file is missing, the missing
+pieces are regenerated instead of reporting "already up to date" forever.
 
 ## How a game renumbering is absorbed
 
@@ -65,6 +67,38 @@ was *renamed or removed* by the game update, the update refuses to install
 (`ProtocolBindingMismatch` / `ProtocolLayoutMismatch`) rather than letting
 the client desynchronise silently.
 
+## Direct Login (IGG GPC) settings
+
+The Direct Login flow signs its requests the way the game's GPC SDK does.
+The values it needs are refreshed from the installed client into
+`gpc-login.json`, each from the place the game itself takes it:
+
+| Value | Source in the game client |
+|---|---|
+| Game family (`bmbkf3`), API prefixes, Windows API secret key, account domain | the `conf.toml` TextAsset of `resources.assets` — the GPC SDK family profile, AES-encrypted (`GpcFamilyCipher` opens it the way `GPCConfigurationLoader.CreateFromCypher` does) |
+| GPC evolution (`1;gpc=s2`), API version (`3.4`), entry version (`3.0`), login scenario (`sign_in`) | string literals of `GameAssembly.dll` |
+| GPC SDK version (`0.21.0-su.23-beta.1.0+286`) | the `GPCSDKVersion` TextAsset of `resources.assets` |
+| Unity version (`2022.3.62f2`) | `globalgamemanagers` |
+
+The literals are found with `Il2CppLiteralIndex`: a literal such as `"3.4"`
+is only identifiable by the GPC method that uses it, and the dumper's
+`dump.cs` (method addresses) plus `script.json` (literal slots) are joined
+over a scan of the binary's code to attribute each literal to its method.
+
+At runtime every value falls back to its compiled copy when the file lacks
+it or carries an unusable one (empty, non-printable, not a URL). The API
+base stays on the compiled endpoint while the client still lists it; the
+family and the secret key are only replaced together, since a key of
+another family would only produce rejected signatures.
+
+Not derivable from the game files and therefore still compiled: the game
+id, the entry-page signing secret (`GpcEntrySecret`, served to the web
+view), the web view's SDK build and the JS bridge identifier.
+
+The refresh is best-effort: a source that cannot be read only reports
+itself in the result (`Direct Login refreshed: … (… not read …)`) and the
+compiled values keep working.
+
 ## Known exceptions (not derivable from `dump.cs`)
 
 * The entity-blob component framing inside `SyncEntitiesDataNotice`
@@ -76,6 +110,8 @@ the client desynchronise silently.
   at a different field) stay literal.
 * Config-id constants that are identities, not layout (building type ids
   1031/1074, `DefaultGameId`, the 0x04B3 container header constants).
+* The Direct Login values listed under
+  [Direct Login settings](#direct-login-igg-gpc-settings).
 * Portraits: PNGs dropped into `portraits/<kind>/` under the runtime data
   folder override the embedded ones. Extracting sprites from the game's
   FairyGUI atlases is not automated; new heroes/troops without an icon keep
@@ -92,8 +128,10 @@ dotnet run --project tools\FesticalDoomsday.Cli -- update-client --game-path "<g
 `opcodes-update` remains accepted as an alias. `--check` performs version
 detection only and exits non-zero when the client is out of date.
 `--dry-run` performs the full dump and extraction, then prints the change
-summary without writing runtime files (catalog refresh is skipped).
-`--dump` skips Il2CppDumper and uses the supplied `dump.cs`.
+summary without writing runtime files (catalog refresh is skipped; the
+Direct Login line shows what would have been written).
+`--dump` skips Il2CppDumper and uses the supplied `dump.cs`; the Direct
+Login literals then need the `script.json` from the same dump next to it.
 
 ## Il2CppDumper notes
 

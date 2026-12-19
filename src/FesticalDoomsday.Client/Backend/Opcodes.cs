@@ -5608,5 +5608,6 @@ internal static class Opcodes
         // The protocol layout (connection field numbers) is version-gated
         // against the opcode client version resolved just above.
         ProtocolLayout.InitializeRuntimeData();
+        GpcLoginTable.InitializeRuntimeData();
     }
 }
