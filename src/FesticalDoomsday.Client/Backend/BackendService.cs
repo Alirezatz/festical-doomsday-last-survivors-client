@@ -253,6 +253,38 @@ public sealed class BackendService : IDisposable
     // is connected again right away by its own command thread.
     private volatile bool _autoConnectEnabled;
 
+    // ---- fleet connect queue ----------------------------------------------
+    // Every login of the whole client - Connect All, Auto Connect, a card
+    // button, the farm's reconnect cycle - passes one gate with a handful of
+    // slots. A fleet that goes online together, or is brought back after a
+    // network drop, reaches the servers a few accounts at a time instead of
+    // as one burst.
+    private const int DefaultConnectConcurrency = 5;
+    private const int MaxConnectConcurrency = 32;
+    private const int ConnectQueuePollMilliseconds = 250;
+
+    /// <summary>
+    /// How many accounts may be connecting at the same time. The default
+    /// keeps a large account list from logging in as one burst;
+    /// DLS_CONNECT_CONCURRENCY overrides it (clamped to 1..32).
+    /// </summary>
+    internal static int ConnectConcurrency
+    {
+        get
+        {
+            var configured = Environment.GetEnvironmentVariable("DLS_CONNECT_CONCURRENCY");
+            if (!string.IsNullOrWhiteSpace(configured) &&
+                int.TryParse(configured, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
+            {
+                return Math.Clamp(value, 1, MaxConnectConcurrency);
+            }
+
+            return DefaultConnectConcurrency;
+        }
+    }
+
+    private readonly SemaphoreSlim _connectGate = new(ConnectConcurrency, ConnectConcurrency);
+
     /// <summary>Raised for every event; the payload is one JSON line.</summary>
     public event Action<string>? Output;
 
@@ -470,6 +502,14 @@ public sealed class BackendService : IDisposable
                     continue;
                 }
 
+                if (command.Action == "disconnect")
+                {
+                    // A disconnect must win over a connect that is still
+                    // running on the same command thread: end that connect
+                    // now instead of letting it finish (and report) first.
+                    account.CancelPendingConnect();
+                }
+
                 account.Enqueue(command);
             }
         }
@@ -497,7 +537,7 @@ public sealed class BackendService : IDisposable
             {
                 GiftCollectNoteAccountConnected();
                 AllianceTechNoteAccountConnected();
-            });
+            }, _connectGate);
             // An account that first shows up while Auto Connect is on must
             // follow the switch like the accounts that were already known.
             account.SetAutoConnect(_autoConnectEnabled);
@@ -1006,6 +1046,21 @@ public sealed class BackendService : IDisposable
         return TimeSpan.FromSeconds(Math.Min(seconds, 30.0));
     }
 
+    /// <summary>
+    /// <see cref="AutoConnectRetryDelay"/> with equal jitter: half of the
+    /// delay is fixed, the other half random. An account still waits at least
+    /// half the backoff, but accounts that went offline together (a network
+    /// drop) no longer retry in the same instant, in lockstep, forever.
+    /// </summary>
+    internal static TimeSpan JitteredAutoConnectRetryDelay(int failures, bool loginRejected,
+        Func<double>? nextRandom = null)
+    {
+        var delay = AutoConnectRetryDelay(failures, loginRejected);
+        var half = delay.TotalMilliseconds / 2.0;
+        var random = nextRandom ?? Random.Shared.NextDouble;
+        return TimeSpan.FromMilliseconds(half + Math.Clamp(random(), 0.0, 1.0) * half);
+    }
+
     private void ShutdownAll()
     {
         List<Account> accounts;
@@ -1014,8 +1069,14 @@ public sealed class BackendService : IDisposable
             accounts = _accounts.Values.ToList();
         }
 
+        // Tell every account to stop first, then wait for all of them: the
+        // per-account waits overlap. Taken one account at a time they added
+        // up, and with a large account list the process lingered for minutes.
         foreach (var account in accounts)
-            account.Shutdown();
+            account.SignalShutdown();
+
+        foreach (var account in accounts)
+            account.JoinWorkers();
     }
 
     // --------------------------------------------------------------------------
@@ -1329,6 +1390,42 @@ public sealed class BackendService : IDisposable
         private volatile bool _stopReader;
         private int _sessionGeneration;
         private volatile bool _shutdown;
+
+        /// <summary>
+        /// The client the Connect running on the command thread is using.
+        /// CancelPendingConnect() closes it from another thread, which ends
+        /// whatever network step the connect is waiting on.
+        /// </summary>
+        private volatile GameClient? _connecting;
+
+        /// <summary>The fleet's connect queue: one slot is held for the whole of a Connect.</summary>
+        private readonly SemaphoreSlim _connectGate;
+
+        /// <summary>
+        /// One connect attempt gets this many seconds in total, from its
+        /// LoginServer request to the end of the world handshake. Waiting in
+        /// the fleet's connect queue does not count. The interface's own
+        /// safety-net wait is longer, so a slow or unreachable account is
+        /// always reported by the backend, with its reason.
+        /// </summary>
+        internal const double ConnectBudgetSeconds = 45.0;
+
+        /// <summary>
+        /// A connected account whose reader sees no frame for this long is
+        /// treated as dropped. The reader pings every 15 s and the server
+        /// answers every keep-alive request, so four unanswered pings mean
+        /// the connection died without a FIN/RST (sleep, VPN or network
+        /// switch); TCP alone would only notice after its own, much longer,
+        /// retransmission timeout.
+        /// </summary>
+        private const double DeadConnectionSeconds = 60.0;
+
+        /// <summary>
+        /// Set when the account is shut down: the feature loops sleep between
+        /// ticks on it, so they see their stop flags at once instead of after
+        /// their sleep.
+        /// </summary>
+        private readonly ManualResetEventSlim _workerWake = new(false);
         private bool _helpEnabled;
         private string _helpMode = AllianceHelpModeHuman;
         private double _lastListRequest;
@@ -1826,10 +1923,20 @@ public sealed class BackendService : IDisposable
         }
 
         public Account(string id, Action<string, string?, JsonObject?> emit, Action? onConnected = null)
+            : this(id, emit, onConnected, new SemaphoreSlim(ConnectConcurrency, ConnectConcurrency))
+        {
+        }
+
+        /// <param name="connectGate">
+        /// The fleet's connect queue, shared by every account of the backend.
+        /// </param>
+        public Account(string id, Action<string, string?, JsonObject?> emit, Action? onConnected,
+            SemaphoreSlim connectGate)
         {
             Id = id;
             _emit = emit;
             _onConnected = onConnected;
+            _connectGate = connectGate;
             _cityUpgradeHistory = CityUpgradeHistoryStore.ForAccount(id);
             _worker = new Thread(RunCommands) { IsBackground = true, Name = $"cmd-{id}" };
             _worker.Start();
@@ -4391,7 +4498,7 @@ public sealed class BackendService : IDisposable
                     Log($"Refinery tick failed: {exception.Message}", "warn");
                 }
 
-                Thread.Sleep(500);
+                _workerWake.Wait(500);
             }
         }
 
@@ -4867,7 +4974,7 @@ public sealed class BackendService : IDisposable
                     Log($"GrowUP tick failed: {exception.Message}", "warn");
                 }
 
-                Thread.Sleep(500);
+                _workerWake.Wait(500);
             }
         }
 
@@ -7880,7 +7987,12 @@ public sealed class BackendService : IDisposable
 
             try
             {
-                Connect(capturePath ?? Id, customHost);
+                if (!Connect(capturePath ?? Id, customHost))
+                {
+                    // Superseded by a disconnect or removal: that command
+                    // cancels the cycle. Nothing was reconnected.
+                    return;
+                }
             }
             catch (Exception exception)
             {
@@ -11297,7 +11409,7 @@ public sealed class BackendService : IDisposable
                     Log($"Bounty wheel tick failed: {exception.Message}", "warn");
                 }
 
-                Thread.Sleep(400);
+                _workerWake.Wait(400);
             }
         }
 
@@ -11993,7 +12105,7 @@ public sealed class BackendService : IDisposable
                     Log($"Bounty auto start tick failed: {exception.Message}", "warn");
                 }
 
-                Thread.Sleep(750);
+                _workerWake.Wait(750);
             }
         }
 
@@ -13350,6 +13462,8 @@ public sealed class BackendService : IDisposable
             {
                 var nextPing = Monotonic.Now + 15.0;
                 var nextGuildCheck = Monotonic.Now + 30.0;
+                var lastFrame = Monotonic.Now;
+                var unansweredPings = 0;
                 string? disconnected = null;
                 while (IsCurrent())
                 {
@@ -13357,6 +13471,8 @@ public sealed class BackendService : IDisposable
                     try
                     {
                         frame = game.Recv(0.25);
+                        lastFrame = Monotonic.Now;
+                        unansweredPings = 0;
                     }
                     catch (TimeoutException)
                     {
@@ -13383,6 +13499,18 @@ public sealed class BackendService : IDisposable
                             }
 
                             nextPing = Monotonic.Now + 15.0;
+                            unansweredPings++;
+                        }
+
+                        // Silence this long while pings keep going out means
+                        // the connection is gone (see DeadConnectionSeconds).
+                        if (Monotonic.Now - lastFrame >= DeadConnectionSeconds)
+                        {
+                            disconnected = unansweredPings > 0
+                                ? $"Game server stopped responding: no frame for {DeadConnectionSeconds:0} s, " +
+                                  $"{unansweredPings} ping(s) unanswered."
+                                : $"Game server stopped responding: no frame for {DeadConnectionSeconds:0} s.";
+                            break;
                         }
 
                         continue;
@@ -13456,10 +13584,71 @@ public sealed class BackendService : IDisposable
             reader.Start();
         }
 
-        private void Connect(string capturePath, string? customServerHost)
+        /// <summary>
+        /// Bring the account online. Returns false when the attempt was
+        /// superseded - the account was disconnected or removed while it was
+        /// under way: nothing is reported then, because the disconnect that
+        /// superseded it owns the account's state from here. An attempt that
+        /// fails throws.
+        /// </summary>
+        private bool Connect(string capturePath, string? customServerHost)
         {
             var generation = Volatile.Read(ref _sessionGeneration);
             bool Superseded() => _shutdown || generation != Volatile.Read(ref _sessionGeneration);
+
+            if (!WaitForConnectSlot(Superseded))
+                return false;
+            try
+            {
+                return ConnectCore(capturePath, customServerHost, Superseded);
+            }
+            catch (Exception exception) when (Superseded())
+            {
+                // CancelPendingConnect()/SignalShutdown() closed the sockets
+                // of this attempt: that is a disconnect, not a failed connect.
+                Log($"Connect aborted: the account was disconnected or removed while connecting " +
+                    $"({exception.Message}).", "warn");
+                return false;
+            }
+            finally
+            {
+                _connecting = null;
+                _connectGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Wait for one of the fleet's connect slots. The wait is polled so
+        /// that a disconnect also cancels a connect that has not started yet.
+        /// </summary>
+        private bool WaitForConnectSlot(Func<bool> superseded)
+        {
+            while (!_connectGate.Wait(ConnectQueuePollMilliseconds))
+            {
+                if (superseded())
+                    return false;
+            }
+
+            return true;
+        }
+
+        private bool ConnectCore(string capturePath, string? customServerHost, Func<bool> superseded)
+        {
+            // One time budget for the whole attempt: no single step may take
+            // longer than what is left, so a slow or unreachable route can
+            // not hold the account (and its connect slot) for minutes.
+            var deadline = Monotonic.Now + ConnectBudgetSeconds;
+            double Left(double wanted)
+            {
+                var left = deadline - Monotonic.Now;
+                if (left <= 0)
+                {
+                    throw new TimeoutException(
+                        $"Connection timed out: {ConnectBudgetSeconds:0} s were not enough to bring the account online.");
+                }
+
+                return Math.Min(wanted, left);
+            }
 
             // Remember how this session connects so the Auto Disconnect For
             // Next Farm cycle can reconnect the same way (custom host included).
@@ -13469,8 +13658,18 @@ public sealed class BackendService : IDisposable
 
             if (_game is not null)
             {
+                // The card can show the account offline while the backend
+                // still holds its session. Say so instead of staying silent:
+                // silent left the interface waiting for an outcome that never
+                // came, until its own timeout disconnected the working account.
                 Log("Already connected.");
-                return;
+                _emit("connection", Id, new JsonObject
+                {
+                    ["connected"] = true,
+                    ["already_connected"] = true,
+                    ["message"] = "Already connected."
+                });
+                return true;
             }
 
             lock (_helpLock)
@@ -13565,11 +13764,15 @@ public sealed class BackendService : IDisposable
             var attempted = LoginServerCandidates(loginServer!);
             for (var index = 0; index < attempted.Count; index++)
             {
+                if (superseded())
+                    return false;
                 var (loginHost, loginPort) = attempted[index];
-                var login = new GameClient(loginHost, loginPort, index == 0 ? 10.0 : 4.0);
+                var attemptTimeout = Left(index == 0 ? 10.0 : 4.0);
+                var login = new GameClient(loginHost, loginPort, attemptTimeout);
+                _connecting = login;
                 try
                 {
-                    login.Connect();
+                    login.Connect(attemptTimeout);
                 }
                 catch (Exception exception) when (exception is SocketException or IOException or TimeoutException)
                 {
@@ -13586,19 +13789,22 @@ public sealed class BackendService : IDisposable
                 try
                 {
                     login.Send(loginFrame);
-                    try
-                    {
-                        var (body, _) = login.WaitFor(
-                            Protocol.LsLoginReply, 10.0);
-                        reply = body;
-                    }
-                    catch (TimeoutException)
-                    {
-                        throw new InvalidOperationException(
-                            "LoginServer did not reply; check capture freshness and network.");
-                    }
-
+                    var (body, _) = login.WaitFor(Protocol.LsLoginReply, attemptTimeout);
+                    reply = body;
                     break;
+                }
+                catch (Exception exception) when (exception is SocketException or IOException or TimeoutException)
+                {
+                    // A route that took the connection but failed during the
+                    // login itself (reset, no reply in time) gets the same
+                    // fallback as one that refused the connection: the next
+                    // known route is tried.
+                    lastError = exception;
+                    if (index + 1 < attempted.Count)
+                    {
+                        Log($"LoginServer {loginHost}:{loginPort} did not complete the login ({exception.Message}); " +
+                            "trying the next known route.", "warn");
+                    }
                 }
                 finally
                 {
@@ -13691,7 +13897,7 @@ public sealed class BackendService : IDisposable
                     RouteChoice picked;
                     try
                     {
-                        picked = EdgeRoute.ResolveRouteAsync(host, port).GetAwaiter().GetResult();
+                        picked = EdgeRoute.ResolveRouteAsync(host, port, Left(5.0)).GetAwaiter().GetResult();
                     }
                     catch (RouteError exception)
                     {
@@ -13715,38 +13921,51 @@ public sealed class BackendService : IDisposable
             {
                 OnFrame = ReceiveFrame
             };
+            _connecting = game;
             try
             {
                 try
                 {
-                    game.Connect();
+                    game.Connect(Left(10.0));
                 }
                 catch (Exception exception) when (exception is SocketException or IOException or TimeoutException)
                 {
                     if (routeHost is null || literal)
                         throw;
                     EdgeRoute.ClearRouteCache();
-                    var picked = EdgeRoute.ResolveRouteAsync(routeHost, port, useCache: false).GetAwaiter().GetResult();
+                    var picked = EdgeRoute.ResolveRouteAsync(routeHost, port, Left(5.0), useCache: false).GetAwaiter().GetResult();
                     if (picked.Ip == host)
                         throw;
                     Log($"First GameServer address failed; retrying {routeHost} via {picked.Ip}.", "warn");
                     host = picked.Ip;
                     game = new GameClient(host, port, 10.0) { OnFrame = ReceiveFrame };
-                    game.Connect();
+                    _connecting = game;
+                    game.Connect(Left(10.0));
                 }
 
-                game.Login(playerId, session.LoginSession!, deviceId!);
-                if (Superseded())
+                if (superseded())
                 {
                     game.Close();
                     Log("Connect aborted: the account was disconnected or removed while connecting.", "warn");
-                    return;
+                    return false;
+                }
+
+                // The world pushes announce the army id within a second or
+                // two; the wait is capped so a server that streams frames
+                // without ever announcing it cannot hold the account, and
+                // its connect slot, for the full minute.
+                game.Login(playerId, session.LoginSession!, deviceId!, armyTimeout: Left(20.0));
+                if (superseded())
+                {
+                    game.Close();
+                    Log("Connect aborted: the account was disconnected or removed while connecting.", "warn");
+                    return false;
                 }
 
                 if (game.LoginError is not null and not 0)
                     throw new LoginSessionRejectedException(
                         $"GameServer rejected login (error {game.LoginError}).", game.LoginError);
-                var worldDeadline = Monotonic.Now + 5.0;
+                var worldDeadline = Math.Min(Monotonic.Now + 5.0, deadline);
                 while (game.ArmyId is null && Monotonic.Now < worldDeadline)
                 {
                     try
@@ -13770,8 +13989,16 @@ public sealed class BackendService : IDisposable
                 // (and says so) instead of being disabled for the whole
                 // session because one push was slow at connect time.
                 Log("Game login accepted; completing the world handshake.");
-                game.Handshake(playerId: playerId, burst: true, timeout: 10.0, quiet: 1.0);
-                var until = Monotonic.Now + 2.0;
+                // The session is up from here on, so a spent budget no longer
+                // fails the attempt: the handshake gets a short window of its
+                // own rather than throwing away a working login.
+                game.Handshake(playerId: playerId, burst: true,
+                    timeout: Math.Clamp(deadline - Monotonic.Now, 1.0, 10.0), quiet: 1.0);
+                // Drain what still follows until the pushes pause. A quiet
+                // quarter of a second means the startup burst is over; the
+                // fixed two-second wait that was here kept every account, and
+                // its connect slot, idle for no reason.
+                var until = Math.Min(Monotonic.Now + 2.0, deadline);
                 while (Monotonic.Now < until)
                 {
                     try
@@ -13780,7 +14007,7 @@ public sealed class BackendService : IDisposable
                     }
                     catch (TimeoutException)
                     {
-                        continue;
+                        break;
                     }
                 }
 
@@ -13790,11 +14017,11 @@ public sealed class BackendService : IDisposable
                 else
                     SetGuildState(guild, "login");
 
-                if (Superseded())
+                if (superseded())
                 {
                     game.Close();
                     Log("Connect aborted: the account was disconnected or removed while connecting.", "warn");
-                    return;
+                    return false;
                 }
 
                 _game = game;
@@ -13814,8 +14041,7 @@ public sealed class BackendService : IDisposable
                     ["guild_name"] = guild?.DisplayName ?? string.Empty
                 });
                 Log("Connected and ready for Alliance actions.");
-
-
+                return true;
             }
             catch (Exception)
             {
@@ -13862,6 +14088,9 @@ public sealed class BackendService : IDisposable
         {
             // Invalidate any in-flight Connect/reader from the old session.
             Interlocked.Increment(ref _sessionGeneration);
+            // Run from another thread (a shutdown), this overlaps a Connect on
+            // the command thread: end that too.
+            CloseConnectingClient();
             StopCityGrowth("City growth stopped because the account disconnected.", report: false);
             StopGrowUp("GrowUP stopped because the account disconnected.", report: false);
             StopRefinery("Refinery automation stopped because the account disconnected.", report: false);
@@ -14046,6 +14275,35 @@ public sealed class BackendService : IDisposable
             }
         }
 
+        // ---- cancelled connect ------------------------------------------------
+
+        /// <summary>
+        /// End a Connect that is still running on the command thread, from
+        /// any thread. The session generation is invalidated the way a
+        /// disconnect does and the socket the connect is using is closed, so
+        /// the connect stops at its next step - at once while it waits on
+        /// the network - and reports nothing: the disconnect that asked for
+        /// this owns the account from here.
+        /// </summary>
+        public void CancelPendingConnect()
+        {
+            Interlocked.Increment(ref _sessionGeneration);
+            CloseConnectingClient();
+        }
+
+        /// <summary>Close the socket of a Connect in flight without waiting for it.</summary>
+        private void CloseConnectingClient()
+        {
+            var connecting = _connecting;
+            if (connecting is null)
+                return;
+
+            // Off the calling thread: Close() waits for a send that is in
+            // progress on that socket, and neither the command loop nor a
+            // shutdown may stall behind it.
+            _ = Task.Run(connecting.Close);
+        }
+
         // ---- Auto Connect ----------------------------------------------------
 
         /// <summary>Follow the fleet Auto Connect switch.</summary>
@@ -14117,7 +14375,13 @@ public sealed class BackendService : IDisposable
             _emit("connection", Id, new JsonObject { ["connecting"] = true });
             try
             {
-                Connect(capturePath ?? Id, customHost);
+                if (!Connect(capturePath ?? Id, customHost))
+                {
+                    // Superseded by a disconnect: that command schedules the
+                    // next attempt itself when Auto Connect is still on.
+                    Volatile.Write(ref _autoConnectQueued, 0);
+                    return;
+                }
             }
             catch (Exception exception)
             {
@@ -14126,7 +14390,7 @@ public sealed class BackendService : IDisposable
                 // session) usually clears up by itself or with a new login.
                 var loginRejected = exception is LoginSessionRejectedException;
                 failures = Interlocked.Increment(ref _autoConnectFailures);
-                var delay = AutoConnectRetryDelay(failures, loginRejected);
+                var delay = JitteredAutoConnectRetryDelay(failures, loginRejected);
                 _emit("connection", Id, new JsonObject
                 {
                     ["connected"] = false,
@@ -14155,7 +14419,21 @@ public sealed class BackendService : IDisposable
             Volatile.Write(ref _autoConnectQueued, 0);
         }
 
+        /// <summary>
+        /// Stop the account: every worker is told to stop, then the method
+        /// waits for all of them. The backend's own shutdown signals all of
+        /// its accounts first and waits afterwards (<see cref="SignalShutdown"/>
+        /// then <see cref="JoinWorkers"/>), so the waits of a large account
+        /// list overlap instead of adding up.
+        /// </summary>
         public void Shutdown()
+        {
+            SignalShutdown();
+            JoinWorkers();
+        }
+
+        /// <summary>Tell every worker of this account to stop. Never waits.</summary>
+        public void SignalShutdown()
         {
             _shutdown = true;
             SetAutoConnect(false);
@@ -14188,6 +14466,15 @@ public sealed class BackendService : IDisposable
             {
             }
 
+            // The feature loops sleep between ticks: wake them so each one
+            // sees its stop flag now instead of after its sleep. The event
+            // stays set; no worker is started again once _shutdown is set.
+            _workerWake.Set();
+        }
+
+        /// <summary>Wait for the workers that <see cref="SignalShutdown"/> told to stop.</summary>
+        public void JoinWorkers()
+        {
             JoinQuietly(_reader, 1000);
             JoinQuietly(_farmWorker, 500);
             JoinQuietly(_spinWorker, 500);

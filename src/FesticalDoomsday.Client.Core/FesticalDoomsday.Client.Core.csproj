@@ -57,6 +57,7 @@
     <Compile Include="..\FesticalDoomsday.Client\Services\AppLog.cs" Link="Services\AppLog.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\AutoFarmPlanStore.cs" Link="Services\AutoFarmPlanStore.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\BackendBridge.cs" Link="Services\BackendBridge.cs" />
+    <Compile Include="..\FesticalDoomsday.Client\Services\ConnectPacing.cs" Link="Services\ConnectPacing.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\BountyCatalog.cs" Link="Services\BountyCatalog.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\FarmCatalog.cs" Link="Services\FarmCatalog.cs" />
     <Compile Include="..\FesticalDoomsday.Client\Services\FarmNameBook.cs" Link="Services\FarmNameBook.cs" />
