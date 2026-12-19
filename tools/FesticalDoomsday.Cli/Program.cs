@@ -155,6 +155,7 @@ static void PrintHelp()
           refinery_start, refinery_stop, refinery_query
           gift_collect_set (global, no account needed)
           alliance_tech_set (global, no account needed), alliance_tech_donate
+          auto_connect_set (global, no account needed)
           farm_plan, farm_state, farm_recall, farm_resume
           account_stats (session statistics: power/resource growth, march gathers)
 
@@ -169,6 +170,10 @@ static void PrintHelp()
         gift_collect_set takes "enabled" and toggles the fleet-wide reward
         collection (alliance gifts, activity rewards and shop rewards every
         30 minutes on every connected account, one at a time).
+        auto_connect_set takes "enabled" and toggles the fleet-wide Auto
+        Connect (off by default): while it is on, every account that goes
+        offline, for any reason, is connected again right away; a failed
+        attempt is retried after a wait that grows up to half a minute.
         alliance_tech_set takes "enabled" and toggles the fleet-wide Alliance
         Technology donation (every hour, all available donation chances are
         donated to the alliance-marked technology on every connected account,

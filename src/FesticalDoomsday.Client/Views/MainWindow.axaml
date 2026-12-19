@@ -120,6 +120,14 @@
                         <MenuItem Header="Enable Alliance Technology" Click="EnableAllianceTechMenu_Click" />
                         <MenuItem Header="Disable Alliance Technology" Click="DisableAllianceTechMenu_Click" />
                     </MenuItem>
+                    <MenuItem x:Name="AutoConnectMenuItem" Header="Auto Connect">
+                        <MenuItem x:Name="AutoConnectOnMenuItem" Header="ON"
+                                  ToggleType="Radio" GroupName="AutoConnect"
+                                  Click="AutoConnectOn_Click" />
+                        <MenuItem x:Name="AutoConnectOffMenuItem" Header="OFF"
+                                  ToggleType="Radio" GroupName="AutoConnect" IsChecked="True"
+                                  Click="AutoConnectOff_Click" />
+                    </MenuItem>
                 </MenuItem>
             </Menu>
 

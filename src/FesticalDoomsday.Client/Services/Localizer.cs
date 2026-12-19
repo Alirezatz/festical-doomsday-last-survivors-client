@@ -50,6 +50,11 @@ public sealed class Localizer : INotifyPropertyChanged
         ["ConnectAllBusy"] = ("Connecting…", "در حال اتصال…"),
         ["DisconnectAll"] = ("Disconnect All", "قطع اتصال همه"),
         ["DisconnectAllBusy"] = ("Disconnecting…", "در حال قطع اتصال…"),
+        ["AutoConnectOn"] = ("Auto Connect is on: every account that goes offline, for any reason, is connected again right away.",
+            "اتصال خودکار روشن است: هر اکانتی که به هر دلیل قطع شود، بلافاصله دوباره وصل می‌شود."),
+        ["AutoConnectOff"] = ("Auto Connect is off.", "اتصال خودکار خاموش است."),
+        ["AutoConnectBusy"] = ("Wait for the current account operation to finish, then turn Auto Connect on.",
+            "تا پایان عملیات جاری روی اکانت‌ها صبر کن، سپس اتصال خودکار را روشن کن."),
 
         ["AllianceGroup"] = ("Alliance", "اتحاد"),
         ["GroupsLabel"] = ("Groups", "گروه‌ها"),
