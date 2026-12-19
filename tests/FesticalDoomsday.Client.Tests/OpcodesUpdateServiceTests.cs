@@ -130,6 +130,7 @@ public class OpcodesUpdateServiceTests
         var destination = Path.Combine(directory.Path, "opcodes.json");
         await File.WriteAllTextAsync(
             ProtocolLayoutJsonWriter.LayoutPathFor(destination), "{}");
+        await File.WriteAllTextAsync(GpcLoginJsonWriter.DataPathFor(destination), "{}");
         foreach (var outputName in new[]
                  {
                      "edge_servers.json", "buff_catalog.json", "item_catalog.json",

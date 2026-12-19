@@ -11,7 +11,8 @@ public sealed class OpcodesUpdateService
     private readonly IIl2CppDumperRunner _dumperRunner;
     private readonly IOpcodeWriter _writer;
     private readonly IProtocolLayoutSource _layoutSource;
-    private readonly IProtocolLayoutWriter _layoutWriter;
+    private readonly IProtocolLayoutWriter? _layoutWriter;
+    private readonly GpcLoginJsonWriter _gpcLoginWriter;
     private readonly string _destinationPath;
     private readonly Func<OpcodeSnapshot> _currentSnapshot;
 
@@ -24,7 +25,8 @@ public sealed class OpcodesUpdateService
         Func<OpcodeSnapshot> currentSnapshot,
         IIl2CppDumperRunner? dumperRunner = null,
         IProtocolLayoutSource? layoutSource = null,
-        IProtocolLayoutWriter? layoutWriter = null)
+        IProtocolLayoutWriter? layoutWriter = null,
+        GpcLoginJsonWriter? gpcLoginWriter = null)
     {
         _locator = locator;
         _versionDetector = versionDetector;
@@ -33,13 +35,15 @@ public sealed class OpcodesUpdateService
         _writer = writer;
         _layoutSource = layoutSource ?? new Il2CppDumperLayoutSource();
         _layoutWriter = layoutWriter ?? new ProtocolLayoutJsonWriter();
+        _gpcLoginWriter = gpcLoginWriter ?? new GpcLoginJsonWriter();
         _destinationPath = destinationPath;
         _currentSnapshot = currentSnapshot;
     }
 
     private sealed record ExtractedBundle(
         IReadOnlyDictionary<int, string> Opcodes,
-        ProtocolLayoutSnapshot Layout);
+        ProtocolLayoutSnapshot Layout,
+        GpcLoginExtraction? GpcLogin = null);
 
     public async Task<OpcodeUpdateResult> UpdateAsync(
         OpcodeUpdateRequest request,
@@ -177,8 +181,9 @@ public sealed class OpcodesUpdateService
                 detection.Value,
                 current.ClientVersion);
         }
+        ExtractedBundle bundle = extraction.Value;
 
-        var validationError = ValidateExtractedTable(extraction.Value.Opcodes, current.Names.Count);
+        var validationError = ValidateExtractedTable(bundle.Opcodes, current.Names.Count);
         if (validationError is not null)
             return Failed(validationError, detection.Value, current.ClientVersion);
 
@@ -186,7 +191,7 @@ public sealed class OpcodesUpdateService
         // same MsgType name, and the registered wire fields must not have
         // drifted — otherwise the game update would break the connection
         // structure silently. Refuse to install instead.
-        var bindingProblems = ProtocolLayoutRegistry.ValidateBindings(extraction.Value.Opcodes);
+        var bindingProblems = ProtocolLayoutRegistry.ValidateBindings(bundle.Opcodes);
         if (bindingProblems.Count > 0)
         {
             return Failed("ProtocolBindingMismatch",
@@ -194,7 +199,7 @@ public sealed class OpcodesUpdateService
                 detection.Value, current.ClientVersion);
         }
 
-        var layoutProblems = ProtocolLayoutRegistry.Validate(extraction.Value.Layout);
+        var layoutProblems = ProtocolLayoutRegistry.Validate(bundle.Layout);
         if (layoutProblems.Count > 0)
         {
             return Failed("ProtocolLayoutMismatch",
@@ -202,7 +207,7 @@ public sealed class OpcodesUpdateService
                 detection.Value, current.ClientVersion);
         }
 
-        var changes = Compare(current.Names, extraction.Value.Opcodes);
+        var changes = Compare(current.Names, bundle.Opcodes);
         var added = changes.Count(change => change.PreviousName is null);
         var removed = changes.Count(change => change.CurrentName is null);
         var renamed = changes.Count(change =>
@@ -220,8 +225,9 @@ public sealed class OpcodesUpdateService
                 removed,
                 renamed,
                 changes,
-                LayoutMessageCount: extraction.Value.Layout.Messages.Count,
-                CatalogRefresh: "Catalog refresh skipped (dry run).");
+                LayoutMessageCount: bundle.Layout.Messages.Count,
+                CatalogRefresh: "Catalog refresh skipped (dry run).",
+                GpcLoginRefresh: DescribeGpcLogin(bundle.GpcLogin, written: false));
         }
 
         progress?.Report(new OpcodeUpdateProgress(
@@ -235,7 +241,7 @@ public sealed class OpcodesUpdateService
             layoutWrite = await _layoutWriter.WriteAsync(
                 ProtocolLayoutJsonWriter.LayoutPathFor(_destinationPath),
                 detection.Value.Version,
-                extraction.Value.Layout,
+                bundle.Layout,
                 cancellationToken);
         }
         catch (OperationCanceledException)
@@ -266,7 +272,7 @@ public sealed class OpcodesUpdateService
             write = await _writer.WriteAsync(
                 _destinationPath,
                 detection.Value.Version,
-                extraction.Value.Opcodes,
+                bundle.Opcodes,
                 cancellationToken);
         }
         catch (OperationCanceledException)
@@ -314,9 +320,11 @@ public sealed class OpcodesUpdateService
             renamed,
             changes,
             write.Value.BackupPath,
-            LayoutMessageCount: extraction.Value.Layout.Messages.Count,
+            LayoutMessageCount: bundle.Layout.Messages.Count,
             LayoutBackupPath: layoutWrite.Value.BackupPath,
-            CatalogRefresh: catalogRefresh);
+            CatalogRefresh: catalogRefresh,
+            GpcLoginRefresh: await WriteGpcLoginAsync(
+                bundle.GpcLogin, detection.Value.Version, cancellationToken));
     }
 
     private static string DescribeProblems(string heading, List<string> problems)
@@ -419,8 +427,12 @@ public sealed class OpcodesUpdateService
                     }
                     else
                     {
-                        result = OperationResult<ExtractedBundle>.Success(
-                            new ExtractedBundle(opcodes.Value, layout.Value));
+                        // The Direct Login settings need the same dump (and
+                    // the stringliteral.json next to it) before cleanup.
+                    var gpcLogin = await ExtractGpcLoginAsync(
+                        client, dumpCsPath!, progress, cancellationToken);
+                    result = OperationResult<ExtractedBundle>.Success(
+                            new ExtractedBundle(opcodes.Value, layout.Value, gpcLogin));
                     }
                 }
             }
@@ -507,12 +519,116 @@ public sealed class OpcodesUpdateService
         ("bounty catalog", "bounty_catalog.json", CatalogExtractors.ExtractBountyCatalog)
     ];
 
-    /// <summary>True when the protocol layout or any catalog file is missing
-    /// next to the opcode table, so an otherwise up-to-date client must be
-    /// regenerated instead of being reported current forever.</summary>
+    /// <summary>
+    /// Read the Direct Login (GPC) settings the installed client carries.
+    /// Best-effort like the catalogs: a failure only reports itself, because
+    /// the opcode/layout update must not fail for it and the app falls back
+    /// to its compiled copies.
+    /// </summary>
+    private static async Task<GpcLoginExtraction> ExtractGpcLoginAsync(
+        GameClientArtifacts client,
+        string dumpCsPath,
+        IProgress<OpcodeUpdateProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        progress?.Report(new OpcodeUpdateProgress(
+            OpcodeUpdateStage.Extracting, "Reading Direct Login (IGG GPC) settings…"));
+        try
+        {
+            return await GpcLoginSource.ExtractAsync(client, dumpCsPath, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return new GpcLoginExtraction(
+                new GpcLoginSnapshot(null, null, null, null, null, null, null, null, null, null),
+                ["Direct Login settings could not be read from this game client"]);
+        }
+    }
+
+    /// <summary>The one-line summary of the Direct Login refresh shown after
+    /// the update: what was read, what was skipped, and why.</summary>
+    private static string DescribeGpcLogin(GpcLoginExtraction? extraction, bool written)
+    {
+        if (extraction is null)
+            return "Direct Login: not read.";
+
+        var snapshot = extraction.Snapshot;
+        var parts = new List<string>();
+        if (snapshot.Family is not null)
+            parts.Add($"family {snapshot.Family}");
+        if (snapshot.WindowsApiSecretKey is not null)
+            parts.Add("API secret key");
+        if (snapshot.Evolution is not null && snapshot.ApiVersion is not null && snapshot.EntryVersion is not null)
+            parts.Add($"GPC {snapshot.ApiVersion}/{snapshot.EntryVersion} ({snapshot.Evolution})");
+        if (snapshot.SdkVersion is not null)
+            parts.Add($"SDK {snapshot.SdkVersion}");
+        if (snapshot.UnityVersion is not null)
+            parts.Add($"Unity {snapshot.UnityVersion}");
+        if (snapshot.Scenario is not null)
+            parts.Add($"scenario {snapshot.Scenario}");
+
+        var text = parts.Count == 0
+            ? "Direct Login: nothing was read from this client; compiled settings kept"
+            : (written ? "Direct Login refreshed: " : "Direct Login (not written): ") +
+              string.Join(", ", parts);
+        if (extraction.Notes.Count > 0)
+            text += " (" + string.Join("; ", extraction.Notes) + ")";
+        return text + ".";
+    }
+
+    private async Task<string> WriteGpcLoginAsync(
+        GpcLoginExtraction? extraction, string clientVersion, CancellationToken cancellationToken)
+    {
+        if (extraction is null)
+            return "Direct Login: not read.";
+
+        try
+        {
+            var write = await _gpcLoginWriter.WriteAsync(
+                GpcLoginJsonWriter.DataPathFor(_destinationPath),
+                clientVersion,
+                extraction.Snapshot,
+                cancellationToken);
+            if (!write.Succeeded)
+            {
+                return DescribeGpcLogin(extraction, written: false) + " Not written: " +
+                       (write.Error?.Message ?? "unknown error").Trim();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return DescribeGpcLogin(extraction, written: false) + " Not written: cancelled.";
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or
+                                          System.Security.SecurityException)
+        {
+            return DescribeGpcLogin(extraction, written: false) + " Not written: permission was denied.";
+        }
+        catch (Exception exception) when (exception is IOException or ArgumentException or
+                                          NotSupportedException)
+        {
+            return DescribeGpcLogin(extraction, written: false) +
+                   " Not written: the file could not be written.";
+        }
+
+        return DescribeGpcLogin(extraction, written: true);
+    }
+
+
+    /// <summary>True when the protocol layout, the Direct Login settings or
+    /// any catalog file is missing next to the opcode table, so an otherwise
+    /// up-to-date client must be regenerated instead of being reported
+    /// current forever.</summary>
     private bool RuntimeDataMissing()
     {
         if (!File.Exists(ProtocolLayoutJsonWriter.LayoutPathFor(_destinationPath)))
+            return true;
+
+        if (!File.Exists(GpcLoginJsonWriter.DataPathFor(_destinationPath)))
             return true;
 
         var outputDirectory = Path.GetDirectoryName(_destinationPath);

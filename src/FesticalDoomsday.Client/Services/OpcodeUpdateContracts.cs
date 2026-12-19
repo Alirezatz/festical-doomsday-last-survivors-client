@@ -85,7 +85,8 @@ public sealed record OpcodeUpdateResult(
     UpdateError? Error = null,
     int LayoutMessageCount = 0,
     string? LayoutBackupPath = null,
-    string? CatalogRefresh = null)
+    string? CatalogRefresh = null,
+    string? GpcLoginRefresh = null)
 {
     public bool IsSuccess => Status is OpcodeUpdateStatus.UpToDate or
         OpcodeUpdateStatus.Updated or OpcodeUpdateStatus.Preview;

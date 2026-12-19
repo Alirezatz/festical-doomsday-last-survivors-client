@@ -50,6 +50,11 @@ Unpack and run the executable. CLI builds (`...Cli-...7z`) are also published.
 
 > Your password is only entered on IGG's own page inside the WebView; the client stores the resulting session (cookies/account JSON), not your password.
 
+The IGG login settings this method uses (API endpoint, game family, request
+signing key, GPC and SDK versions) are read from the installed game by
+**Update Client** — run it after every game update, the same as for the
+opcode table. See [docs/update-client.md](docs/update-client.md).
+
 ### Method 2: Build from a Wireshark capture
 
 1. Install Wireshark (keep **TShark** ticked). Start capturing on the interface your game traffic uses (Wi-Fi/Ethernet/VPN adapter).
