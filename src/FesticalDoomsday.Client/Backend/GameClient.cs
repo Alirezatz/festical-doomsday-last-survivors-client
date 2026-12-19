@@ -36,6 +36,12 @@ internal sealed class GameClient : IDisposable
 
     private Socket? _socket;
 
+    /// <summary>The socket a Connect is still waiting on, so Close() can end that wait.</summary>
+    private Socket? _pendingSocket;
+
+    /// <summary>Bumped by every Close(): a Connect can tell it was closed while connecting.</summary>
+    private int _closeVersion;
+
     public GameClient(string host, int port, double timeout = 5.0)
     {
         Host = host;
@@ -70,11 +76,15 @@ internal sealed class GameClient : IDisposable
 
     // ---- connection -------------------------------------------------------
 
-    public GameClient Connect()
+    /// <param name="timeout">
+    /// Seconds the TCP connection may take; defaults to <see cref="Timeout"/>.
+    /// </param>
+    public GameClient Connect(double? timeout = null)
     {
         // Reconnecting this instance must not leak the previous socket or
         // carry stale queued frames/learned state into the new session.
         Close();
+        var closeVersion = Volatile.Read(ref _closeVersion);
         IPAddress[] addresses;
         try
         {
@@ -96,12 +106,21 @@ internal sealed class GameClient : IDisposable
             {
                 NoDelay = true
             };
+            // Published before connecting: Close() from another thread (a
+            // cancelled connect) disposes it, which ends the wait right there
+            // instead of at the connect timeout.
+            Volatile.Write(ref _pendingSocket, socket);
             try
             {
                 var connect = socket.ConnectAsync(address, Port);
-                if (!connect.Wait(TimeSpan.FromSeconds(Math.Max(0.1, Timeout))))
+                if (!connect.Wait(TimeSpan.FromSeconds(Math.Max(0.1, timeout ?? Timeout))))
                     throw new TimeoutException($"connection to {Host}:{Port} timed out");
                 connect.GetAwaiter().GetResult();
+                // Take the socket back. The pending slot no longer holds it
+                // when Close() disposed it while it was connecting.
+                if (!ReferenceEquals(Interlocked.CompareExchange(ref _pendingSocket, null, socket), socket) ||
+                    Volatile.Read(ref _closeVersion) != closeVersion)
+                    throw new IOException("the connection was closed while it was being established.");
                 socket.ReceiveTimeout = TimeoutMilliseconds;
                 socket.SendTimeout = TimeoutMilliseconds;
                 lock (_recvLock)
@@ -116,17 +135,33 @@ internal sealed class GameClient : IDisposable
                 PackageFrames = 0;
                 PackageErrors = 0;
                 _socket = socket;
+                // Close() may have run between the check above and the
+                // publication; it would have missed this socket.
+                if (Volatile.Read(ref _closeVersion) != closeVersion)
+                {
+                    Close();
+                    throw new IOException("the connection was closed while it was being established.");
+                }
+
                 return this;
             }
             catch (Exception exception)
             {
                 socket.Dispose();
+                Interlocked.CompareExchange(ref _pendingSocket, null, socket);
                 last = exception is AggregateException aggregate
                     ? aggregate.InnerException ?? exception
                     : exception;
+                // Closed while connecting: no other address is worth trying.
+                if (Volatile.Read(ref _closeVersion) != closeVersion)
+                    break;
             }
         }
 
+        // Closed from another thread while the attempt was under way: report
+        // that, not the low-level failure of the disposed socket.
+        if (Volatile.Read(ref _closeVersion) != closeVersion)
+            throw new IOException("the connection was closed while it was being established.");
         throw last ?? new SocketException((int)SocketError.HostNotFound);
     }
 
@@ -136,6 +171,10 @@ internal sealed class GameClient : IDisposable
     {
         lock (_sendLock)
         {
+            Interlocked.Increment(ref _closeVersion);
+            // A Connect that is still waiting for its TCP handshake keeps its
+            // socket here; disposing it ends that wait now.
+            Interlocked.Exchange(ref _pendingSocket, null)?.Dispose();
             var socket = Interlocked.Exchange(ref _socket, null);
             if (socket is null)
                 return;
@@ -368,7 +407,12 @@ internal sealed class GameClient : IDisposable
             ArmyId = value.Varint;
     }
 
-    public string? Login(ulong playerId, string sessionToken, string deviceId, string? version = null)
+    /// <param name="armyTimeout">
+    /// Seconds to wait for the world pushes that follow the enter-game request
+    /// (default 60; the wait also ends at the first quiet second).
+    /// </param>
+    public string? Login(ulong playerId, string sessionToken, string deviceId, string? version = null,
+        double? armyTimeout = null)
     {
         Send(Protocol.BuildLogin(playerId, sessionToken, deviceId, version));
         var (body, _) = WaitFor(Protocol.LoginAck);
@@ -385,7 +429,7 @@ internal sealed class GameClient : IDisposable
         // server never sends the world and eventually drops the connection.
         Send(Protocol.BuildEnterGame());
         // Collect the pushes that follow and learn the army id if announced.
-        var deadline = Monotonic.Now + 60.0;
+        var deadline = Monotonic.Now + (armyTimeout ?? 60.0);
         try
         {
             while (ArmyId is null && Monotonic.Now < deadline)
@@ -423,7 +467,11 @@ internal sealed class GameClient : IDisposable
             (ushort Opcode, byte[] Body) frame;
             try
             {
-                frame = Recv(deadline - Monotonic.Now);
+                // Wait only as long as the quiet gap still needs. Until the
+                // gap, the whole remaining timeout was waited for whenever
+                // the server had already said everything: ten idle seconds
+                // on every connect.
+                frame = Recv(Math.Min(quiet - (Monotonic.Now - last), deadline - Monotonic.Now));
             }
             catch (TimeoutException)
             {

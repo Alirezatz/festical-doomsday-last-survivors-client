@@ -76,6 +76,7 @@
     <Compile Remove="Services\AppLog.cs" />
     <Compile Remove="Services\AutoFarmPlanStore.cs" />
     <Compile Remove="Services\BackendBridge.cs" />
+    <Compile Remove="Services\ConnectPacing.cs" />
     <Compile Remove="Services\BountyCatalog.cs" />
     <Compile Remove="Services\CatalogExtraction\*.cs" />
     <Compile Remove="Services\FarmCatalog.cs" />

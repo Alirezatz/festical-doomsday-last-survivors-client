@@ -139,10 +139,16 @@ internal static class EdgeRoute
     private static readonly object RouteCacheLock = new();
     private static readonly Dictionary<(string Host, int Port), CacheEntry> RouteCache = new();
 
+    /// <summary>The resolution under way for a key, joined by every caller asking for the same route.</summary>
+    private static readonly Dictionary<(string Host, int Port), Task<RouteChoice>> RouteResolutions = new();
+
     private sealed class CacheEntry
     {
         public required RouteChoice Route { get; init; }
         public required double Expires { get; init; }
+
+        /// <summary>Monotonic time the route was last verified, by its resolution or by a probe.</summary>
+        public double Verified { get; set; }
     }
 
     private static double RouteCacheTtl
@@ -159,6 +165,37 @@ internal static class EdgeRoute
             return 600.0;
         }
     }
+
+    /// <summary>
+    /// How long a verified route is used without probing it again. Probing
+    /// on every connect opened, and dropped, one extra TCP connection per
+    /// account: a fleet going online together looked like a scan of the
+    /// edge. An address that stops working inside this window fails the
+    /// connect, and the caller's own fallback resolves a fresh one.
+    /// </summary>
+    private static double FreshRouteSeconds
+    {
+        get
+        {
+            var configured = Environment.GetEnvironmentVariable("DLS_ROUTE_FRESH_SECONDS");
+            if (!string.IsNullOrWhiteSpace(configured) &&
+                double.TryParse(configured, NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+            {
+                return Math.Max(0.0, seconds);
+            }
+
+            return 60.0;
+        }
+    }
+
+    // Test seams. The route resolution is only reachable through the public
+    // network, so tests substitute its two network steps. Each delegate
+    // returns null to decline, which keeps the real step for that call.
+    /// <summary>Replaces the system resolver for a host; returns the answers, or null to use the real resolver.</summary>
+    internal static Func<string, List<(string Ip, string Source)>?>? SystemResolverOverride;
+
+    /// <summary>Replaces the TCP probe of an address; returns whether it accepts connections, or null to probe for real.</summary>
+    internal static Func<string, int, double, Task<bool?>>? ProbeOverride;
 
     // --------------------------------------------------------------------------
     // table
@@ -693,6 +730,12 @@ internal static class EdgeRoute
     private static async Task<bool> ProbeAsync(string ip, int port, double timeout,
         CancellationToken cancellationToken = default)
     {
+        var overridden = ProbeOverride?.Invoke(ip, port, timeout);
+        if (overridden is not null)
+        {
+            return await overridden ?? false;
+        }
+
         try
         {
             using var client = new TcpClient();
@@ -779,31 +822,94 @@ internal static class EdgeRoute
         if (useCache)
         {
             CacheEntry? entry;
+            Task<RouteChoice>? shared;
             lock (RouteCacheLock)
             {
                 RouteCache.TryGetValue(key, out entry);
+                RouteResolutions.TryGetValue(key, out shared);
             }
 
             if (entry is not null && entry.Expires > Monotonic.Now)
             {
-                // Re-validate briefly: switching VPN/network must not keep using an
-                // address that is no longer reachable.
-                if (await ProbeAsync(entry.Route.Ip, port, Math.Min(timeout, 3.0)))
+                // Re-validate briefly: switching VPN/network must not keep
+                // using an address that is no longer reachable. A route
+                // verified within the last moments is used as is (see
+                // FreshRouteSeconds).
+                var fresh = Monotonic.Now - entry.Verified < FreshRouteSeconds;
+                if (fresh || await ProbeAsync(entry.Route.Ip, port, Math.Min(timeout, 3.0)))
+                {
+                    if (!fresh)
+                    {
+                        lock (RouteCacheLock)
+                        {
+                            entry.Verified = Monotonic.Now;
+                        }
+                    }
+
                     return entry.Route;
+                }
+
                 lock (RouteCacheLock)
                 {
                     RouteCache.Remove(key);
                 }
             }
+
+            if (shared is not null && !shared.IsCompleted)
+                return await shared;
         }
 
+        // A fleet going online together asks for the same route many times at
+        // once. The callers share one resolution instead of each running the
+        // DNS queries and the probes (and asking the public resolvers) again.
+        var resolution = StartResolution(host, port, timeout, useCache);
+        try
+        {
+            return await resolution;
+        }
+        finally
+        {
+            if (useCache)
+            {
+                lock (RouteCacheLock)
+                {
+                    if (RouteResolutions.TryGetValue(key, out var current) && ReferenceEquals(current, resolution))
+                        RouteResolutions.Remove(key);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The resolution under way for the route, or a new one that later
+    /// callers join. Without the cache every caller resolves on its own.
+    /// </summary>
+    private static Task<RouteChoice> StartResolution(string host, int port, double timeout, bool useCache)
+    {
+        if (!useCache)
+            return Task.Run(() => ResolveUncachedAsync(host, port, timeout, cache: false));
+        lock (RouteCacheLock)
+        {
+            if (RouteResolutions.TryGetValue((host, port), out var running) && !running.IsCompleted)
+                return running;
+            // Started off this thread: the resolution begins with a DNS
+            // lookup, which must not run while the cache lock is held.
+            var resolution = Task.Run(() => ResolveUncachedAsync(host, port, timeout, cache: true));
+            RouteResolutions[(host, port)] = resolution;
+            return resolution;
+        }
+    }
+
+    /// <summary>Resolve and verify a route, ignoring the cache.</summary>
+    private static async Task<RouteChoice> ResolveUncachedAsync(string host, int port, double timeout, bool cache)
+    {
         // Only globally routable answers may win for a named edge host: a
         // poisoned/split-DNS answer pointing at a LAN listener would otherwise
         // receive the live login credentials. (Literal-IP hosts above are
         // explicit user input and keep their private-address path.)
-        var system = ResolveHost(host)
-            .Where(IsGlobalIp)
-            .Select(ip => (ip, "system"))
+        var answers = SystemResolverOverride?.Invoke(host);
+        var system = (answers ?? ResolveHost(host).Select(ip => (Ip: ip, Source: "system")))
+            .Where(answer => IsGlobalIp(answer.Ip))
             .ToList();
         List<(string Ip, string Source)> candidates = new(system);
         var chosen = await ProbeCandidatesAsync(system, port, timeout);
@@ -852,11 +958,16 @@ internal static class EdgeRoute
         }
 
         var result = new RouteChoice(host, port, chosen.Value.Ip, chosen.Value.Source, candidates);
-        if (useCache)
+        if (cache)
         {
             lock (RouteCacheLock)
             {
-                RouteCache[key] = new CacheEntry { Route = result, Expires = Monotonic.Now + RouteCacheTtl };
+                RouteCache[(host, port)] = new CacheEntry
+                {
+                    Route = result,
+                    Expires = Monotonic.Now + RouteCacheTtl,
+                    Verified = Monotonic.Now
+                };
             }
         }
 

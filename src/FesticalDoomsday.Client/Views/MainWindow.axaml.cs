@@ -207,11 +207,11 @@ public partial class MainWindow : Window
         _bridge = null;
         stale?.Dispose();
         BackendBridge? created = null;
-        created = new BackendBridge(message =>
+        created = BackendBridge.CreateForLines(line =>
         {
             // Drop events from a disposed/replaced bridge generation.
             if (ReferenceEquals(_bridge, created))
-                HandleBackendEvent(message);
+                HandleBackendEvent(line);
         });
         _bridge = created;
         created.Start();
@@ -1167,7 +1167,10 @@ public partial class MainWindow : Window
             AddLog(Localize($"{account.Name}: connecting to the game server.",
                 $"{account.Name}: در حال اتصال به سرور بازی."));
 
-            var connected = await attempt.Task.WaitAsync(TimeSpan.FromSeconds(45));
+            // Only a safety net for a backend that stopped answering: the
+            // backend bounds every attempt itself (ConnectBudgetSeconds, 45 s)
+            // and reports the reason, before this gives up and cancels it.
+            var connected = await attempt.Task.WaitAsync(TimeSpan.FromSeconds(60));
             if (connected)
             {
                 // Sync the current toggle state even when it is off: the
@@ -2317,11 +2320,17 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Every account operation checks this flag meanwhile; the loop below
+        // runs several connects at a time, so nothing may interleave.
+        _bulkConnectRunning = true;
         AccountCards.IsEnabled = false;
         RefreshUi();
         try
         {
-            foreach (var account in pending)
+            // A few accounts at a time, each after a random pause
+            // (ConnectPacing). One after another, a large account list took
+            // many minutes to come online.
+            await ConnectPacing.RunAsync(pending, account =>
             {
                 var customServerHost = account.UseCustomServer && !string.IsNullOrWhiteSpace(account.CustomServerHost)
                     ? account.CustomServerHost
@@ -2329,8 +2338,8 @@ public partial class MainWindow : Window
 
                 SetStatus(Localize($"Connecting {account.Name} ({_accounts.Count(a => a.IsConnected)}/{pending.Length})…",
                     $"در حال اتصال {account.Name} ({_accounts.Count(a => a.IsConnected)}/{pending.Length})…"));
-                await ConnectAccountAsync(account, customServerHost);
-            }
+                return ConnectAccountAsync(account, customServerHost);
+            }, cancelled: () => _windowClosed);
         }
         finally
         {
@@ -2437,24 +2446,22 @@ public partial class MainWindow : Window
         AddLog(Localizer.Instance["AutoConnectOn"], "success");
 
         // Accounts that were never connected in this run are not known to
-        // the backend yet: connect them here, one after another like Connect
-        // All. The switch itself then reaches every account the backend knows.
+        // the backend yet: connect them here, paced like Connect All. The
+        // switch itself then reaches every account the backend knows.
         var pending = _accounts.Where(account => !account.IsConnected && !account.IsConnecting).ToArray();
         _bulkConnectRunning = true;
         AccountCards.IsEnabled = false;
         RefreshUi();
         try
         {
-            foreach (var account in pending)
+            // Paced like Connect All: a few accounts at a time.
+            await ConnectPacing.RunAsync(pending, account =>
             {
-                // Turned off again meanwhile: stop connecting.
-                if (!_autoConnectEnabled || _windowClosed)
-                    break;
                 var customServerHost = account.UseCustomServer && !string.IsNullOrWhiteSpace(account.CustomServerHost)
                     ? account.CustomServerHost
                     : null;
-                await ConnectAccountAsync(account, customServerHost);
-            }
+                return ConnectAccountAsync(account, customServerHost);
+            }, cancelled: () => !_autoConnectEnabled || _windowClosed);
 
             if (_autoConnectEnabled && !_windowClosed)
                 TrySendToBackend(null, new { action = "auto_connect_set", enabled = true });
@@ -2711,12 +2718,19 @@ public partial class MainWindow : Window
 
     // ---- backend events ----------------------------------------------------
 
-    private void HandleBackendEvent(JsonElement message)
+    /// <summary>
+    /// Backend events arrive as raw JSON lines from the backend threads; each
+    /// one is parsed here, on the interface thread where it is used.
+    /// </summary>
+    private void HandleBackendEvent(string line)
     {
         Dispatcher.UIThread.Post(() =>
         {
           try
           {
+            // The parsed line lives exactly as long as this handler runs.
+            using var document = JsonDocument.Parse(line);
+            var message = document.RootElement;
             if (_windowClosed || !message.TryGetProperty("type", out var typeValue))
                 return;
             var type = typeValue.GetString();

@@ -353,10 +353,10 @@ public partial class MainWindow : Window
         _bridge = null;
         stale?.Dispose();
         BackendBridge? created = null;
-        created = new BackendBridge(message =>
+        created = BackendBridge.CreateForLines(line =>
         {
             if (ReferenceEquals(_bridge, created))
-                HandleBackendEvent(message);
+                HandleBackendEvent(line);
         });
         _bridge = created;
         created.Start();
@@ -397,7 +397,11 @@ public partial class MainWindow : Window
                 custom_server_host = _customServerEnabled ? _customServerHost : null
             });
             AddLog($"{account.Name}: {Text("connecting to the game server.", "در حال اتصال به سرور بازی.")}");
-            var connected = await attempt.Task.WaitAsync(TimeSpan.FromSeconds(45));
+
+            // Only a safety net for a backend that stopped answering: the
+            // backend bounds every attempt itself (ConnectBudgetSeconds, 45 s)
+            // and reports the reason, before this gives up and cancels it.
+            var connected = await attempt.Task.WaitAsync(TimeSpan.FromSeconds(60));
             // bounty_auto is sent once, by the connection-event handler.
             return connected;
         }
@@ -482,8 +486,12 @@ public partial class MainWindow : Window
         RefreshUi();
         try
         {
-            foreach (var account in _accounts.Where(a => !a.IsConnected).ToArray())
-                await ConnectAccountAsync(account);
+            // A few accounts at a time, each after a random pause
+            // (ConnectPacing). One after another, a large account list took
+            // many minutes to come online.
+            await ConnectPacing.RunAsync(_accounts.Where(a => !a.IsConnected).ToArray(),
+                account => ConnectAccountAsync(account),
+                cancelled: () => _windowClosed);
         }
         finally
         {
@@ -1752,12 +1760,19 @@ public partial class MainWindow : Window
         };
     }
 
-    private void HandleBackendEvent(JsonElement message)
+    /// <summary>
+    /// Backend events arrive as raw JSON lines from the backend threads; each
+    /// one is parsed here, on the interface thread where it is used.
+    /// </summary>
+    private void HandleBackendEvent(string line)
     {
         Dispatcher.BeginInvoke(() =>
         {
           try
           {
+            // The parsed line lives exactly as long as this handler runs.
+            using var document = JsonDocument.Parse(line);
+            var message = document.RootElement;
             if (_windowClosed || !message.TryGetProperty("type", out var typeValue))
                 return;
             var type = typeValue.GetString() ?? string.Empty;

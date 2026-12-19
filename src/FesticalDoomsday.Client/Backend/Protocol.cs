@@ -1560,7 +1560,7 @@ public static class Protocol
         {
             try
             {
-                payload = Inflate(payload);
+                payload = Inflate(payload, expectedLength: rawLen);
             }
             catch (InvalidDataException exception)
             {
@@ -1628,8 +1628,32 @@ public static class Protocol
         public int UncompressedLen { get; }
     }
 
-    private static byte[] Inflate(byte[] payload, int limit = 0xFFFF)
+    private static byte[] Inflate(byte[] payload, int limit = 0xFFFF, int expectedLength = 0)
     {
+        // The package header states the inflated size. When it is usable the
+        // output is allocated once and filled in place, instead of growing a
+        // stream through it and copying it out again - most of what this
+        // path allocated per package, for every account of the fleet.
+        if (expectedLength > 0 && expectedLength <= limit)
+        {
+            using var exactInput = new MemoryStream(payload, writable: false);
+            using var exactZlib = new ZLibStream(exactInput, CompressionMode.Decompress);
+            var exact = new byte[expectedLength];
+            var filled = 0;
+            while (filled < exact.Length)
+            {
+                var read = exactZlib.Read(exact, filled, exact.Length - filled);
+                if (read == 0)
+                    break;
+                filled += read;
+            }
+
+            Span<byte> extra = stackalloc byte[1];
+            if (filled == exact.Length && exactZlib.Read(extra) == 0)
+                return exact;
+            // Not what the header said: the general path below reports it.
+        }
+
         using var input = new MemoryStream(payload);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
