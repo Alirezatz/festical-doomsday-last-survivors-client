@@ -42,6 +42,9 @@ internal sealed class BackendCommand
     /// <summary>Generation token of an internal auto-disconnect/reconnect cycle command (0 = not a cycle command).</summary>
     public int AutoCycleGeneration { get; init; }
 
+    /// <summary>Chain token of an internal Auto Connect command: a retry queued before Auto Connect was turned off again is dropped.</summary>
+    public int AutoConnectGeneration { get; init; }
+
     /// <summary>Generation token of an internal fleet reward-collection command (0 = not a collect command).</summary>
     public int GiftCollectGeneration { get; init; }
 
@@ -243,6 +246,13 @@ public sealed class BackendService : IDisposable
     private Thread? _allianceTechThread;
     private readonly ManualResetEventSlim _allianceTechWake = new(false);
 
+    // ---- fleet Auto Connect ------------------------------------------------
+    // Off by default, and never persisted: every run starts with it off.
+    // While it is on, an account that goes offline for any reason — the
+    // server dropped it, the user disconnected it, a connect that failed —
+    // is connected again right away by its own command thread.
+    private volatile bool _autoConnectEnabled;
+
     /// <summary>Raised for every event; the payload is one JSON line.</summary>
     public event Action<string>? Output;
 
@@ -414,11 +424,26 @@ public sealed class BackendService : IDisposable
                         continue;
                     }
 
-                    SetAllianceTechEnabled(command.Enabled.Value);
+                SetAllianceTechEnabled(command.Enabled.Value);
+                continue;
+            }
+
+            if (command.Action == "auto_connect_set")
+            {
+                if (command.Enabled is null)
+                {
+                    Emit("error", null, new JsonObject
+                    {
+                        ["message"] = "auto_connect_set needs an enabled flag."
+                    });
                     continue;
                 }
 
-                if (string.IsNullOrEmpty(command.Account))
+                SetAutoConnectEnabled(command.Enabled.Value);
+                continue;
+            }
+
+            if (string.IsNullOrEmpty(command.Account))
                 {
                     Emit("error", null, new JsonObject { ["message"] = "Backend command is missing an account id." });
                     continue;
@@ -473,6 +498,9 @@ public sealed class BackendService : IDisposable
                 GiftCollectNoteAccountConnected();
                 AllianceTechNoteAccountConnected();
             });
+            // An account that first shows up while Auto Connect is on must
+            // follow the switch like the accounts that were already known.
+            account.SetAutoConnect(_autoConnectEnabled);
             _accounts[accountId] = account;
             return account;
         }
@@ -929,6 +957,53 @@ public sealed class BackendService : IDisposable
             ["skipped_accounts"] = skipped,
             ["failed_accounts"] = failed
         });
+    }
+
+    // ---- fleet Auto Connect ------------------------------------------------
+
+    private void SetAutoConnectEnabled(bool enabled)
+    {
+        _autoConnectEnabled = enabled;
+
+        List<Account> accounts;
+        lock (_accountsLock)
+            accounts = _accounts.Values.ToList();
+        foreach (var account in accounts)
+        {
+            account.SetAutoConnect(enabled);
+            // Turning it on brings every account that is offline right now
+            // back online; from here on each disconnect schedules its own.
+            if (enabled)
+                account.ScheduleAutoConnect();
+        }
+
+        Emit("auto_connect_state", null, new JsonObject { ["enabled"] = enabled });
+        Emit("log", null, new JsonObject
+        {
+            ["level"] = "info",
+            ["message"] = enabled
+                ? "Auto Connect enabled: every account that goes offline, for any reason, is connected again right away."
+                : "Auto Connect disabled."
+        });
+    }
+
+    /// <summary>
+    /// The wait before the next Auto Connect attempt after
+    /// <paramref name="failures"/> consecutive failures: short at first, then
+    /// settled at a half-minute pace, so an account is back soon after the
+    /// network or the server recovers without being hammered meanwhile. A
+    /// rejected login session waits far longer: only a new login can change
+    /// that answer, so there is nothing to gain from asking again soon.
+    /// </summary>
+    internal static TimeSpan AutoConnectRetryDelay(int failures, bool loginRejected)
+    {
+        if (loginRejected)
+            return TimeSpan.FromMinutes(5);
+
+        var seconds = 3.0;
+        for (var attempt = 1; attempt < failures && seconds < 30.0; attempt++)
+            seconds *= 2;
+        return TimeSpan.FromSeconds(Math.Min(seconds, 30.0));
     }
 
     private void ShutdownAll()
@@ -1521,6 +1596,19 @@ public sealed class BackendService : IDisposable
         /// <summary>Capture path and custom host of the latest Connect, reused by the auto-reconnect cycle.</summary>
         private string? _lastCapturePath;
         private string? _lastCustomServerHost;
+
+        // ---- Auto Connect ----------------------------------------------------
+        // Mirrors the fleet switch for this account. The queued slot is held
+        // from the moment a connect is asked for until the account is online
+        // again or Auto Connect is turned off, so every path that brings the
+        // account offline joins the one attempt already under way instead of
+        // starting parallel chains of retries. The generation token tells a
+        // retry queued by an abandoned chain (turned off in the meantime)
+        // from one that still belongs to the current chain.
+        private volatile bool _autoConnect;
+        private int _autoConnectQueued;
+        private int _autoConnectGeneration;
+        private int _autoConnectFailures;
         private ulong _farmPlayerId;
         private ulong _farmRegionId;
         private uint _farmKingdomId;
@@ -1811,13 +1899,29 @@ public sealed class BackendService : IDisposable
                 case "connect":
                     // A manual connect supersedes any pending auto cycle.
                     CancelFarmAutoCycle();
-                    Connect(command.CapturePath ?? string.Empty, command.CustomServerHost);
+                    try
+                    {
+                        Connect(command.CapturePath ?? string.Empty, command.CustomServerHost);
+                    }
+                    catch (Exception)
+                    {
+                        // With Auto Connect on, a connect that fails is
+                        // retried just like any other time the account is offline.
+                        ScheduleAutoConnect();
+                        throw;
+                    }
                     break;
                 case "disconnect":
                     // A manual disconnect cancels any pending auto-reconnect:
                     // the account must stay offline until the user connects it.
                     CancelFarmAutoCycle();
                     Disconnect();
+                    // ...unless Auto Connect is on: then no disconnect,
+                    // not even this one, leaves the account offline.
+                    ScheduleAutoConnect();
+                    break;
+                case "auto_connect":
+                    HandleAutoConnect(command.AutoConnectGeneration);
                     break;
                 case "farm_auto_disconnect":
                     HandleFarmAutoDisconnect(command.AutoCycleGeneration);
@@ -7520,7 +7624,10 @@ public sealed class BackendService : IDisposable
         /// </summary>
         private void MaybeAutoDisconnectNextFarm(AutoFarmPlanPayload plan)
         {
-            if (!plan.AutoDisconnectNextFarm || _game is null || _shutdown)
+            // Auto Connect would bring the account straight back, so an idle
+            // disconnect would only cost a login and repeat: while it is on
+            // the account simply stays online.
+            if (!plan.AutoDisconnectNextFarm || _autoConnect || _game is null || _shutdown)
                 return;
 
             var now = DateTime.UtcNow;
@@ -7686,6 +7793,16 @@ public sealed class BackendService : IDisposable
                     return;
                 }
                 wakeAt = _farmAutoReconnectAtUtc.Value;
+            }
+
+            if (_autoConnect)
+            {
+                // Auto Connect was turned on after the farm worker queued
+                // this command: disconnecting would be undone at once, so the
+                // cycle is dropped and the account stays where it is.
+                CancelFarmAutoCycle();
+                Log("Auto Disconnect For Next Farm skipped: Auto Connect keeps this account online.");
+                return;
             }
 
             var detail =
@@ -13329,6 +13446,9 @@ public sealed class BackendService : IDisposable
                         ["connected"] = false,
                         ["message"] = disconnected
                     });
+                    // With Auto Connect on the account is brought straight
+                    // back; queued last, after the dead session is cleaned up.
+                    ScheduleAutoConnect();
                 }
             })
             { IsBackground = true, Name = $"recv-{Id}" };
@@ -13678,6 +13798,8 @@ public sealed class BackendService : IDisposable
                 }
 
                 _game = game;
+                // A session that came up ends any Auto Connect failure streak.
+                Interlocked.Exchange(ref _autoConnectFailures, 0);
                 StartReader(game);
                 _onConnected?.Invoke();
                 RequestCityInfo();
@@ -13924,9 +14046,119 @@ public sealed class BackendService : IDisposable
             }
         }
 
+        // ---- Auto Connect ----------------------------------------------------
+
+        /// <summary>Follow the fleet Auto Connect switch.</summary>
+        public void SetAutoConnect(bool enabled)
+        {
+            _autoConnect = enabled;
+            if (enabled)
+            {
+                // A new on-period starts from the first, shortest retry again.
+                Interlocked.Exchange(ref _autoConnectFailures, 0);
+                return;
+            }
+
+            // The chain under way is abandoned: its queued retry is dropped
+            // and the slot is free for the next on-period.
+            Interlocked.Increment(ref _autoConnectGeneration);
+            Interlocked.Exchange(ref _autoConnectQueued, 0);
+        }
+
+        /// <summary>
+        /// Ask for the account to be connected again. Called from any thread
+        /// whenever the account went offline or failed to come online; it
+        /// does nothing while Auto Connect is off, the account is being
+        /// removed, or a connect is already asked for.
+        /// </summary>
+        public void ScheduleAutoConnect()
+        {
+            if (!_autoConnect || _shutdown ||
+                Interlocked.CompareExchange(ref _autoConnectQueued, 1, 0) != 0)
+            {
+                return;
+            }
+
+            Enqueue(new BackendCommand
+            {
+                Action = "auto_connect",
+                Account = Id,
+                AutoConnectGeneration = Volatile.Read(ref _autoConnectGeneration)
+            });
+        }
+
+        /// <summary>
+        /// Command thread: connect the account if Auto Connect is still on
+        /// and it is still offline. A failed attempt is not the end — the
+        /// next one is queued after <see cref="AutoConnectRetryDelay"/>.
+        /// </summary>
+        private void HandleAutoConnect(int generation)
+        {
+            if (generation != Volatile.Read(ref _autoConnectGeneration))
+                return; // queued before Auto Connect was turned off again
+
+            if (!_autoConnect || _shutdown || _game is not null)
+            {
+                Volatile.Write(ref _autoConnectQueued, 0);
+                return;
+            }
+
+            string? capturePath;
+            string? customHost;
+            lock (_farmLock)
+            {
+                capturePath = _lastCapturePath;
+                customHost = _lastCustomServerHost;
+            }
+
+            var failures = Volatile.Read(ref _autoConnectFailures);
+            // The card shows "Connecting" from here until the connection
+            // event that ends this attempt, exactly like a manual connect.
+            _emit("connection", Id, new JsonObject { ["connecting"] = true });
+            try
+            {
+                Connect(capturePath ?? Id, customHost);
+            }
+            catch (Exception exception)
+            {
+                // Tried again later until it works: whatever keeps the
+                // account offline (network, server maintenance, a stale
+                // session) usually clears up by itself or with a new login.
+                var loginRejected = exception is LoginSessionRejectedException;
+                failures = Interlocked.Increment(ref _autoConnectFailures);
+                var delay = AutoConnectRetryDelay(failures, loginRejected);
+                _emit("connection", Id, new JsonObject
+                {
+                    ["connected"] = false,
+                    ["login_required"] = loginRejected,
+                    ["message"] = $"Auto Connect: attempt {failures} failed ({exception.Message}); " +
+                                  $"next try in {delay.TotalSeconds:0} s." +
+                                  (loginRejected
+                                      ? " The saved login is no longer accepted: log in again (Direct Login) or record a new capture."
+                                      : string.Empty)
+                });
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(delay);
+                    if (generation != Volatile.Read(ref _autoConnectGeneration))
+                        return; // Auto Connect was turned off in the meantime
+                    Enqueue(new BackendCommand
+                    {
+                        Action = "auto_connect",
+                        Account = Id,
+                        AutoConnectGeneration = generation
+                    });
+                });
+                return;
+            }
+
+            Volatile.Write(ref _autoConnectQueued, 0);
+        }
+
         public void Shutdown()
         {
             _shutdown = true;
+            SetAutoConnect(false);
             _bountyWorkerStop = true;
             _bountyAuto = false;
             _growUpWorkerStop = true;
