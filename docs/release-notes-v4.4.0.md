@@ -1,5 +1,6 @@
 # Release Notes — Version 4.4.0
 
+
 ## Connections
 
 Bringing a large account list online, and keeping it online, now goes through
@@ -78,6 +79,8 @@ offline until it is connected again by hand.
 
 ## Other
 
+- Adding the Direct Login(IGG) section to the Update Client list
+- Adding several popular languages ​​to the client
 - The shared backend understands the new command `auto_connect_set` with
   `"enabled": true/false` and reports the change as an `auto_connect_state`
   event. The CLI help lists it.
