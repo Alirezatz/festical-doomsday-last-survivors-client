@@ -33,7 +33,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <AvaloniaResource Include="Assets\**" />
+    <AvaloniaResource Include="Assets\**" Exclude="Assets\Locales\**" />
     <EmbeddedResource Include="Assets\edge_servers.json" LogicalName="edge_servers.json" />
   </ItemGroup>
 

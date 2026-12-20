@@ -30,7 +30,7 @@ public partial class BagWindow : Window
         InitializeComponent();
         if (account is not null)
             DataContext = account;
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? Avalonia.Media.FlowDirection.RightToLeft
             : Avalonia.Media.FlowDirection.LeftToRight;
         Localizer.Instance.LanguageChanged += LanguageChanged;
@@ -40,7 +40,7 @@ public partial class BagWindow : Window
     }
 
     private void LanguageChanged(object? sender, EventArgs e) =>
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? Avalonia.Media.FlowDirection.RightToLeft
             : Avalonia.Media.FlowDirection.LeftToRight;
 

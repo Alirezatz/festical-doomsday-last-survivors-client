@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:models="clr-namespace:FesticalDoomsday.Client.Models;assembly=FesticalDoomsday.Client.Core"
         xmlns:loc="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsdayClient"
+        xmlns:core="clr-namespace:FesticalDoomsday.Client.Services;assembly=FesticalDoomsday.Client.Core"
         xmlns:views="clr-namespace:FesticalDoomsday.Client.Views;assembly=FesticalDoomsdayClient"
         x:Class="FesticalDoomsday.Client.Views.MainWindow"
         x:DataType="views:MainWindow"
@@ -76,55 +77,55 @@
 
             <Menu Grid.Column="2" Margin="0,0,10,0">
                 <MenuItem Classes="Hamburger" Header="☰" FontSize="18" Padding="10,6"
-                          ToolTip.Tip="Actions">
-                    <MenuItem Header="Accounts">
-                        <MenuItem Header="New" Click="NewAccountMenu_Click" />
-                        <MenuItem Header="Select All" Click="SelectAllAccountsMenu_Click" />
-                        <MenuItem Header="Deselect All" Click="DeselectAllAccountsMenu_Click" />
-                        <MenuItem Header="Invert Selection" Click="InvertAccountSelectionMenu_Click" />
+                          ToolTip.Tip="{loc:Loc Key=MenuActions}">
+                    <MenuItem Header="{loc:Loc Key=AccountsTitle}">
+                        <MenuItem Header="{loc:Loc Key=MenuNew}" Click="NewAccountMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuSelectAll}" Click="SelectAllAccountsMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuDeselectAll}" Click="DeselectAllAccountsMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuInvertSelection}" Click="InvertAccountSelectionMenu_Click" />
                     </MenuItem>
-                    <MenuItem x:Name="SelectionMenuItem" Header="Selection">
-                        <MenuItem Header="Connect" Click="Connect_Click" />
-                        <MenuItem Header="Disconnect" Click="DisconnectAll_Click" />
+                    <MenuItem x:Name="SelectionMenuItem" Header="{loc:Loc Key=MenuSelection}">
+                        <MenuItem Header="{loc:Loc Key=ActionConnect}" Click="Connect_Click" />
+                        <MenuItem Header="{loc:Loc Key=DialogDisconnect}" Click="DisconnectAll_Click" />
                         <Separator />
-                        <MenuItem Header="Assign Group" Click="AssignSelectedMenu_Click" />
-                        <MenuItem Header="Remove from Group" Click="RemoveSelectedGroupMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuAssignGroup}" Click="AssignSelectedMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuRemoveGroup}" Click="RemoveSelectedGroupMenu_Click" />
                         <Separator />
-                        <MenuItem x:Name="JoinSelectedMenuItem" Header="Join Alliance" 
+                        <MenuItem x:Name="JoinSelectedMenuItem" Header="{loc:Loc Key=MenuJoinAlliance}" 
                             Click="JoinSelectedMenu_Click" ToolTip.Tip="Requires a connected account" />
-                        <MenuItem x:Name="LeaveSelectedMenuItem" Header="Leave Current Alliance" 
+                        <MenuItem x:Name="LeaveSelectedMenuItem" Header="{loc:Loc Key=MenuLeaveCurrentAlliance}" 
                             Click="LeaveSelectedMenu_Click" ToolTip.Tip="Requires a connected account" />
                         <Separator />
-                        <MenuItem Header="Set Custom Server" Click="EnableCustomServerMenu_Click" />
-                        <MenuItem Header="Disable Custom Server" Click="DisableCustomServerMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuSetCustomServer}" Click="EnableCustomServerMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuDisableCustomServer}" Click="DisableCustomServerMenu_Click" />
                         <Separator />
-                        <MenuItem Header="Enable Bounty Game" Click="EnableAutoBountyMenu_Click" />
-                        <MenuItem Header="Disable Bounty Game" Click="DisableAutoBountyMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuEnableBountyGame}" Click="EnableAutoBountyMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuDisableBountyGame}" Click="DisableAutoBountyMenu_Click" />
                         <Separator />
-                        <MenuItem Header="Help Speed">
-                            <MenuItem Header="Human-like" Click="HelpHumanSelected_Click" />
-                            <MenuItem Header="Fast (100–500 ms)" Click="HelpFastSelected_Click" />
-                            <MenuItem Header="Instant" Click="HelpInstantSelected_Click" />
-                            <MenuItem Header="Disabled" Click="HelpDisabledSelected_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuHelpSpeed}">
+                            <MenuItem Header="{loc:Loc Key=HelpModeHuman}" Click="HelpHumanSelected_Click" />
+                            <MenuItem Header="{loc:Loc Key=HelpModeFast}" Click="HelpFastSelected_Click" />
+                            <MenuItem Header="{loc:Loc Key=HelpModeInstant}" Click="HelpInstantSelected_Click" />
+                            <MenuItem Header="{loc:Loc Key=HelpModeDisabled}" Click="HelpDisabledSelected_Click" />
                         </MenuItem>
                         <Separator />
-                        <MenuItem Header="Enable Auto Farm" Click="EnableAutoFarmMenu_Click" />
-                        <MenuItem Header="Disable Auto Farm" Click="DisableAutoFarmMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=AutoFarmToggleOff}" Click="EnableAutoFarmMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuDisableAutoFarm}" Click="DisableAutoFarmMenu_Click" />
                         <Separator />
-                        <MenuItem Header="Enable Auto Refinery" Click="EnableAutoRefineryMenu_Click" />
-                        <MenuItem Header="Disable Auto Refinery" Click="DisableAutoRefineryMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuEnableAutoRefinery}" Click="EnableAutoRefineryMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuDisableAutoRefinery}" Click="DisableAutoRefineryMenu_Click" />
                         <Separator />
-                        <MenuItem Header="Enable Auto Collect Rewards" Click="EnableAutoCollectMenu_Click" />
-                        <MenuItem Header="Disable Auto Collect Rewards" Click="DisableAutoCollectMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuEnableAutoCollectRewards}" Click="EnableAutoCollectMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuDisableAutoCollectRewards}" Click="DisableAutoCollectMenu_Click" />
                         <Separator />
-                        <MenuItem Header="Enable Alliance Technology" Click="EnableAllianceTechMenu_Click" />
-                        <MenuItem Header="Disable Alliance Technology" Click="DisableAllianceTechMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuEnableAllianceTechnology}" Click="EnableAllianceTechMenu_Click" />
+                        <MenuItem Header="{loc:Loc Key=MenuDisableAllianceTechnology}" Click="DisableAllianceTechMenu_Click" />
                     </MenuItem>
-                    <MenuItem x:Name="AutoConnectMenuItem" Header="Auto Connect">
-                        <MenuItem x:Name="AutoConnectOnMenuItem" Header="ON"
+                    <MenuItem x:Name="AutoConnectMenuItem" Header="{loc:Loc Key=MenuAutoConnect}">
+                        <MenuItem x:Name="AutoConnectOnMenuItem" Header="{loc:Loc Key=AutoFarmSlotOn}"
                                   ToggleType="Radio" GroupName="AutoConnect"
                                   Click="AutoConnectOn_Click" />
-                        <MenuItem x:Name="AutoConnectOffMenuItem" Header="OFF"
+                        <MenuItem x:Name="AutoConnectOffMenuItem" Header="{loc:Loc Key=AutoFarmSlotOff}"
                                   ToggleType="Radio" GroupName="AutoConnect" IsChecked="True"
                                   Click="AutoConnectOff_Click" />
                     </MenuItem>
@@ -155,14 +156,21 @@
 
             <Border Grid.Column="5" Background="{StaticResource SurfaceBrush}"
                     BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                    CornerRadius="10" Padding="3" VerticalAlignment="Center"
+                    CornerRadius="10" VerticalAlignment="Center"
                     ToolTip.Tip="{loc:Loc Key=LanguageTip}">
-                <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Button x:Name="EnglishButton" Classes="language" Content="{loc:Loc Key=LanguageEnglish}"
-                            Click="English_Click" />
-                    <Button x:Name="PersianButton" Classes="language" Content="{loc:Loc Key=LanguagePersian}"
-                            Click="Persian_Click" />
-                </StackPanel>
+                <!-- Every language of Assets/Locales, each behind its flag. -->
+                <ComboBox x:Name="LanguagePicker" Classes="language" MinWidth="128"
+                          SelectionChanged="LanguagePicker_SelectionChanged">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="core:LanguageInfo">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Image Width="24" Height="18" VerticalAlignment="Center"
+                                       Source="{Binding Flag, Converter={x:Static loc:LanguageFlagConverter.Instance}}" />
+                                <TextBlock Text="{Binding NativeName}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
             </Border>
             <Button x:Name="UpdateOpcodesButton" Grid.Column="6" Classes="secondary"
                     Content="{loc:Loc Key=UpdateOpcodes}" Margin="10,0,0,0"

@@ -11,7 +11,9 @@ public sealed class LocExtension : MarkupExtension
     public string Key { get; set; } = string.Empty;
 
     public override object ProvideValue(IServiceProvider serviceProvider) =>
-        new Binding(nameof(Localizer.IsPersian))
+        // The bound property is the language code: every language switch
+        // raises its change notification, whatever the language.
+        new Binding(nameof(Localizer.Language))
         {
             Source = Localizer.Instance,
             Mode = BindingMode.OneWay,

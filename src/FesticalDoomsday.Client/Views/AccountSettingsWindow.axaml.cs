@@ -21,7 +21,7 @@ public partial class AccountSettingsWindow : Window
     public AccountSettingsWindow(AccountSession account)
     {
         InitializeComponent();
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         WindowDrag.Attach(this);
@@ -49,7 +49,7 @@ public partial class AccountSettingsWindow : Window
 
     private void LanguageChanged(object? sender, EventArgs e)
     {
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
     }

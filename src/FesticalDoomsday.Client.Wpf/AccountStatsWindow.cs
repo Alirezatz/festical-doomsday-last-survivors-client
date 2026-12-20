@@ -441,8 +441,8 @@ public sealed class AccountStatsWindow : Window
 
     private void ApplyLanguage()
     {
-        var persian = Localizer.Instance.IsPersian;
-        FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        var rightToLeft = Localizer.Instance.IsRightToLeft;
+        FlowDirection = rightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
         Title = Text("AccountStats");
         _heading.Text = Title;
         _subtitle.Text = Account.PlayerKnown && !string.IsNullOrWhiteSpace(Account.PlayerNameText)

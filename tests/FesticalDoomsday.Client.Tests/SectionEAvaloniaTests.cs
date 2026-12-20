@@ -337,6 +337,32 @@ public class SectionEAvaloniaTests
     }
 
     [Fact]
+    public void LanguagePicker_DrawsTheFlagOfEveryLanguage()
+    {
+        RunOnUi(() =>
+        {
+            foreach (var language in Localizer.Instance.Languages)
+                Assert.NotNull(LanguageFlagConverter.Flag(language.Flag));
+
+            var window = new MainWindow(
+                Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json"), false);
+            window.Show();
+            try
+            {
+                var picker = window.FindControl<ComboBox>("LanguagePicker")!;
+                picker.IsDropDownOpen = true;
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+                var images = Avalonia.VisualTree.VisualExtensions
+                    .GetVisualDescendants(picker).OfType<Image>().ToList();
+                Assert.NotEmpty(images);
+                Assert.All(images, image => Assert.NotNull(image.Source));
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public void LocExtension_NullKey_ConverterDoesNotThrow()
     {
         RunOnUi(() =>
