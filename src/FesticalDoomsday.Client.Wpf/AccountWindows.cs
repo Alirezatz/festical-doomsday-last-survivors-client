@@ -60,7 +60,7 @@ public abstract class AccountWindow : Window
     }
 
     private void UpdateFlowDirection() =>
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? System.Windows.FlowDirection.RightToLeft
             : System.Windows.FlowDirection.LeftToRight;
 
@@ -1347,7 +1347,7 @@ public sealed class ConfirmDialog : Window
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = (Brush)Application.Current.FindResource("WindowBackgroundBrush");
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? System.Windows.FlowDirection.RightToLeft
             : System.Windows.FlowDirection.LeftToRight;
 

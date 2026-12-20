@@ -19,7 +19,7 @@ public partial class AutoCollectRewardsWindow : Window
     public AutoCollectRewardsWindow(bool initialEnabled)
     {
         InitializeComponent();
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? Avalonia.Media.FlowDirection.RightToLeft
             : Avalonia.Media.FlowDirection.LeftToRight;
         Localizer.Instance.LanguageChanged += LanguageChanged;
@@ -34,7 +34,7 @@ public partial class AutoCollectRewardsWindow : Window
 
     private void LanguageChanged(object? sender, EventArgs e)
     {
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? Avalonia.Media.FlowDirection.RightToLeft
             : Avalonia.Media.FlowDirection.LeftToRight;
     }

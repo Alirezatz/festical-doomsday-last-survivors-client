@@ -51,7 +51,6 @@ public partial class MainWindow : Window
     private bool _windowClosed;
     private string _statusMessage = string.Empty;
     private string _statusLevel = "info";
-    private bool _isPersian;
     private bool _bulkConnect;
     private bool _disconnecting;
     private bool _guildAction;
@@ -117,19 +116,15 @@ public partial class MainWindow : Window
             _process.Dispose();
         };
         PreviewKeyDown += MainWindow_PreviewKeyDown;
-        ApplyLanguage(AppLog.PersistedPersian ?? false);
+        ApplyLanguage(AppLog.PersistedLanguage);
         _consoleVisible = _verbosity != LogVerbosity.Off;
         ApplyConsoleVisibility();
         LoadAccounts();
         UpdateLogLevelButton();
-        AddLog(Text("Application ready. Credentials are stored in LocalAppData.",
-            "برنامه آماده است. اطلاعات ورود در LocalAppData نگهداری می‌شود."));
+        AddLog(Localizer.Instance.Format("TextApplicationReadyCredentialsStored"));
         RefreshUi();
         UpdateMemoryUsage();
     }
-
-    private static string Text(string english, string persian) =>
-        Localizer.Instance.IsPersian ? persian : english;
 
     // An async-void handler must never crash on a dialog failure (owner
     // closing mid-prompt): safe default is "cancelled", exactly like
@@ -142,8 +137,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            AddLog(Text($"Could not show the confirmation dialog: {ex.Message}",
-                $"نمایش گفت‌وگوی تأیید ناموفق بود: {ex.Message}"), "error");
+            AddLog(Localizer.Instance.Format("TextConfirmationDialogFailed", ex.Message), "error");
             return false;
         }
     }
@@ -193,19 +187,25 @@ public partial class MainWindow : Window
         RefreshUi();
     }
 
-    private void ApplyLanguage(bool persian)
+    /// <summary>Switches between English and Persian; kept for the two-language callers.</summary>
+    internal void ApplyLanguage(bool persian) => ApplyLanguage(persian ? "fa" : "en");
+
+    internal void ApplyLanguage(string? code)
     {
-        _isPersian = persian;
-        Localizer.Instance.SetLanguage(persian);
-        AppLog.SaveLanguage(persian);
+        Localizer.Instance.SetLanguage(code);
+        var language = Localizer.Instance.CurrentLanguage;
+        AppLog.SaveLanguage(language.Code);
         _statusMessage = string.Empty;
-        FlowDirection = persian ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-        EnglishButton.Opacity = persian ? 0.65 : 1;
-        PersianButton.Opacity = persian ? 1 : 0.65;
+        FlowDirection = language.IsRightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        LanguagePicker.ItemsSource = Localizer.Instance.Languages.Select(info => new LanguageOption(info)).ToArray();
+        LanguagePicker.SelectedValue = language.Code;
     }
 
-    private void English_Click(object sender, RoutedEventArgs e) => ApplyLanguage(false);
-    private void Persian_Click(object sender, RoutedEventArgs e) => ApplyLanguage(true);
+    private void LanguagePicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (LanguagePicker.SelectedValue is string code && code != Localizer.Instance.Language)
+            ApplyLanguage(code);
+    }
 
     private void LoadAccounts()
     {
@@ -213,7 +213,7 @@ public partial class MainWindow : Window
         {
             if (!File.Exists(path))
             {
-                AddLog(Text($"Saved account file is missing: {path}", $"فایل اکانت ذخیره‌شده پیدا نشد: {path}"), "warn");
+                AddLog(Localizer.Instance.Format("TextSavedAccountFileMissing", path), "warn");
                 continue;
             }
 
@@ -223,8 +223,7 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                AddLog(Text($"Could not load {Path.GetFileName(path)}: {ex.Message}",
-                    $"بارگذاری {Path.GetFileName(path)} ناموفق بود: {ex.Message}"), "warn");
+                AddLog(Localizer.Instance.Format("TextCouldNotLoad", Path.GetFileName(path), ex.Message), "warn");
             }
         }
     }
@@ -263,8 +262,7 @@ public partial class MainWindow : Window
                 throw;
             }
         }
-        AddLog(Text($"Added account {account.DisplayName}. Credentials remain private.",
-            $"اکانت {account.DisplayName} اضافه شد؛ اطلاعات ورود محرمانه باقی می‌ماند."), "success");
+        AddLog(Localizer.Instance.Format("TextAddedAccountCredentialsRemain", account.DisplayName), "success");
         RefreshUi();
     }
 
@@ -278,14 +276,14 @@ public partial class MainWindow : Window
             : Localizer.Instance.Format("AccountsSummary", _accounts.Count, connected, connecting,
                 _accounts.Count - connected - connecting);
         ConnectionSummary.Text = _accounts.Count == 0
-            ? Text("No accounts yet", "هنوز اکانتی نیست")
-            : Text($"{_accounts.Count} accounts · {connected} online", $"{_accounts.Count} اکانت · {connected} متصل");
+            ? Localizer.Instance.Format("EmptyAccountsTitle")
+            : Localizer.Instance.Format("TextAccountsSummary", _accounts.Count, connected);
         ConnectionLabel.Text = _accounts.Count > 0 && connected == _accounts.Count
-            ? Text("All connected", "همه متصل")
-            : connected > 0 ? $"{connected}/{_accounts.Count} " + Text("connected", "متصل")
+            ? Localizer.Instance.Format("TextAllConnected")
+            : connected > 0 ? $"{connected}/{_accounts.Count} " + Localizer.Instance.Format("TextConnectedLower")
             : _accounts.Any(a => a.IsConnecting) || _bulkConnect || _disconnecting || _guildAction
-                ? Text("Working…", "در حال انجام…")
-                : Text("Disconnected", "قطع");
+                ? Localizer.Instance.Format("TextWorkingLower")
+                : Localizer.Instance.Format("TextDisconnectedLower");
         ConnectionDot.Fill = connected > 0 ? (Brush)FindResource("AccentBrush")
             : _accounts.Any(a => a.IsConnecting) ? (Brush)FindResource("WarnBrush")
             : IdleDotBrush;
@@ -306,13 +304,12 @@ public partial class MainWindow : Window
         StartAutoFarmButton.IsEnabled = _accounts.Count > 0 && !IsBusy;
         AccountCards.IsEnabled = !(_bulkConnect || _disconnecting || _guildAction);
         StatusLine.Text = _statusMessage.Length > 0 ? _statusMessage : _accounts.Count == 0
-            ? Text("Add account JSON files to get started.", "برای شروع، فایل JSON اکانت‌ها را اضافه کن.")
+            ? Localizer.Instance.Format("TextAddAccountJsonFilesHint")
             : _customServerEnabled
-                ? Text($"New connections use {_customServerHost}; every account keeps its own port.",
-                    $"اتصال‌های جدید از {_customServerHost} استفاده می‌کنند و پورت هر اکانت حفظ می‌شود.")
+                ? Localizer.Instance.Format("TextNewConnectionsUseEvery", _customServerHost)
                 : connected == 0
-                    ? Text("Ready. Connect the accounts when you want to start.", "آماده. برای شروع اکانت‌ها را وصل کن.")
-                    : Text($"{connected} of {_accounts.Count} accounts are online.", $"{connected} اکانت از {_accounts.Count} اکانت متصل است.");
+                    ? Localizer.Instance.Format("TextReadyConnectWhenStart")
+                    : Localizer.Instance.Format("TextAccountsOnline", connected, _accounts.Count);
         StatusDot.Fill = _statusMessage.Length > 0
             ? (Brush)FindResource(_statusLevel switch
             {
@@ -335,9 +332,7 @@ public partial class MainWindow : Window
             MemoryValue.Text = megabytes >= 1024
                 ? FormattableString.Invariant($"{megabytes / 1024:0.0} GB")
                 : FormattableString.Invariant($"{megabytes:0} MB");
-            MemoryValue.ToolTip = Text(
-                $"Client {MemoryValue.Text} (shared backend included)",
-                $"کلاینت {MemoryValue.Text} (بک‌اند مشترک شامل می‌شود)");
+            MemoryValue.ToolTip = Localizer.Instance.Format("TextClientSharedBackendIncluded", MemoryValue.Text);
         }
         catch (Exception)
         {
@@ -374,7 +369,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            AddLog($"{account.Name}: {Text("Backend command failed", "ارسال فرمان به بک‌اند ناموفق بود")}: {ex.Message}", "error");
+            AddLog($"{account.Name}: {Localizer.Instance.Format("TextBackendCommandFailedLower")}: {ex.Message}", "error");
             return false;
         }
     }
@@ -396,7 +391,7 @@ public partial class MainWindow : Window
                 capture_path = account.CapturePath,
                 custom_server_host = _customServerEnabled ? _customServerHost : null
             });
-            AddLog($"{account.Name}: {Text("connecting to the game server.", "در حال اتصال به سرور بازی.")}");
+            AddLog($"{account.Name}: {Localizer.Instance.Format("TextConnectingGameServerLower")}");
 
             // Only a safety net for a backend that stopped answering: the
             // backend bounds every attempt itself (ConnectBudgetSeconds, 45 s)
@@ -409,13 +404,13 @@ public partial class MainWindow : Window
         {
             Send(account, new { action = "disconnect", account = account.CapturePath });
             ResetAccount(account);
-            AddLog($"{account.Name}: {Text("connection timed out.", "زمان اتصال به پایان رسید.")}", "error");
+            AddLog($"{account.Name}: {Localizer.Instance.Format("TextConnectionTimedOutLower")}", "error");
             return false;
         }
         catch (Exception ex)
         {
             ResetAccount(account);
-            AddLog($"{account.Name}: {Text("could not connect", "اتصال شروع نشد")}: {ex.Message}", "error");
+            AddLog($"{account.Name}: {Localizer.Instance.Format("TextCouldNotConnectLower")}: {ex.Message}", "error");
             return false;
         }
         finally
@@ -505,8 +500,8 @@ public partial class MainWindow : Window
         if (IsBusy)
             return;
         if (!ConfirmDialog.Show(this,
-                Text("Disconnect all", "قطع اتصال همه"),
-                Text("Disconnect all connected accounts?", "اتصال همه اکانت‌های متصل قطع شود؟"),
+                Localizer.Instance.Format("TextDisconnectAll"),
+                Localizer.Instance.Format("TextDisconnectAllAccountsPrompt"),
                 Localizer.Instance["DialogDisconnect"], Localizer.Instance["DialogCancel"]))
             return;
         _disconnecting = true;
@@ -574,8 +569,7 @@ public partial class MainWindow : Window
             return;
         if (account.IsConnecting)
         {
-            AddLog(Text($"{account.Name}: disconnect this account first, then remove it.",
-                $"{account.Name}: ابتدا اتصال این اکانت را قطع کن، سپس حذفش کن."), "warn");
+            AddLog(Localizer.Instance.Format("TextDisconnectAccountThenRemove", account.Name), "warn");
             return;
         }
 
@@ -583,7 +577,7 @@ public partial class MainWindow : Window
             return;
         if (!ConfirmDialog.Show(this,
                 Localizer.Instance["RemoveAccount"],
-                Text($"Remove {account.DisplayName} from this list?", $"اکانت {account.DisplayName} از فهرست حذف شود؟"),
+                Localizer.Instance.Format("TextRemoveFromList", account.DisplayName),
                 Localizer.Instance["DialogRemove"], Localizer.Instance["DialogCancel"]))
             return;
         if (account.IsConnected)
@@ -597,8 +591,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            AddLog(Text($"Account was removed, but the list could not be saved: {ex.Message}",
-                $"اکانت حذف شد، اما ذخیره فهرست ناموفق بود: {ex.Message}"), "error");
+            AddLog(Localizer.Instance.Format("TextAccountRemovedListNotSaved", ex.Message), "error");
         }
         RefreshUi();
     }
@@ -624,7 +617,7 @@ public partial class MainWindow : Window
     {
         if (!account.IsConnected || count == 0)
         {
-            AddLog(Text("Connect this account before using bag items.", "برای استفاده از آیتم‌های کیف، اکانت را وصل کن."), "warn");
+            AddLog(Localizer.Instance.Format("TextConnectBeforeUsingBag"), "warn");
             return;
         }
         Send(account, new { action = "item_use", account = account.CapturePath, item_id = stack.ItemId, count });
@@ -657,8 +650,7 @@ public partial class MainWindow : Window
         {
             if (!startedAccount.IsConnected)
             {
-                AddLog(Text($"{startedAccount.Name}: connect this account before starting GrowUP.",
-                    $"{startedAccount.Name}: برای شروع GrowUP ابتدا این اکانت را وصل کن."), "warn");
+                AddLog(Localizer.Instance.Format("TextConnectAccountStartingGrowup", startedAccount.Name), "warn");
                 window.ApplyState(false, "disconnected",
                     Localizer.Instance["GrowUpConnectHint"], 0, 0, 0);
                 return;
@@ -788,21 +780,16 @@ public partial class MainWindow : Window
         switch (ReadString(message, "state"))
         {
             case "help_sent":
-                AddLog(prefix + Text("Alliance Auto Help request sent.",
-                    "درخواست کمک خودکار اتحاد ارسال شد."));
+                AddLog(prefix + Localizer.Instance.Format("TextAllianceAutoHelpRequest"));
                 break;
             case "help_confirmed":
-                AddLog(prefix + Text("Server confirmed Alliance Auto Help.",
-                    "سرور کمک خودکار اتحاد را تأیید کرد."), "success");
+                AddLog(prefix + Localizer.Instance.Format("TextServerConfirmedAllianceAuto"), "success");
                 break;
             case "help_rejected":
-                AddLog(prefix + Text(
-                    $"The game server rejected the help request (error {ReadNumber(message, "error_code")}).",
-                    $"سرور بازی درخواست کمک را نپذیرفت (خطای {ReadNumber(message, "error_code")})."), "warn");
+                AddLog(prefix + Localizer.Instance.Format("TextGameServerRejectedHelp", ReadNumber(message, "error_code")), "warn");
                 break;
             case "error":
-                AddLog(prefix + Text("Alliance Auto Help stopped after an error.",
-                    "کمک خودکار اتحاد پس از خطا متوقف شد."), "error");
+                AddLog(prefix + Localizer.Instance.Format("TextAllianceAutoHelpStopped"), "error");
                 break;
         }
     }
@@ -1113,8 +1100,7 @@ public partial class MainWindow : Window
             account.RefreshFarmChip();
             if (payload is not null && account.IsConnected && !Send(account, new { action = "farm_plan", account = account.CapturePath, plan = payload }))
             {
-                var warning = Text("The plan was saved, but could not be sent to the backend.",
-                    "برنامه ذخیره شد، اما به بک‌اند ارسال نشد.");
+                var warning = Localizer.Instance.Format("TextPlanSavedNotSent");
                 AddLog(warning, "warn");
                 if (result is not null)
                 {
@@ -1123,7 +1109,7 @@ public partial class MainWindow : Window
                 }
                 return;
             }
-            AddLog(Text($"Saved the Auto Farm plan for {account.DisplayName}.", $"برنامهٔ فارم خودکار {account.DisplayName} ذخیره شد."), "success");
+            AddLog(Localizer.Instance.Format("TextSavedAutoFarmPlan", account.DisplayName), "success");
             if (result is not null)
             {
                 result.ResultLevel = "success";
@@ -1137,27 +1123,25 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             var detail = ex.Message.Contains("needs a hero", StringComparison.Ordinal)
-                ? Text("Each enabled Auto Farm slot needs a hero, troop type, and troop count.",
-                    "هر اسلات فعال فارم به قهرمان، نوع نیرو و تعداد نیرو نیاز دارد.")
+                ? Localizer.Instance.Format("TextFarmSlotNeedsHeroTroop")
                 : ex.Message.Contains("fill percentage", StringComparison.Ordinal)
-                    ? Text("Auto Farm fill percentage must be from 10 to 100.", "درصد پر شدن فارم باید بین ۱۰ تا ۱۰۰ باشد.")
+                    ? Localizer.Instance.Format("TextFarmFillPercentRange")
                     : ex.Message.Contains("exceeds the available stack", StringComparison.Ordinal)
-                        ? Text("A slot's troop count exceeds the available stack.", "تعداد نیروی یک اسلات از موجودی بیشتر است.")
+                        ? Localizer.Instance.Format("TextFarmTroopCountExceedsStack")
                         : ex.Message.Contains("is not a vehicle", StringComparison.Ordinal)
-                            ? Text("The chosen vehicle is not a vehicle.", "وسیلهٔ انتخاب‌شده وسیلهٔ نقلیه نیست.")
+                            ? Localizer.Instance.Format("TextFarmVehicleNotVehicle")
                             : ex.Message.Contains("is not in this account's roster", StringComparison.Ordinal)
-                                ? Text("A chosen hero is not in this account's roster.", "یکی از قهرمان‌های انتخاب‌شده در فهرست اکانت نیست.")
+                                ? Localizer.Instance.Format("TextFarmHeroNotInRoster")
                                 : ex.Message.Contains("is not in this account's army", StringComparison.Ordinal)
-                                    ? Text("The chosen vehicle is not in this account's army.", "وسیلهٔ انتخاب‌شده در ارتش اکانت نیست.")
+                                    ? Localizer.Instance.Format("TextFarmVehicleNotInArmy")
                                     : ex.Message.Contains("is a vehicle; choose it in the vehicle field", StringComparison.Ordinal)
-                                        ? Text("That troop is a vehicle; choose it in the vehicle field.", "آن نیرو وسیلهٔ نقلیه است؛ آن را در فیلد وسیله انتخاب کن.")
+                                        ? Localizer.Instance.Format("TextFarmTroopIsVehicle")
                                         : ex.Message.Contains("march capacity", StringComparison.Ordinal)
-                                            ? Text("A slot's load exceeds the march capacity.", "بار یک اسلات از ظرفیت مچ بیشتر است.")
+                                            ? Localizer.Instance.Format("TextFarmLoadExceedsMarch")
                                             : ex.Message.Contains("Enable at least one configured", StringComparison.Ordinal)
-                                                ? Text("Enable at least one configured Auto Farm slot before starting the farm.",
-                                                    "پیش از شروع فارم، دست‌کم یک اسلات پیکربندی‌شده را فعال کن.")
+                                                ? Localizer.Instance.Format("TextFarmEnableOneSlot")
                                                 : ex.Message;
-            AddLog(Text($"Could not save the Auto Farm plan: {detail}", $"ذخیرهٔ برنامهٔ فارم خودکار ناموفق بود: {detail}"), "error");
+            AddLog(Localizer.Instance.Format("AutoFarmSaveFailed", detail), "error");
             if (result is not null)
             {
                 result.ResultLevel = "error";
@@ -1172,7 +1156,7 @@ public partial class MainWindow : Window
             return;
         if (!account.IsConnected)
         {
-            AddLog($"{account.Name}: {Text("connect before spinning the Bounty wheel.", "پیش از چرخاندن گردونه اکانت را وصل کن.")}", "warn");
+            AddLog($"{account.Name}: {Localizer.Instance.Format("TextConnectBeforeSpinLower")}", "warn");
             return;
         }
         var enabled = !account.AutoSpinOn;
@@ -1212,7 +1196,7 @@ public partial class MainWindow : Window
             }
             catch (Exception exception)
             {
-                AddLog($"{Text("Backend command failed", "ارسال فرمان به بک‌اند ناموفق بود")}: {exception.Message}", "error");
+                AddLog($"{Localizer.Instance.Format("TextBackendCommandFailedLower")}: {exception.Message}", "error");
             }
         };
         window.Show();
@@ -1255,7 +1239,7 @@ public partial class MainWindow : Window
             }
             catch (Exception exception)
             {
-                AddLog($"{Text("Backend command failed", "ارسال فرمان به بک‌اند ناموفق بود")}: {exception.Message}", "error");
+                AddLog($"{Localizer.Instance.Format("TextBackendCommandFailedLower")}: {exception.Message}", "error");
             }
         };
         window.Closed += (_, _) =>
@@ -1276,7 +1260,7 @@ public partial class MainWindow : Window
             }
             catch (Exception exception)
             {
-                AddLog($"{account.Name}: {Text("Backend command failed", "ارسال فرمان به بک‌اند ناموفق بود")}: {exception.Message}", "error");
+                AddLog($"{account.Name}: {Localizer.Instance.Format("TextBackendCommandFailedLower")}: {exception.Message}", "error");
             }
         }
     }
@@ -1304,11 +1288,11 @@ public partial class MainWindow : Window
         }
 
         AddLog(_autoBounty
-            ? Text("Auto Bounty on: every connected account keeps starting matches.", "Bounty خودکار روشن: هر اکانت متصل مچ شروع می‌کند.")
-            : Text("Auto Bounty off.", "Bounty خودکار خاموش شد."),
+            ? Localizer.Instance.Format("TextAutoBountyOnEveryConnected")
+            : Localizer.Instance.Format("TextAutoBountyOff"),
             _autoBounty ? "info" : "success");
         if (_autoBounty && sent == 0)
-            AddLog(Text("No account is connected yet; Bounty will start on connect.", "هنوز اکانتی متصل نیست؛ پس از اتصال Bounty شروع می‌شود."), "warn");
+            AddLog(Localizer.Instance.Format("TextNoAccountConnectedBounty"), "warn");
         RefreshUi();
     }
 
@@ -1334,10 +1318,8 @@ public partial class MainWindow : Window
             }
 
             AddLog(sent == 0
-                ? Text("Auto Refinery on; no connected account has a Refinery building yet — eligible accounts start automatically when they connect.",
-                    "Refinery خودکار روشن؛ هنوز هیچ اکانت متصلی ساختمان Refinery ندارد — اکانت‌های واجد شرایط پس از اتصال خودکار شروع می‌شوند.")
-                : Text($"Auto Refinery on: started on {sent} connected account(s) with a Refinery building.",
-                    $"Refinery خودکار روشن: روی {sent} اکانت متصل دارای ساختمان Refinery شروع شد."),
+                ? Localizer.Instance.Format("TextAutoRefineryOnNoBuilding")
+                : Localizer.Instance.Format("TextAutoRefineryStartedConnected", sent),
                 sent == 0 ? "warn" : "info");
         }
         else
@@ -1347,8 +1329,7 @@ public partial class MainWindow : Window
                 Send(account, new { action = "refinery_stop", account = account.CapturePath });
             }
 
-            AddLog(Text("Auto Refinery off; running Refinery automations were stopped.",
-                "Refinery خودکار خاموش شد؛ اتوماسیون‌های Refinery در حال اجرا متوقف شدند."), "info");
+            AddLog(Localizer.Instance.Format("TextAutoRefineryOffRunningLower"), "info");
         }
 
         RefreshUi();
@@ -1377,14 +1358,14 @@ public partial class MainWindow : Window
         }
 
         AddLog(mode == "disabled"
-            ? Text("Alliance Auto Help disabled.", "کمک خودکار اتحاد غیرفعال شد.")
+            ? Localizer.Instance.Format("TextAllianceAutoHelpDisabled")
             : wasDisabled
-                ? Text($"Alliance Auto Help resumed at {mode} speed.", $"کمک خودکار اتحاد با سرعت {mode} دوباره فعال شد.")
-                : Text($"Alliance Auto Help speed set to {mode}.", $"سرعت کمک خودکار اتحاد: {mode}."));
+                ? Localizer.Instance.Format("TextAllianceAutoHelpResumed", mode)
+                : Localizer.Instance.Format("TextAllianceAutoHelpSpeed", mode));
         if (sent == 0)
-            AddLog(Text("No account is connected; this selection applies on connect.", "اکانتی متصل نیست؛ این تنظیم هنگام اتصال اعمال می‌شود."), "warn");
+            AddLog(Localizer.Instance.Format("TextNoAccountConnectedSelection"), "warn");
         if (failed > 0)
-            AddLog(Text($"{failed} account(s) failed to switch help mode.", $"تغییر حالت کمک برای {failed} اکانت ناموفق بود."), "warn");
+            AddLog(Localizer.Instance.Format("TextAccountsFailedHelpMode", failed), "warn");
     }
 
     private void AllianceName_TextChanged(object sender, TextChangedEventArgs e)
@@ -1417,8 +1398,8 @@ public partial class MainWindow : Window
             }
             else if (value.Contains(':') || Uri.CheckHostName(value) != UriHostNameType.Dns)
             {
-                SetStatus(Text("Enter a valid hostname or IP address without a port.", "نام میزبان یا IP معتبر را بدون پورت وارد کن."), "warn");
-                AddLog(Text($"Invalid custom server host: {value}.", $"میزبان سفارشی نامعتبر: {value}"), "warn");
+                SetStatus(Localizer.Instance.Format("TextEnterValidHostnameNoPort"), "warn");
+                AddLog(Localizer.Instance.Format("TextInvalidCustomServerHost", value), "warn");
                 CustomServerHostTextBox.Focus();
                 return;
             }
@@ -1441,13 +1422,13 @@ public partial class MainWindow : Window
             return;
         if (action == "guild_join_by_name" && string.IsNullOrWhiteSpace(guildName))
         {
-            AddLog(Text("Enter an Alliance TAG or name first.", "ابتدا TAG یا نام اتحاد را وارد کن."), "warn");
+            AddLog(Localizer.Instance.Format("TextEnterAllianceTagName"), "warn");
             return;
         }
         if (!ConfirmGuarded(
-                Text("Confirm alliance action", "تأیید عملیات اتحاد"),
-                action == "guild_leave" ? Text("Send leave requests to all connected accounts?", "درخواست خروج برای همهٔ اکانت‌های متصل ارسال شود؟")
-                    : Text($"Send join requests for {guildName} to all connected accounts?", $"درخواست پیوستن به {guildName} برای همهٔ اکانت‌های متصل ارسال شود؟"),
+                Localizer.Instance.Format("TextConfirmAllianceAction"),
+                action == "guild_leave" ? Localizer.Instance.Format("TextSendLeaveRequestsAll")
+                    : Localizer.Instance.Format("TextSendJoinRequestsAll", guildName),
                 Localizer.Instance[action == "guild_leave" ? "DialogLeave" : "DialogJoin"],
                 Localizer.Instance["DialogCancel"]))
             return;
@@ -1469,12 +1450,12 @@ public partial class MainWindow : Window
                     if (!Send(account, command))
                         continue;
                     var result = await completion.Task.WaitAsync(TimeSpan.FromSeconds(30));
-                    AddLog($"{account.Name}: {result.Error ?? (result.Success ? Text("alliance action confirmed.", "عملیات اتحاد تأیید شد.") : Text("alliance action failed.", "عملیات اتحاد ناموفق بود."))}",
+                    AddLog($"{account.Name}: {result.Error ?? (result.Success ? Localizer.Instance.Format("TextAllianceActionConfirmedLower") : Localizer.Instance.Format("TextAllianceActionFailedLower"))}",
                         result.Success ? "success" : "error");
                 }
                 catch (TimeoutException)
                 {
-                    AddLog($"{account.Name}: {Text("alliance action result timed out; verify its in-game state before retrying.", "نتیجه عملیات اتحاد نامشخص است؛ پیش از تلاش دوباره وضعیت بازی را بررسی کن.")}", "error");
+                    AddLog($"{account.Name}: {Localizer.Instance.Format("TextAllianceActionResultTimedLower")}", "error");
                 }
                 finally
                 {
@@ -1495,7 +1476,7 @@ public partial class MainWindow : Window
             return;
         var dialog = new OpenFileDialog
         {
-            Title = Text("Select network capture", "انتخاب فایل ضبط شبکه"),
+            Title = Localizer.Instance.Format("TextSelectNetworkCapture"),
             Filter = "Wireshark capture (*.pcap;*.pcapng)|*.pcap;*.pcapng"
         };
         bool capturePicked;
@@ -1505,7 +1486,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            AddLog(Text($"Could not open the file picker: {ex.Message}", $"باز کردن انتخاب‌گر فایل ناموفق بود: {ex.Message}"), "error");
+            AddLog(Localizer.Instance.Format("TextOpenFilePicker", ex.Message), "error");
             return;
         }
 
@@ -1516,14 +1497,13 @@ public partial class MainWindow : Window
                 string.Equals(account.CapturePath, output, StringComparison.OrdinalIgnoreCase) &&
                 (account.IsConnected || account.IsConnecting)))
         {
-            AddLog(Text("Disconnect this account before replacing its JSON file.",
-                "پیش از جایگزینی JSON، اتصال این اکانت را قطع کن."), "warn");
+            AddLog(Localizer.Instance.Format("TextDisconnectAccountReplacingJson"), "warn");
             return;
         }
 
         if (File.Exists(output) && !ConfirmGuarded(
-                Text("Overwrite account JSON", "جایگزینی فایل JSON"),
-                Text($"Overwrite {output}?", $"فایل {output} جایگزین شود؟"),
+                Localizer.Instance.Format("TextOverwriteAccountJson"),
+                Localizer.Instance.Format("TextOverwrite", output),
                 Localizer.Instance["DialogOverwrite"], Localizer.Instance["DialogCancel"]))
             return;
         _buildingCapture = true;
@@ -1532,15 +1512,14 @@ public partial class MainWindow : Window
             EmptyBuildCaptureButton.IsEnabled = false;
         try
         {
-            AddLog(Text("Decoding network capture; token values will not be printed.",
-                "در حال decode ضبط شبکه؛ مقدار توکن چاپ نخواهد شد."));
+            AddLog(Localizer.Instance.Format("TextDecodingNetworkCaptureToken"));
             var path = await Task.Run(() => CaptureExtractor.ExtractToJson(dialog.FileName, output, line => Dispatcher.BeginInvoke(() => AddLog(line))));
             AddAccountFile(path, randomizeDeviceId: true);
-            AddLog(Text($"Created account JSON: {path}", $"فایل JSON اکانت ساخته شد: {path}"), "success");
+            AddLog(Localizer.Instance.Format("TextCreatedAccountJson", path), "success");
         }
         catch (Exception ex)
         {
-            AddLog(Text($"Capture extraction error: {ex.Message}", $"خطای استخراج: {ex.Message}"), "error");
+            AddLog(Localizer.Instance.Format("TextCaptureExtractionError", ex.Message), "error");
         }
         finally
         {
@@ -1553,7 +1532,7 @@ public partial class MainWindow : Window
 
     private void ImportAccount_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog { Title = Text("Add account JSON files", "افزودن فایل‌های JSON اکانت"), Filter = "Account JSON (*.json)|*.json", Multiselect = true };
+        var dialog = new OpenFileDialog { Title = Localizer.Instance.Format("TextAddAccountJsonFiles"), Filter = "Account JSON (*.json)|*.json", Multiselect = true };
         bool picked;
         try
         {
@@ -1561,7 +1540,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            AddLog(Text($"Could not open the file picker: {ex.Message}", $"باز کردن انتخاب‌گر فایل ناموفق بود: {ex.Message}"), "error");
+            AddLog(Localizer.Instance.Format("TextOpenFilePicker", ex.Message), "error");
             return;
         }
 
@@ -1570,7 +1549,7 @@ public partial class MainWindow : Window
         foreach (var path in dialog.FileNames)
         {
             try { AddAccountFile(path, randomizeDeviceId: true); }
-            catch (Exception ex) { AddLog(Text($"Could not add {Path.GetFileName(path)}: {ex.Message}", $"افزودن {Path.GetFileName(path)} ناموفق بود: {ex.Message}"), "error"); }
+            catch (Exception ex) { AddLog(Localizer.Instance.Format("TextCouldNotAdd", Path.GetFileName(path), ex.Message), "error"); }
         }
     }
 
@@ -1582,16 +1561,15 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            AddLog(Text($"Could not open the opcode updater: {ex.Message}",
-                $"باز کردن به‌روزرسانی Opcode ناموفق بود: {ex.Message}"), "error");
+            AddLog(Localizer.Instance.Format("TextOpenOpcodeUpdater", ex.Message), "error");
         }
     }
 
     private void Telegram_Click(object sender, RoutedEventArgs e) =>
-        OpenUrl("https://t.me/DoomsdayFTGroup", Text("Telegram group", "گروه تلگرام"));
+        OpenUrl("https://t.me/DoomsdayFTGroup", Localizer.Instance.Format("TextTelegramGroup"));
 
     private void YouTube_Click(object sender, RoutedEventArgs e) =>
-        OpenUrl("https://www.youtube.com/@DoomsdayFT", Text("YouTube channel", "کانال یوتیوب"));
+        OpenUrl("https://www.youtube.com/@DoomsdayFT", Localizer.Instance.Format("TextYoutubeChannel"));
 
     private void OpenUrl(string url, string name)
     {
@@ -1601,7 +1579,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            AddLog(Text($"Could not open the {name}: {ex.Message}", $"باز کردن {name} ناموفق بود: {ex.Message}"), "error");
+            AddLog(Localizer.Instance.Format("TextCouldNotOpenThe", name, ex.Message), "error");
         }
     }
 
@@ -1755,8 +1733,8 @@ public partial class MainWindow : Window
         ConsoleSummary.Text = _console.Count switch
         {
             0 => string.Empty,
-            1 => Text("1 line", "۱ خط"),
-            _ => Text($"{_console.Count} lines", $"{_console.Count} خط")
+            1 => Localizer.Instance.Format("TextLine"),
+            _ => Localizer.Instance.Format("TextLines", _console.Count)
         };
     }
 
@@ -1778,7 +1756,7 @@ public partial class MainWindow : Window
             var type = typeValue.GetString() ?? string.Empty;
             if (type == "ready")
             {
-                AddLog(Text("Shared backend service ready.", "بک‌اند مشترک آماده است."));
+                AddLog(Localizer.Instance.Format("TextSharedBackendServiceReady"));
                 return;
             }
             var id = message.TryGetProperty("account", out var accountValue) ? accountValue.GetString() : null;
@@ -1948,9 +1926,7 @@ public partial class MainWindow : Window
                     account.BountyMode = bountyState == "unavailable" ? "unavailable" : bountyEnabled ? "on" : "off";
                     if (bountyState == "unavailable")
                     {
-                        AddLog(prefix + Text(
-                            "Bounty OFF for this account (error 14000); it is not retried, the other accounts continue.",
-                            "Bounty برای این اکانت خاموش شد (خطای 14000)؛ دوباره تلاش نمی‌شود و بقیهٔ اکانت‌ها ادامه می‌دهند."),
+                        AddLog(prefix + Localizer.Instance.Format("TextBountyOffAccountError"),
                             "error");
                     }
 
@@ -1964,15 +1940,11 @@ public partial class MainWindow : Window
                     account.SetAutoSpin(spinEnabled, spinState);
                     if (spinState == "insufficient")
                     {
-                        AddLog(prefix + Text(
-                            "Bounty wheel stopped: not enough Bounty Tickets for one spin (100).",
-                            "گردونه متوقف شد: Bounty Ticket کافی برای یک دور (۱۰۰) نیست."), "error");
+                        AddLog(prefix + Localizer.Instance.Format("TextBountyWheelStoppedEnough"), "error");
                     }
                     else if (spinState == "error")
                     {
-                        AddLog(prefix + Text(
-                            $"Bounty wheel stopped after the game server error {ReadNumber(message, "error_code")}.",
-                            $"گردونه پس از خطای {ReadNumber(message, "error_code")} سرور بازی متوقف شد."), "error");
+                        AddLog(prefix + Localizer.Instance.Format("TextBountyWheelStoppedAfter", ReadNumber(message, "error_code")), "error");
                     }
 
                     break;
@@ -1989,15 +1961,11 @@ public partial class MainWindow : Window
                                      useOk.ValueKind == JsonValueKind.True;
                     if (useSuccess)
                     {
-                        AddLog(prefix + Text(
-                            $"Bag use accepted: {itemName}.",
-                            $"استفاده از کیف تأیید شد: {itemName}."), "success");
+                        AddLog(prefix + Localizer.Instance.Format("TextBagUseAcceptedCount", itemName), "success");
                     }
                     else
                     {
-                        AddLog(prefix + Text(
-                            $"Bag use refused for {itemName} (error {ReadNumber(message, "error_code")}): {ReadString(message, "message")}.",
-                            $"استفاده از کیف برای {itemName} رد شد (خطای {ReadNumber(message, "error_code")}): {ReadString(message, "message")}."), "error");
+                        AddLog(prefix + Localizer.Instance.Format("TextBagUseRefusedError", itemName, ReadNumber(message, "error_code"), ReadString(message, "message")), "error");
                     }
 
                     break;
@@ -2426,7 +2394,7 @@ public partial class MainWindow : Window
                     AddLog(prefix + (ReadString(message, "message") ?? string.Empty), ReadString(message, "level") ?? "info");
                     return; // a log line changes nothing on the cards
                 case "notice":
-                    AddLog(prefix + Text("Received an update from the game server.", "به‌روزرسانی از سرور بازی دریافت شد."));
+                    AddLog(prefix + Localizer.Instance.Format("TextReceivedServerUpdate"));
                     return;
             }
             RefreshUi();
@@ -2435,8 +2403,7 @@ public partial class MainWindow : Window
           {
             try
             {
-                AddLog(Text($"Ignored a malformed backend event: {exception.Message}",
-                    $"یک رویداد نامعتبر از بک‌اند نادیده گرفته شد: {exception.Message}"), "error");
+                AddLog(Localizer.Instance.Format("TextIgnoredMalformedBackendEvent", exception.Message), "error");
             }
             catch (Exception)
             {
@@ -2469,10 +2436,8 @@ public partial class MainWindow : Window
             }
 
             AddLog(sent == 0
-                ? Text("Start AutoFarm on; no connected account has a saved army list yet — ready accounts start automatically when they connect.",
-                    "شروع فارم خودکار روشن؛ هنوز هیچ اکانت متصلی لیست ارتش ذخیره‌شده ندارد — اکانت‌های آماده پس از اتصال خودکار شروع می‌شوند.")
-                : Text($"Auto Farm started on {sent} connected account(s) with a saved army list.",
-                    $"فارم خودکار روی {sent} اکانت متصل با لیست ارتش ذخیره‌شده شروع شد."),
+                ? Localizer.Instance.Format("TextStartAutoFarmOnNoArmy")
+                : Localizer.Instance.Format("TextAutoFarmStartedConnected", sent),
                 sent == 0 ? "warn" : "info");
         }
         else
@@ -2480,8 +2445,7 @@ public partial class MainWindow : Window
             foreach (var account in _accounts.Where(a => a.IsConnected && a.FarmRunning))
                 SaveFarmPlan(account);
 
-            AddLog(Text("Auto Farm off; running farms were stopped.",
-                "فارم خودکار خاموش شد؛ فارم‌های در حال اجرا متوقف شدند."), "info");
+            AddLog(Localizer.Instance.Format("TextAutoFarmOffRunningLower"), "info");
         }
 
         RefreshUi();

@@ -13,7 +13,7 @@ public partial class NewAccountDialog : Window
     public NewAccountDialog()
     {
         InitializeComponent();
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         WindowDrag.Attach(this);

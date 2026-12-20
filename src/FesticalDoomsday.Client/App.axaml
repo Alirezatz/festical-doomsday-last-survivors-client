@@ -264,16 +264,17 @@
             <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Padding" Value="8,5" />
         </Style>
-        <Style Selector="Button.language">
+        <!-- Language picker: sits flat inside its bordered pill. -->
+        <Style Selector="ComboBox.language">
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
             <Setter Property="BorderBrush" Value="Transparent" />
-            <Setter Property="Padding" Value="11,6" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="8,4" />
             <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
-        <Style Selector="Button.language.active">
-            <Setter Property="Background" Value="{StaticResource AccentLightBrush}" />
-            <Setter Property="Foreground" Value="{StaticResource AccentLightTextBrush}" />
+        <Style Selector="ComboBox.language:pointerover /template/ Border#Background">
+            <Setter Property="Background" Value="{StaticResource SurfaceHoverBrush}" />
         </Style>
 
         <Style Selector="Button:pointerover /template/ Border#Chrome">

@@ -70,7 +70,7 @@ public partial class TransportWindow : Window
         InitializeComponent();
         if (account is not null)
             DataContext = account;
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         Localizer.Instance.LanguageChanged += LanguageChanged;
@@ -95,7 +95,7 @@ public partial class TransportWindow : Window
 
     private void LanguageChanged(object? sender, EventArgs e)
     {
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         NoBuildingDetail.Text = Localizer.Instance["TransportNoBuildingHelp"];

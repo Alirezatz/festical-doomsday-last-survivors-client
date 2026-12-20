@@ -16,7 +16,7 @@ public partial class InputDialog : Window
     public InputDialog()
     {
         InitializeComponent();
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         WindowDrag.Attach(this);
@@ -83,9 +83,7 @@ public partial class InputDialog : Window
             if (_validationMessage is not null)
                 SetValidationError(_validationMessage(value));
             else
-                SetValidationError(Localizer.Instance.IsPersian
-                    ? "ورودی معتبر نیست."
-                    : "Invalid input.");
+                SetValidationError(Localizer.Instance["TextInvalidInput"]);
         }
     }
 

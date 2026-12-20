@@ -104,6 +104,11 @@
                       LogicalName="FesticalDoomsday.Client.Assets.trading_post_levels.json" />
     <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\bounty_catalog.json"
                       LogicalName="FesticalDoomsday.Client.Assets.bounty_catalog.json" />
+
+    <!-- One UI language per file; Localizer lists them by this prefix, so a new
+         language is a new Assets/Locales/<code>.json and nothing else. -->
+    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\Locales\*.json"
+                      LogicalName="FesticalDoomsday.Client.Assets.Locales.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- Catalog extraction from the game bundles runs in-process with

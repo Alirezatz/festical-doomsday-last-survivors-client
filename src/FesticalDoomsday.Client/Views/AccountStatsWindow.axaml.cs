@@ -34,7 +34,7 @@ public partial class AccountStatsWindow : Window
         InitializeComponent();
         if (account is not null)
             DataContext = account;
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         Localizer.Instance.LanguageChanged += LanguageChanged;
@@ -67,7 +67,7 @@ public partial class AccountStatsWindow : Window
 
     private void LanguageChanged(object? sender, EventArgs e)
     {
-        FlowDirection = Localizer.Instance.IsPersian
+        FlowDirection = Localizer.Instance.IsRightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
         Rebuild();

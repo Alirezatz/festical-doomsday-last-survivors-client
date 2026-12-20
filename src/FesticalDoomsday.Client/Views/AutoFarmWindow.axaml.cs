@@ -69,8 +69,8 @@ public partial class AutoFarmWindow : Window
         SnapshotInitialPlan();
         if (account is not null)
             DataContext = account;
-        var persian = Localizer.Instance.IsPersian;
-        ApplyFlowDirection(persian);
+        var rightToLeft = Localizer.Instance.IsRightToLeft;
+        ApplyFlowDirection(rightToLeft);
         // The cards' vertical scrollbar overlays the trailing edge of its
         // viewport (right side in LTR, left in RTL): inset the cards so the
         // header buttons are never covered by it.
@@ -79,7 +79,7 @@ public partial class AutoFarmWindow : Window
 
         _languageHandler = (_, _) =>
         {
-            ApplyFlowDirection(Localizer.Instance.IsPersian);
+            ApplyFlowDirection(Localizer.Instance.IsRightToLeft);
             RefreshTexts();
         };
         Localizer.Instance.LanguageChanged += _languageHandler;
@@ -1434,12 +1434,12 @@ public partial class AutoFarmWindow : Window
         BuildRosterList();
     }
 
-    private void ApplyFlowDirection(bool persian)
+    private void ApplyFlowDirection(bool rightToLeft)
     {
-        FlowDirection = persian
+        FlowDirection = rightToLeft
             ? FlowDirection.RightToLeft
             : FlowDirection.LeftToRight;
-        CardsHost.Margin = persian
+        CardsHost.Margin = rightToLeft
             ? new Thickness(14, 0, 0, 0)
             : new Thickness(0, 0, 14, 0);
     }

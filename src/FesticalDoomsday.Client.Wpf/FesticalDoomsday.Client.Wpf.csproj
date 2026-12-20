@@ -28,6 +28,9 @@
               Link="Assets\%(Filename)%(Extension)" />
     <Resource Include="..\FesticalDoomsday.Client\Assets\ICON.ico"
               Link="Assets\ICON.ico" />
+    <!-- Language picker flags; the same images the Avalonia window shows. -->
+    <Resource Include="..\FesticalDoomsday.Client\Assets\Flags\*.png"
+              Link="Flags\%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

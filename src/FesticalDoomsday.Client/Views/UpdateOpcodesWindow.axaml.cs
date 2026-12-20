@@ -73,7 +73,7 @@ public partial class UpdateOpcodesWindow : Window
             if (_busy)
             {
                 // Never trap the user in a modal dialog: explain, don't swallow.
-                StatusText.Text = Text("Cancelling the update first…", "ابتدا به‌روزرسانی را لغو کن…");
+                StatusText.Text = Localizer.Instance.Format("TextCancellingUpdateFirst");
                 args.Cancel = true;
                 return;
             }
@@ -103,10 +103,10 @@ public partial class UpdateOpcodesWindow : Window
         {
             confirmed = await Dialogs.ConfirmAsync(
                 this,
-                Text("Il2CppDumper not found", "Il2CppDumper پیدا نشد"),
+                Localizer.Instance.Format("TextIl2CppDumperNotFound"),
                 message,
-                Text("Download", "دانلود"),
-                Text("Cancel", "انصراف"));
+                Localizer.Instance.Format("TextDownload"),
+                Localizer.Instance.Format("DialogCancel"));
         });
         cancellationToken.ThrowIfCancellationRequested();
         return confirmed;
@@ -116,22 +116,20 @@ public partial class UpdateOpcodesWindow : Window
 
     private void ApplyLanguage()
     {
-        Title = Text("Update Client", "به‌روزرسانی کلاینت");
+        Title = Localizer.Instance.Format("UpdateOpcodes");
         DialogHeading.Text = Title;
-        DialogDescription.Text = Text(
-            "Compare this game client with the opcode table. The selected game folder is read-only.",
-            "نسخهٔ بازی را با جدول کدهای پیام مقایسه کن. پوشهٔ بازی فقط خواندنی است.");
-        GamePathLabel.Text = Text("Game client folder", "پوشهٔ کلاینت بازی");
-        BrowseGameButton.Content = Text("Browse…", "انتخاب پوشه…");
-        DetectedVersionLabel.Text = Text("Game version", "نسخهٔ بازی");
-        CurrentVersionLabel.Text = Text("Client data version", "نسخهٔ داده‌های کلاینت");
-        ChangesLabel.Text = Text("Show changed opcodes", "نمایش کدهای پیام تغییر‌یافته");
-        CancelButton.Content = _restartRequired ? Text("Close", "بستن") : Text("Cancel", "لغو");
+        DialogDescription.Text = Localizer.Instance.Format("TextUpdateClientDescription");
+        GamePathLabel.Text = Localizer.Instance.Format("TextGameClientFolder");
+        BrowseGameButton.Content = Localizer.Instance.Format("TextBrowse");
+        DetectedVersionLabel.Text = Localizer.Instance.Format("TextGameVersion");
+        CurrentVersionLabel.Text = Localizer.Instance.Format("TextClientDataVersion");
+        ChangesLabel.Text = Localizer.Instance.Format("TextShowChangedOpcodes");
+        CancelButton.Content = _restartRequired ? Localizer.Instance.Format("CloseWindow") : Localizer.Instance.Format("DialogCancel");
         UpdateButton.Content = _restartRequired
-            ? Text("Restart required", "نیاز به راه‌اندازی مجدد")
-            : _busy ? Text("Updating…", "در حال به‌روزرسانی…") : Text("Update", "به‌روزرسانی");
+            ? Localizer.Instance.Format("TextRestartRequired")
+            : _busy ? Localizer.Instance.Format("TextUpdating") : Localizer.Instance.Format("TextUpdate");
         if (string.IsNullOrEmpty(StatusText.Text))
-            StatusText.Text = Text("Choose the original game client folder.", "پوشهٔ اصلی کلاینت بازی را انتخاب کن.");
+            StatusText.Text = Localizer.Instance.Format("TextChooseOriginalGameClient");
     }
 
     private async void BrowseGame_Click(object? sender, RoutedEventArgs e)
@@ -140,7 +138,7 @@ public partial class UpdateOpcodesWindow : Window
         {
             var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
-                Title = Text("Select game client folder", "انتخاب پوشهٔ کلاینت بازی"),
+                Title = Localizer.Instance.Format("TextSelectGameClientFolder"),
                 AllowMultiple = false
             });
             if (folders.Count == 0)
@@ -154,9 +152,7 @@ public partial class UpdateOpcodesWindow : Window
         }
         catch (Exception exception)
         {
-            ShowError(Text(
-                $"The folder picker failed ({exception.GetType().Name}).",
-                $"انتخاب پوشه ناموفق بود ({exception.GetType().Name})."));
+            ShowError(Localizer.Instance.Format("TextFolderPickerFailed", exception.GetType().Name));
         }
     }
 
@@ -180,7 +176,7 @@ public partial class UpdateOpcodesWindow : Window
         Volatile.Write(ref _progressClosed, 0);
         _cancellation = new CancellationTokenSource();
         SetBusy(true);
-        StatusText.Text = Text("Validating game client folder…", "در حال بررسی پوشهٔ کلاینت بازی…");
+        StatusText.Text = Localizer.Instance.Format("TextValidatingGameClientFolder");
 
         try
         {
@@ -200,15 +196,13 @@ public partial class UpdateOpcodesWindow : Window
         catch (OperationCanceledException)
         {
             Volatile.Write(ref _progressClosed, 1);
-            StatusText.Text = Text("Update cancelled.", "به‌روزرسانی لغو شد.");
+            StatusText.Text = Localizer.Instance.Format("TextUpdateCancelled");
         }
         catch (Exception exception)
         {
             Volatile.Write(ref _progressClosed, 1);
-            StatusText.Text = Text("Update failed.", "به‌روزرسانی ناموفق بود.");
-            ShowError(Text(
-                $"Unexpected update error ({exception.GetType().Name}).",
-                $"خطای غیرمنتظره در به‌روزرسانی ({exception.GetType().Name})."));
+            StatusText.Text = Localizer.Instance.Format("TextUpdateFailed");
+            ShowError(Localizer.Instance.Format("TextUnexpectedUpdateError", exception.GetType().Name));
         }
         finally
         {
@@ -226,7 +220,7 @@ public partial class UpdateOpcodesWindow : Window
         {
             if (_currentStage != OpcodeUpdateStage.Writing)
             {
-                StatusText.Text = Text("Cancelling…", "در حال لغو…");
+                StatusText.Text = Localizer.Instance.Format("TextCancelling");
                 _cancellation?.Cancel();
             }
 
@@ -286,7 +280,7 @@ public partial class UpdateOpcodesWindow : Window
 
     private void ShowError(string? message)
     {
-        ErrorText.Text = message ?? Text("No additional details are available.", "جزئیات بیشتری در دسترس نیست.");
+        ErrorText.Text = message ?? Localizer.Instance.Format("TextNoAdditionalDetails");
         ErrorText.IsVisible = true;
     }
 
@@ -325,15 +319,11 @@ public partial class UpdateOpcodesWindow : Window
         switch (result.Status)
         {
             case OpcodeUpdateStatus.UpToDate:
-                StatusText.Text = Text(
-                    $"Already up to date (game {FormatClientVersion(result.Client?.Version ?? "unknown")})",
-                    $"به‌روز است (بازی {FormatClientVersion(result.Client?.Version ?? "نامشخص")})");
+                StatusText.Text = Localizer.Instance.Format("TextUpToDateGame", FormatClientVersion(result.Client?.Version ?? Localizer.Instance["UnknownValue"]));
                 break;
             case OpcodeUpdateStatus.Updated:
                 _restartRequired = true;
-                StatusText.Text = Text(
-                    $"Update completed successfully. Restart the app to load the updated data. {result.Added} added, {result.Removed} removed, {result.Renamed} renamed; protocol layout ({result.LayoutMessageCount} messages) refreshed.",
-                    $"به‌روزرسانی با موفقیت انجام شد. برای بارگذاری داده‌های جدید، برنامه را ببند و دوباره اجرا کن. {result.Added} مورد افزوده، {result.Removed} مورد حذف و {result.Renamed} مورد تغییر نام یافت؛ ساختار پروتکل ({result.LayoutMessageCount} پیام) تازه شد.");
+                StatusText.Text = Localizer.Instance.Format("TextUpdateCompletedSuccessfullyRestart", result.Added, result.Removed, result.Renamed, result.LayoutMessageCount);
                 StatusText.Foreground = this.FindResource("AccentLightTextBrush") as IBrush;
                 StatusText.FontWeight = FontWeight.SemiBold;
                 UpdateButton.IsEnabled = false;
@@ -344,24 +334,24 @@ public partial class UpdateOpcodesWindow : Window
                 ShowChanges(result.Changes);
                 break;
             case OpcodeUpdateStatus.ExtractionNotImplemented:
-                StatusText.Text = Text("Extraction not implemented yet.", "استخراج هنوز پیاده‌سازی نشده است.");
+                StatusText.Text = Localizer.Instance.Format("TextExtractionNotImplemented");
                 ShowError(result.Error?.Message);
                 break;
             case OpcodeUpdateStatus.OutOfDate:
-                StatusText.Text = Text("The opcode table is out of date.", "جدول کدهای پیام قدیمی است.");
+                StatusText.Text = Localizer.Instance.Format("TextOpcodeTableOutOfDate");
                 ShowError(result.Error?.Message);
                 break;
             case OpcodeUpdateStatus.Cancelled:
-                StatusText.Text = Text("Update cancelled.", "به‌روزرسانی لغو شد.");
+                StatusText.Text = Localizer.Instance.Format("TextUpdateCancelled");
                 break;
             case OpcodeUpdateStatus.Preview:
-                StatusText.Text = Text("Dry run complete; no files were written.", "پیش‌نمایش تمام شد؛ فایلی نوشته نشد.");
+                StatusText.Text = Localizer.Instance.Format("TextDryRunCompleteFiles");
                 if (!string.IsNullOrWhiteSpace(result.GpcLoginRefresh))
                     StatusText.Text += " " + result.GpcLoginRefresh;
                 ShowChanges(result.Changes);
                 break;
             default:
-                StatusText.Text = Text("Update failed.", "به‌روزرسانی ناموفق بود.");
+                StatusText.Text = Localizer.Instance.Format("TextUpdateFailed");
                 ShowError(result.Error?.Message);
                 break;
         }
@@ -371,10 +361,7 @@ public partial class UpdateOpcodesWindow : Window
 
     private string FormatClientVersion(string version) =>
         version.StartsWith("fingerprint:", StringComparison.Ordinal)
-            ? Text($"fingerprint {version["fingerprint:".Length..]}",
-                $"اثر انگشت {version["fingerprint:".Length..]}")
+            ? Localizer.Instance.Format("TextFingerprint", version["fingerprint:".Length..])
             : $"v{version}";
 
-    private static string Text(string english, string persian) =>
-        Localizer.Instance.IsPersian ? persian : english;
 }

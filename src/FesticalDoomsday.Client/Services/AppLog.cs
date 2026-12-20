@@ -59,8 +59,8 @@ public static class AppLog
         _ => level != "debug"
     };
 
-    /// <summary>The persisted UI language from settings.json, if one was saved.</summary>
-    public static bool? PersistedPersian { get; private set; }
+    /// <summary>The persisted UI language code from settings.json ("fa", "en", "ar"…), if one was saved.</summary>
+    public static string? PersistedLanguage { get; private set; }
 
     private static int _giftCollectEnabled;
 
@@ -130,11 +130,14 @@ public static class AppLog
                 if (settings["ui_language"] is JsonValue language &&
                     language.TryGetValue<string>(out var languageText))
                 {
-                    PersistedPersian = languageText.Trim().ToLowerInvariant() is "fa" or "persian" or "true"
-                        ? true
-                        : languageText.Trim().ToLowerInvariant() is "en" or "english" or "false"
-                            ? false
-                            : null;
+                    // Older builds wrote "true"/"false" for the two-language UI.
+                    PersistedLanguage = languageText.Trim().ToLowerInvariant() switch
+                    {
+                        "persian" or "true" => "fa",
+                        "english" or "false" => "en",
+                        var code when code.Length > 0 => code,
+                        _ => null
+                    };
                 }
             }
             catch (Exception)
@@ -229,9 +232,10 @@ public static class AppLog
         }
     }
 
-    public static void SaveLanguage(bool persian)
+    /// <summary>Stores the picked UI language code so the next run starts in it.</summary>
+    public static void SaveLanguage(string code)
     {
-        PersistedPersian = persian;
+        PersistedLanguage = code;
         lock (SettingsLock)
         {
             if (_settingsPath is null)
@@ -241,7 +245,7 @@ public static class AppLog
                 var settings = ReadSettingsForWriteLocked();
                 if (settings is null)
                     return;
-                settings["ui_language"] = persian ? "fa" : "en";
+                settings["ui_language"] = code;
                 WriteSettingsLocked(settings);
             }
             catch (Exception)

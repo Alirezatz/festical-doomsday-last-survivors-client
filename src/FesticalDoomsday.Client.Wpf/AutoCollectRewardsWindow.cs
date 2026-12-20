@@ -87,8 +87,8 @@ public sealed class AutoCollectRewardsWindow : Window
 
     private void ApplyLanguage()
     {
-        var persian = Localizer.Instance.IsPersian;
-        FlowDirection = persian ? System.Windows.FlowDirection.RightToLeft : System.Windows.FlowDirection.LeftToRight;
+        var rightToLeft = Localizer.Instance.IsRightToLeft;
+        FlowDirection = rightToLeft ? System.Windows.FlowDirection.RightToLeft : System.Windows.FlowDirection.LeftToRight;
         Title = Text("AutoCollectRewards");
         _heading.Text = Title;
         _description.Text = Text("AutoCollectRewardsTip");
