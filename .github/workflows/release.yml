@@ -50,7 +50,7 @@ jobs:
             cli_archive: FesticalDoomsdayClient.Cli-linux-x64.7z
             server_archive: FesticalDoomsdayServer-linux-x64.7z
           - name: macOS arm64
-            os: macos-latest
+            os: macos-15
             rid: osx-arm64
             folder: macos-arm64
             archive: FesticalDoomsdayClient-macos-arm64.7z
