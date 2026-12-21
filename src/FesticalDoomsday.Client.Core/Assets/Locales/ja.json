@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "マルチアカウント管理",
-    "WindowTitle": "Festical Doomsday Last Survivors クライアント · v4.3.0",
+    "WindowTitle": "Festical Doomsday Last Survivors クライアント · v4.4.0",
     "HeaderSubtitle": "すべてのアカウントを1つのウィンドウで: 共有バックエンドと共有コンソールを1つずつ。",
-    "Version": "v4.3.0",
-    "VersionTip": "Festical Doomsday Last Survivors クライアント バージョン 4.3.0",
+    "Version": "v4.4.0",
+    "VersionTip": "Festical Doomsday Last Survivors クライアント バージョン 4.4.0",
     "SectionSetupDescription": "アカウントのJSONファイルを追加し、接続して同盟アクションを実行するか、カスタムサーバーを指定します。",
     "BuildCapture": "キャプチャから作成",
     "ImportAccounts": "JSONファイルを追加",

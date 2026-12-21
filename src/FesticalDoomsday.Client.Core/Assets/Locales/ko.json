@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "멀티 계정 관리자",
-    "WindowTitle": "Festical Doomsday Last Survivors 클라이언트 · v4.3.0",
+    "WindowTitle": "Festical Doomsday Last Survivors 클라이언트 · v4.4.0",
     "HeaderSubtitle": "모든 계정을 한 창에서: 공유 백엔드 하나, 공유 콘솔 하나.",
-    "Version": "v4.3.0",
-    "VersionTip": "Festical Doomsday Last Survivors 클라이언트 버전 4.3.0",
+    "Version": "v4.4.0",
+    "VersionTip": "Festical Doomsday Last Survivors 클라이언트 버전 4.4.0",
     "SectionSetupDescription": "계정 JSON 파일을 추가한 뒤 연결하고, 연합 작업을 실행하거나 사용자 지정 서버를 지정하세요.",
     "BuildCapture": "캡처에서 만들기",
     "ImportAccounts": "JSON 파일 추가",

@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "多账号管理器",
-    "WindowTitle": "Festical Doomsday Last Survivors 客户端 · v4.3.0",
+    "WindowTitle": "Festical Doomsday Last Survivors 客户端 · v4.4.0",
     "HeaderSubtitle": "所有账号共用一个窗口：一个共享后端，一个共享控制台。",
-    "Version": "v4.3.0",
-    "VersionTip": "Festical Doomsday Last Survivors 客户端 4.3.0 版",
+    "Version": "v4.4.0",
+    "VersionTip": "Festical Doomsday Last Survivors 客户端 4.4.0 版",
     "SectionSetupDescription": "添加账号 JSON 文件，然后连接它们、执行联盟操作，或让它们指向自定义服务器。",
     "BuildCapture": "从抓包创建",
     "ImportAccounts": "添加 JSON 文件",

@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\src\FesticalDoomsday.Client.Core\FesticalDoomsday.Client.Core.csproj" />
     <ProjectReference Include="..\..\src\FesticalDoomsday.Client\FesticalDoomsday.Client.csproj" />
     <ProjectReference Include="..\..\src\FesticalDoomsday.Client.Wpf\FesticalDoomsday.Client.Wpf.csproj" />
+    <ProjectReference Include="..\..\src\FesticalDoomsday.Server\FesticalDoomsday.Server.csproj" />
   </ItemGroup>
 
   <ItemGroup>

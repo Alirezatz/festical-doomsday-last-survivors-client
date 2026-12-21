@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CoreIntegrationExample</AssemblyName>
+    <RootNamespace>CoreIntegrationExample</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="FesticalDoomsday.Client.Core">
+      <HintPath>..\lib\net10.0\FesticalDoomsday.Client.Core.dll</HintPath>
+    </Reference>
+    <PackageReference Include="AssetsTools.NET" Version="3.0.6" />
+  </ItemGroup>
+
+</Project>

@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "Менеджер нескольких аккаунтов",
-    "WindowTitle": "Клиент Festical Doomsday Last Survivors · v4.3.0",
+    "WindowTitle": "Клиент Festical Doomsday Last Survivors · v4.4.0",
     "HeaderSubtitle": "Одно окно для всех аккаунтов: общий бэкенд и общая консоль.",
-    "Version": "v4.3.0",
-    "VersionTip": "Клиент Festical Doomsday Last Survivors версии 4.3.0",
+    "Version": "v4.4.0",
+    "VersionTip": "Клиент Festical Doomsday Last Survivors версии 4.4.0",
     "SectionSetupDescription": "Добавьте JSON-файлы аккаунтов, затем подключайте их, выполняйте действия альянса или укажите собственный сервер.",
     "BuildCapture": "Создать из захвата",
     "ImportAccounts": "Добавить JSON-файлы",

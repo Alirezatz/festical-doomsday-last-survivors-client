@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "Çoklu hesap yöneticisi",
-    "WindowTitle": "Festical Doomsday Last Survivors İstemcisi · v4.3.0",
+    "WindowTitle": "Festical Doomsday Last Survivors İstemcisi · v4.4.0",
     "HeaderSubtitle": "Tüm hesaplar tek pencerede: ortak bir arka uç, ortak bir konsol.",
-    "Version": "v4.3.0",
-    "VersionTip": "Festical Doomsday Last Survivors İstemcisi sürüm 4.3.0",
+    "Version": "v4.4.0",
+    "VersionTip": "Festical Doomsday Last Survivors İstemcisi sürüm 4.4.0",
     "SectionSetupDescription": "Hesap JSON dosyalarını ekle, sonra bağla, ittifak işlemlerini çalıştır ya da özel bir sunucuya yönlendir.",
     "BuildCapture": "Kayıttan oluştur",
     "ImportAccounts": "JSON dosyası ekle",

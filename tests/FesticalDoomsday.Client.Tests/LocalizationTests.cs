@@ -193,13 +193,23 @@ public class LocalizationTests
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null &&
                !Directory.Exists(Path.Combine(directory.FullName, "Assets", "Locales")) &&
-               !Directory.Exists(Path.Combine(directory.FullName, "src", "FesticalDoomsday.Client", "Assets", "Locales")))
+               !Directory.Exists(Path.Combine(directory.FullName, "src", "FesticalDoomsday.Client.Core", "Assets", "Locales")))
             directory = directory.Parent;
         Assert.NotNull(directory);
         var assets = Path.Combine(directory!.FullName, "Assets");
         return Directory.Exists(Path.Combine(assets, "Locales"))
             ? assets
-            : Path.Combine(directory.FullName, "src", "FesticalDoomsday.Client", "Assets");
+            : Path.Combine(directory.FullName, "src", "FesticalDoomsday.Client.Core", "Assets");
+    }
+
+    internal static string ClientAssetsDirectory()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null &&
+               !Directory.Exists(Path.Combine(directory.FullName, "src", "FesticalDoomsday.Client", "Assets", "Flags")))
+            directory = directory.Parent;
+        Assert.NotNull(directory);
+        return Path.Combine(directory!.FullName, "src", "FesticalDoomsday.Client", "Assets");
     }
 
     internal static Dictionary<string, string> ReadTexts(string path)
@@ -272,7 +282,7 @@ public class LocalizationTests
         Assert.All(languages.Where(language => language.Code is not ("fa" or "ar")),
             language => Assert.False(language.IsRightToLeft));
 
-        var flags = Path.Combine(AssetsDirectory(), "Flags");
+        var flags = Path.Combine(ClientAssetsDirectory(), "Flags");
         var missing = languages.Where(language => !File.Exists(Path.Combine(flags, language.Flag + ".png")))
             .Select(language => language.Code);
         Assert.Empty(missing);

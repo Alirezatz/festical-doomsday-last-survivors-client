@@ -241,10 +241,10 @@ internal sealed class GameClient : IDisposable
                 var left = deadline - Monotonic.Now;
                 if (left <= 0)
                     throw new TimeoutException("no frame received in time");
-                socket.ReceiveTimeout = (int)Math.Clamp(left * 1000.0, 1.0, int.MaxValue);
                 int read;
                 try
                 {
+                    socket.ReceiveTimeout = (int)Math.Clamp(left * 1000.0, 1.0, int.MaxValue);
                     read = socket.Receive(_recvBuffer, SocketFlags.None);
                 }
                 catch (SocketException exception) when (exception.SocketErrorCode is SocketError.TimedOut
@@ -252,13 +252,13 @@ internal sealed class GameClient : IDisposable
                 {
                     throw new TimeoutException("no frame received in time");
                 }
-                catch (Exception exception) when (exception is ObjectDisposedException ||
-                    (exception is SocketException && _socket is null))
+                catch (Exception exception) when (exception is SocketException or ObjectDisposedException)
                 {
                     // Close()/Dispose() from another thread while Receive is
-                    // blocked: surface this as the documented closed-connection
-                    // error (which KeepAlive and the reader loop already catch)
-                    // instead of leaking a raw Socket/ObjectDisposed exception.
+                    // blocked, or a reset by the remote peer: surface this as
+                    // the documented closed-connection error (which KeepAlive
+                    // and the reader loop already catch) instead of leaking a
+                    // raw Socket/ObjectDisposed exception.
                     throw new ServerClosedException("server closed the connection");
                 }
 

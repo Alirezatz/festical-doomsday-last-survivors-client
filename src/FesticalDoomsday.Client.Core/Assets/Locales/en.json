@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "Multi-account manager",
-    "WindowTitle": "Festical Doomsday Last Survivors Client · v4.3.0",
+    "WindowTitle": "Festical Doomsday Last Survivors Client · v4.4.0",
     "HeaderSubtitle": "One window for every account: one shared backend, one shared console.",
-    "Version": "v4.3.0",
-    "VersionTip": "Festical Doomsday Last Survivors Client version 4.3.0",
+    "Version": "v4.4.0",
+    "VersionTip": "Festical Doomsday Last Survivors Client version 4.4.0",
     "SectionSetupDescription": "Add account JSON files, then connect them, run alliance actions or point them at a custom server.",
     "BuildCapture": "Build from capture",
     "ImportAccounts": "Add JSON files",

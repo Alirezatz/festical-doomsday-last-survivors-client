@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "مدير حسابات متعددة",
-    "WindowTitle": "عميل Festical Doomsday Last Survivors · v4.3.0",
+    "WindowTitle": "عميل Festical Doomsday Last Survivors · v4.4.0",
     "HeaderSubtitle": "نافذة واحدة لكل الحسابات: خلفية مشتركة واحدة ووحدة تحكم مشتركة واحدة.",
-    "Version": "v4.3.0",
-    "VersionTip": "إصدار 4.3.0 من عميل Festical Doomsday Last Survivors",
+    "Version": "v4.4.0",
+    "VersionTip": "إصدار 4.4.0 من عميل Festical Doomsday Last Survivors",
     "SectionSetupDescription": "أضف ملفات JSON للحسابات ثم اتصل بها، أو نفّذ عمليات التحالف، أو وجّهها إلى خادم مخصص.",
     "BuildCapture": "الإنشاء من التقاط",
     "ImportAccounts": "إضافة ملفات JSON",

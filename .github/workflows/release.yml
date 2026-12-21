@@ -41,24 +41,28 @@ jobs:
             folder: windows-x64
             archive: FesticalDoomsdayClient-windows-x64.7z
             cli_archive: FesticalDoomsdayClient.Cli-windows-x64.7z
+            server_archive: FesticalDoomsdayServer-windows-x64.7z
           - name: Linux x64
             os: ubuntu-latest
             rid: linux-x64
             folder: linux-x64
             archive: FesticalDoomsdayClient-linux-x64.7z
             cli_archive: FesticalDoomsdayClient.Cli-linux-x64.7z
+            server_archive: FesticalDoomsdayServer-linux-x64.7z
           - name: macOS arm64
             os: macos-latest
             rid: osx-arm64
             folder: macos-arm64
             archive: FesticalDoomsdayClient-macos-arm64.7z
             cli_archive: FesticalDoomsdayClient.Cli-macos-arm64.7z
+            server_archive: FesticalDoomsdayServer-macos-arm64.7z
           - name: macOS x64
             os: macos-15-intel
             rid: osx-x64
             folder: macos-x64
             archive: FesticalDoomsdayClient-macos-x64.7z
             cli_archive: FesticalDoomsdayClient.Cli-macos-x64.7z
+            server_archive: FesticalDoomsdayServer-macos-x64.7z
 
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +95,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          src="src/FesticalDoomsday.Client/App Data/Il2CppDumper"
+          src="src/FesticalDoomsday.Client.Core/App Data/Il2CppDumper"
           dst="artifacts/${{ matrix.folder }}/App Data/Il2CppDumper"
           mkdir -p "$dst"
           cp -R "$src"/. "$dst"/
@@ -114,12 +118,38 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          src="src/FesticalDoomsday.Client/App Data/Il2CppDumper"
+          src="src/FesticalDoomsday.Client.Core/App Data/Il2CppDumper"
           dst="artifacts/${{ matrix.folder }}-cli/App Data/Il2CppDumper"
           mkdir -p "$dst"
           cp -R "$src"/. "$dst"/
           test -f "$dst/Il2CppDumper.exe"
           test -f "$dst/Il2CppDumper.dll"
+
+      - name: Publish API Server (self contained, single file)
+        run: >
+          dotnet publish src/FesticalDoomsday.Server/FesticalDoomsday.Server.csproj
+          --configuration Release
+          --runtime ${{ matrix.rid }}
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none
+          -p:PublishTrimmed=false
+          --output artifacts/${{ matrix.folder }}-server
+
+      - name: Bundle Il2CppDumper and check default setting next to the Server
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="src/FesticalDoomsday.Client.Core/App Data/Il2CppDumper"
+          dst="artifacts/${{ matrix.folder }}-server/App Data/Il2CppDumper"
+          mkdir -p "$dst"
+          cp -R "$src"/. "$dst"/
+          test -f "$dst/Il2CppDumper.exe"
+          test -f "$dst/Il2CppDumper.dll"
+          test -f "artifacts/${{ matrix.folder }}-server/setting.json"
+          grep -q '"Host": "127.0.0.1"' "artifacts/${{ matrix.folder }}-server/setting.json"
+          test -n "$(find artifacts/${{ matrix.folder }}-server -maxdepth 1 -type f -name 'FesticalDoomsday.Server*' | head -n1)"
 
       - name: Package
         shell: bash
@@ -128,9 +158,11 @@ jobs:
           SEVENZIP="$(command -v 7z || command -v 7zz)"
           APP_BINARY="FesticalDoomsdayClient"
           CLI_BINARY="FesticalDoomsdayClient.Cli"
+          SERVER_BINARY="FesticalDoomsday.Server"
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             APP_BINARY="${APP_BINARY}.exe"
             CLI_BINARY="${CLI_BINARY}.exe"
+            SERVER_BINARY="${SERVER_BINARY}.exe"
           fi
           cd artifacts/${{ matrix.folder }}
           test -f "App Data/Il2CppDumper/Il2CppDumper.exe"
@@ -138,6 +170,11 @@ jobs:
           cd ../${{ matrix.folder }}-cli
           test -f "App Data/Il2CppDumper/Il2CppDumper.exe"
           "$SEVENZIP" a -t7z "../${{ matrix.cli_archive }}" "$CLI_BINARY" "App Data"
+          cd ../${{ matrix.folder }}-server
+          test -f "$SERVER_BINARY"
+          test -f "setting.json"
+          test -f "App Data/Il2CppDumper/Il2CppDumper.exe"
+          "$SEVENZIP" a -t7z "../${{ matrix.server_archive }}" "$SERVER_BINARY" "setting.json" "App Data"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -146,6 +183,7 @@ jobs:
           path: |
             artifacts/${{ matrix.archive }}
             artifacts/${{ matrix.cli_archive }}
+            artifacts/${{ matrix.server_archive }}
           if-no-files-found: error
 
   publish-wpf:
@@ -158,6 +196,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
+
+      - name: Verify WPF has no Avalonia dependency
+        shell: pwsh
+        run: |
+          $packages = dotnet list src/FesticalDoomsday.Client.Wpf/FesticalDoomsday.Client.Wpf.csproj package --include-transitive
+          if ($packages | Select-String -Pattern 'Avalonia') {
+            throw "Avalonia packages were found in the WPF dependency graph."
+          }
 
       - name: Publish WPF (self contained, single file)
         run: >
@@ -174,7 +220,7 @@ jobs:
       - name: Bundle Il2CppDumper loose next to the WPF client
         shell: pwsh
         run: |
-          $src = "src/FesticalDoomsday.Client/App Data/Il2CppDumper"
+          $src = "src/FesticalDoomsday.Client.Core/App Data/Il2CppDumper"
           $dst = "artifacts/windows-x64-wpf/App Data/Il2CppDumper"
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
           Copy-Item -Recurse -Force (Join-Path $src "*") $dst
@@ -205,14 +251,153 @@ jobs:
           path: artifacts/FesticalDoomsdayClient.Wpf-windows-x64.7z
           if-no-files-found: error
 
+  publish-core:
+    name: Publish Core DLL and NuGet package
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/FesticalDoomsday.Client.Core/FesticalDoomsday.Client.Core.csproj | head -n1)"
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version: $version"
+            exit 1
+          fi
+          numeric="${version%%[-+]*}"
+          if [[ "$numeric" == *.*.* ]]; then assembly="${numeric}.0"; else assembly="$numeric"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "assembly_version=$assembly" >> "$GITHUB_OUTPUT"
+
+      - name: Build and pack Core
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSEMBLY_VERSION: ${{ steps.version.outputs.assembly_version }}
+        run: |
+          set -euo pipefail
+          dotnet build src/FesticalDoomsday.Client.Core/FesticalDoomsday.Client.Core.csproj \
+            --configuration Release --nologo \
+            -p:Version="$VERSION" \
+            -p:AssemblyVersion="$ASSEMBLY_VERSION" \
+            -p:FileVersion="$ASSEMBLY_VERSION"
+          dotnet pack src/FesticalDoomsday.Client.Core/FesticalDoomsday.Client.Core.csproj \
+            --configuration Release --no-build --nologo \
+            -p:PackageVersion="$VERSION" \
+            -p:Version="$VERSION" \
+            -p:AssemblyVersion="$ASSEMBLY_VERSION" \
+            -p:FileVersion="$ASSEMBLY_VERSION" \
+            --output artifacts/core-nupkg
+
+      - name: Verify Core DLL, XML docs and NuGet package
+        shell: bash
+        run: |
+          set -euo pipefail
+          core_dir="src/FesticalDoomsday.Client.Core/bin/Release/net10.0"
+          test -f "$core_dir/FesticalDoomsday.Client.Core.dll"
+          test -f "$core_dir/FesticalDoomsday.Client.Core.xml"
+          nupkg="$(find artifacts/core-nupkg -maxdepth 1 -name 'FesticalDoomsday.Client.Core.*.nupkg' | head -n1)"
+          test -n "$nupkg"
+          cp "$nupkg" artifacts/FesticalDoomsday.Client.Core-net10.0.nupkg
+          unzip -l artifacts/FesticalDoomsday.Client.Core-net10.0.nupkg | tee nupkg-contents.txt
+          grep -q 'lib/net10.0/FesticalDoomsday.Client.Core.dll' nupkg-contents.txt
+          grep -q 'lib/net10.0/FesticalDoomsday.Client.Core.xml' nupkg-contents.txt
+          grep -q '\.nuspec' nupkg-contents.txt
+          unzip -p artifacts/FesticalDoomsday.Client.Core-net10.0.nupkg '*.nuspec' | tee nuspec.xml
+          grep -q 'AssetsTools.NET' nuspec.xml
+          if unzip -p artifacts/FesticalDoomsday.Client.Core-net10.0.nupkg '*.nuspec' | grep -qi 'Avalonia'; then
+            echo "::error::Core package unexpectedly references Avalonia."
+            exit 1
+          fi
+
+      - name: Assemble Core zip distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf artifacts/core-zip
+          mkdir -p artifacts/core-zip/lib/net10.0 artifacts/core-zip/example
+          cp src/FesticalDoomsday.Client.Core/bin/Release/net10.0/FesticalDoomsday.Client.Core.dll artifacts/core-zip/lib/net10.0/
+          cp src/FesticalDoomsday.Client.Core/bin/Release/net10.0/FesticalDoomsday.Client.Core.xml artifacts/core-zip/lib/net10.0/
+          cp packaging/core/README.md packaging/core/DEPENDENCIES.md artifacts/core-zip/
+          cp packaging/core/example/CoreIntegrationExample.csproj packaging/core/example/Program.cs artifacts/core-zip/example/
+          (cd artifacts/core-zip && zip -r -q ../FesticalDoomsday.Client.Core-net10.0.zip .)
+          test -f artifacts/FesticalDoomsday.Client.Core-net10.0.zip
+          unzip -l artifacts/FesticalDoomsday.Client.Core-net10.0.zip | tee core-zip-contents.txt
+          grep -q 'lib/net10.0/FesticalDoomsday.Client.Core.dll' core-zip-contents.txt
+          grep -q 'lib/net10.0/FesticalDoomsday.Client.Core.xml' core-zip-contents.txt
+          grep -q 'example/CoreIntegrationExample.csproj' core-zip-contents.txt
+
+      - name: Upload Core artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-dist
+          path: |
+            artifacts/FesticalDoomsday.Client.Core-net10.0.zip
+            artifacts/FesticalDoomsday.Client.Core-net10.0.nupkg
+          if-no-files-found: error
+
   release:
-    needs: [publish, publish-wpf]
+    needs: [publish, publish-wpf, publish-core]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: Verify expected release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=(
+            "FesticalDoomsdayClient-windows-x64.7z"
+            "FesticalDoomsdayClient-linux-x64.7z"
+            "FesticalDoomsdayClient-macos-arm64.7z"
+            "FesticalDoomsdayClient-macos-x64.7z"
+            "FesticalDoomsdayClient.Cli-windows-x64.7z"
+            "FesticalDoomsdayClient.Cli-linux-x64.7z"
+            "FesticalDoomsdayClient.Cli-macos-arm64.7z"
+            "FesticalDoomsdayClient.Cli-macos-x64.7z"
+            "FesticalDoomsdayServer-windows-x64.7z"
+            "FesticalDoomsdayServer-linux-x64.7z"
+            "FesticalDoomsdayServer-macos-arm64.7z"
+            "FesticalDoomsdayServer-macos-x64.7z"
+            "FesticalDoomsdayClient.Wpf-windows-x64.7z"
+            "FesticalDoomsday.Client.Core-net10.0.zip"
+            "FesticalDoomsday.Client.Core-net10.0.nupkg"
+          )
+          for name in "${expected[@]}"; do
+            if ! find artifacts -type f -name "$name" | grep -q .; then
+              echo "::error::Missing expected release artifact: $name"
+              exit 1
+            fi
+          done
+      - name: Resolve release notes
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          notes="docs/release-notes-v${version}.md"
+          if [ ! -f "$notes" ]; then
+            echo "::error::Missing release notes: $notes"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
       - uses: softprops/action-gh-release@v2
         with:
+          name: Release v${{ steps.release.outputs.version }}
+          body_path: ${{ steps.release.outputs.notes }}
           files: artifacts/*/*

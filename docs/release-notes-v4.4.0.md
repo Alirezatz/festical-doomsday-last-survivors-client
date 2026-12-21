@@ -77,6 +77,36 @@ offline until it is connected again by hand.
   Connect is turned off.
 - The switch is for the whole account list, not per account.
 
+## Shared Core, API Server, and developer packages
+
+- **One shared Core library.** Protocol, TCP client, backend, models, catalogs
+  and all 16 locale files now live in `src/FesticalDoomsday.Client.Core`
+  (`net10.0`, no Avalonia or WPF dependency). The Avalonia client, WPF client,
+  CLI and API Server all use this same Core. Backend logic is not duplicated.
+- **Headless API Server.** `src/FesticalDoomsday.Server` is a standalone
+  ASP.NET Core server with versioned `/api/v1` endpoints for the existing
+  backend operations, a Server-Sent Events stream at `/api/v1/events`, recent
+  events and logs, and OpenAPI at `/api/v1/openapi.json`.
+- **Safe default configuration.** The Server reads `setting.json` next to the
+  executable. On first start it creates the file with `Host: 127.0.0.1`,
+  `Port: 5000` and an empty API key, and it never overwrites an existing file.
+  A non-loopback host requires a non-empty API key. The key is never logged.
+- **Server release archives.**
+  `FesticalDoomsdayServer-{windows-x64,linux-x64,macos-x64,macos-arm64}.7z`
+  each contain the single-file executable, the default `setting.json` and the
+  `App Data/Il2CppDumper` runtime files.
+- **Core for developers.** Every release includes
+  `FesticalDoomsday.Client.Core-net10.0.zip` and
+  `FesticalDoomsday.Client.Core-net10.0.nupkg` with the DLL, XML docs,
+  dependencies, README and a C# example. The NuGet package has no Avalonia or
+  WPF dependency.
+- **16 languages preserved.** All 16 locale files contain the same 729 keys.
+  196 malformed Persian placeholders were corrected from `{{N}` to `{N}`.
+- **Fix: receive error during disconnect.** `GameClient.Recv` now reports a
+  closed socket as `ServerClosedException` in all close paths.
+- API and configuration details:
+  https://github.com/Alirezatz/festical-doomsday-last-survivors-client/blob/main/docs/api-server.md
+
 ## Other
 
 - Adding the Direct Login(IGG) section to the Update Client list
@@ -86,5 +116,14 @@ offline until it is connected again by hand.
   event. The CLI help lists it.
 - A `disconnect` command now also ends a `connect` that is still running for
   the same account; the aborted connect reports nothing.
-- A `connection` event with `"connected": true` and `"already_connected": true`
-  answers a `connect` for an account that is already online.
+- A `connection` event with `"connected": true` and
+  `"already_connected": true` answers a `connect` for an account that is
+  already online.
+
+## Release assets
+
+- Desktop clients: `FesticalDoomsdayClient-{windows-x64,linux-x64,macos-arm64,macos-x64}.7z`
+- Windows WPF client: `FesticalDoomsdayClient.Wpf-windows-x64.7z`
+- CLI: `FesticalDoomsdayClient.Cli-{windows-x64,linux-x64,macos-arm64,macos-x64}.7z`
+- API Server: `FesticalDoomsdayServer-{windows-x64,linux-x64,macos-arm64,macos-x64}.7z`
+- Core: `FesticalDoomsday.Client.Core-net10.0.zip` and `FesticalDoomsday.Client.Core-net10.0.nupkg`

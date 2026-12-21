@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "Gestor multicuenta",
-    "WindowTitle": "Festical Doomsday Last Survivors · Cliente · v4.3.0",
+    "WindowTitle": "Festical Doomsday Last Survivors · Cliente · v4.4.0",
     "HeaderSubtitle": "Una sola ventana para todas tus cuentas: un mismo backend, una misma consola.",
-    "Version": "v4.3.0",
-    "VersionTip": "Festical Doomsday Last Survivors, versión 4.3.0 del cliente",
+    "Version": "v4.4.0",
+    "VersionTip": "Festical Doomsday Last Survivors, versión 4.4.0 del cliente",
     "SectionSetupDescription": "Añade los archivos JSON de tus cuentas, conéctalas, ejecuta acciones de alianza o apúntalas a un servidor personalizado.",
     "BuildCapture": "Crear desde una captura",
     "ImportAccounts": "Añadir archivos JSON",

@@ -137,7 +137,7 @@ Login literals then need the `script.json` from the same dump next to it.
 
 Il2CppDumper **v6.7.46** (net6 build, kept in the repository as
 `tools/Il2CppDumper-net6-v6.7.46.zip` and extracted under
-`src/FesticalDoomsday.Client/App Data/Il2CppDumper`) ships loose in an
+`src/FesticalDoomsday.Client.Core/App Data/Il2CppDumper`) ships loose in an
 `App Data` folder next to the executable on every published build — no
 download and no internet needed. Only when neither the bundled copy nor a
 previously downloaded cache copy exists is the user asked whether the

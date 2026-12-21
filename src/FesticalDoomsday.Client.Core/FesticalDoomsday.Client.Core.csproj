@@ -7,107 +7,30 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>FesticalDoomsday.Client</RootNamespace>
     <AssemblyName>FesticalDoomsday.Client.Core</AssemblyName>
-    <Description>Shared backend and protocol library for the client frontends.</Description>
-    <Version>4.3.0</Version>
-    <FileVersion>4.3.0.0</FileVersion>
-    <AssemblyVersion>4.3.0.0</AssemblyVersion>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Description>Shared backend, protocol and service library for the Festical Doomsday Last Survivors Client.</Description>
+    <Version>4.4.0</Version>
+    <FileVersion>4.4.0.0</FileVersion>
+    <AssemblyVersion>4.4.0.0</AssemblyVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591;1573;1574</NoWarn>
+    <PackageId>FesticalDoomsday.Client.Core</PackageId>
+    <Authors>Festical Doomsday Last Survivors Client contributors</Authors>
+    <Product>Festical Doomsday Last Survivors Client Core</Product>
+    <Copyright>Copyright (c) Festical Doomsday Last Survivors Client contributors</Copyright>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/Alirezatz/festical-doomsday-last-survivors-client</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>festical;doomsday;last-survivors;protocol;backend</PackageTags>
+    <IsPackable>true</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Include="..\FesticalDoomsday.Client\Backend\BackendService.cs" Link="Backend\BackendService.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\BuffCatalog.cs" Link="Backend\BuffCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\CaptureExtractor.cs" Link="Backend\CaptureExtractor.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\CityGrowthCatalog.cs" Link="Backend\CityGrowthCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\CityUpgradeHistoryStore.cs" Link="Backend\CityUpgradeHistoryStore.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\GrowUpResourcePlanner.cs" Link="Backend\GrowUpResourcePlanner.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\GrowUpHeroPlanner.cs" Link="Backend\GrowUpHeroPlanner.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\CityBuildingCatalog.cs" Link="Backend\CityBuildingCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\CityPlacement.cs" Link="Backend\CityPlacement.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\ScienceCatalog.cs" Link="Backend\ScienceCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\EdgeRoute.cs" Link="Backend\EdgeRoute.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\FarmLedger.cs" Link="Backend\FarmLedger.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\GameClient.cs" Link="Backend\GameClient.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLogin.cs" Link="Backend\GpcLogin.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLoginExchange.cs" Link="Backend\GpcLoginExchange.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\GpcLoginTable.cs" Link="Backend\GpcLoginTable.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\LiveCapture.cs" Link="Backend\LiveCapture.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\Opcodes.cs" Link="Backend\Opcodes.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\Protocol.cs" Link="Backend\Protocol.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\ProtocolLayout.cs" Link="Backend\ProtocolLayout.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\SessionStats.cs" Link="Backend\SessionStats.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Backend\TradingPostLevels.cs" Link="Backend\TradingPostLevels.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanPayload.cs" Link="Models\AutoFarmPlanPayload.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmSettings.cs" Link="Models\AutoFarmSettings.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\AccountSession.cs" Link="Models\AccountSession.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\AccountWorkspaceModel.cs" Link="Models\AccountWorkspaceModel.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\SidebarFilterRow.cs" Link="Models\SidebarFilterRow.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\AllianceFilterItem.cs" Link="Models\AllianceFilterItem.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmPlanSavedEventArgs.cs" Link="Models\AutoFarmPlanSavedEventArgs.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\AutoFarmRoster.cs" Link="Models\AutoFarmRoster.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\BagStack.cs" Link="Models\BagStack.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\ConsoleEntry.cs" Link="Models\ConsoleEntry.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\FarmSlotState.cs" Link="Models\FarmSlotState.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\FarmSlotStatus.cs" Link="Models\FarmSlotStatus.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\GuildActionResult.cs" Link="Models\GuildActionResult.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Models\TransportInfo.cs" Link="Models\TransportInfo.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\AccountStore.cs" Link="Services\AccountStore.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\AccountWorkspaceService.cs" Link="Services\AccountWorkspaceService.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\AllianceTechCatalog.cs" Link="Services\AllianceTechCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\AppLog.cs" Link="Services\AppLog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\AutoFarmPlanStore.cs" Link="Services\AutoFarmPlanStore.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\BackendBridge.cs" Link="Services\BackendBridge.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\ConnectPacing.cs" Link="Services\ConnectPacing.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\BountyCatalog.cs" Link="Services\BountyCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\FarmCatalog.cs" Link="Services\FarmCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\FarmNameBook.cs" Link="Services\FarmNameBook.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\ItemCatalog.cs" Link="Services\ItemCatalog.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\Localizer.cs" Link="Services\Localizer.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\Il2CppDumperLayoutSource.cs" Link="Services\Il2CppDumperLayoutSource.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\OpcodeUpdateContracts.cs" Link="Services\OpcodeUpdateContracts.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\ProtocolBindings.cs" Link="Services\ProtocolBindings.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\ProtocolLayoutJsonWriter.cs" Link="Services\ProtocolLayoutJsonWriter.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\GpcLoginJsonWriter.cs" Link="Services\GpcLoginJsonWriter.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\GpcLoginSource.cs" Link="Services\GpcLoginSource.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\Il2CppLiteralIndex.cs" Link="Services\Il2CppLiteralIndex.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\ProtocolLayoutRegistry.cs" Link="Services\ProtocolLayoutRegistry.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\GameClientLocator.cs" Link="Services\GameClientLocator.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\ClientVersionDetector.cs" Link="Services\ClientVersionDetector.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\Il2CppDumperOpcodeSource.cs" Link="Services\Il2CppDumperOpcodeSource.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\Il2CppDumperRunner.cs" Link="Services\Il2CppDumperRunner.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\OpcodeJsonWriter.cs" Link="Services\OpcodeJsonWriter.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\OpcodesUpdateService.cs" Link="Services\OpcodesUpdateService.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\OpcodeTable.cs" Link="Services\OpcodeTable.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\OpcodeUpdateSettingsStore.cs" Link="Services\OpcodeUpdateSettingsStore.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\farm_catalog.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.farm_catalog.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\edge_servers.json"
-                      LogicalName="edge_servers.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\item_catalog.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.item_catalog.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\city_growth_catalog.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.city_growth_catalog.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\city_buildings.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.city_buildings.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\science_catalog.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.science_catalog.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\buff_catalog.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.buff_catalog.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\alliance_tech_catalog.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.alliance_tech_catalog.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\name_book.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.name_book.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\trading_post_levels.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.trading_post_levels.json" />
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\bounty_catalog.json"
-                      LogicalName="FesticalDoomsday.Client.Assets.bounty_catalog.json" />
-
+    <EmbeddedResource Include="Assets\edge_servers.json" LogicalName="edge_servers.json" />
+    <EmbeddedResource Include="Assets\*.json" Exclude="Assets\edge_servers.json"
+                      LogicalName="FesticalDoomsday.Client.Assets.%(Filename)%(Extension)" />
     <!-- One UI language per file; Localizer lists them by this prefix, so a new
          language is a new Assets/Locales/<code>.json and nothing else. -->
-    <EmbeddedResource Include="..\FesticalDoomsday.Client\Assets\Locales\*.json"
+    <EmbeddedResource Include="Assets\Locales\*.json"
                       LogicalName="FesticalDoomsday.Client.Assets.Locales.%(Filename)%(Extension)" />
   </ItemGroup>
 
@@ -118,23 +41,21 @@
     <PackageReference Include="AssetsTools.NET" Version="3.0.6" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\BundleTableReader.cs" Link="Services\CatalogExtraction\BundleTableReader.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\GameTextAssets.cs" Link="Services\CatalogExtraction\GameTextAssets.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\PooledStringTable.cs" Link="Services\CatalogExtraction\PooledStringTable.cs" />
-    <Compile Include="..\FesticalDoomsday.Client\Services\CatalogExtraction\CatalogExtractors.cs" Link="Services\CatalogExtraction\CatalogExtractors.cs" />
-  </ItemGroup>
-
   <!-- Il2CppDumper (net6 build, from tools/Il2CppDumper-net6-v6.7.46.zip) ships
        loose next to the executable under "App Data\Il2CppDumper" so the update
-       flow can run it without a download. publish-all.ps1 copies the same
-       folder into single-file publish outputs, where Content would otherwise
-       be bundled inside the executable instead of loose files. -->
+       flow can run it without a download. publish-all.ps1 and the release
+       workflow copy the same folder into single-file publish outputs, where
+       Content would otherwise be bundled inside the executable instead of
+       loose files. -->
   <ItemGroup>
-    <Content Include="..\FesticalDoomsday.Client\App Data\Il2CppDumper\*.*">
-      <Link>App Data\Il2CppDumper\%(Filename)%(Extension)</Link>
+    <Content Include="App Data\Il2CppDumper\*.*" Pack="false">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
     </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <ItemGroup>

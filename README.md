@@ -1,14 +1,17 @@
 # Festical Doomsday Last Survivors Client
 
-Unofficial multi-account manager for **Doomsday: Last Survivors** (Festical Doomsday). **Version 4.3.0**.
+Unofficial multi-account manager for **Doomsday: Last Survivors** (Festical Doomsday). **Version 4.4.0**.
 
 One window for all your accounts: connect them together, run alliance actions, automations and a shared log — with the game protocol, raw TCP client and edge routing written from scratch in C#.
 
 > Unofficial community client — **not** made, endorsed or supported by IGG. Use at your own risk and only with throwaway accounts (see below).
 
-## What's new in 4.3.0
+## What's new in 4.4.0
 
-- **Fix: Auto Farm MapSearch, node fallback and slot controls by @madcowzz**
+- **Shared Core library and headless API Server** — protocol, TCP client, backend, models, catalogs and all 16 locales now live in Core. The new Server exposes the same backend over `/api/v1` with SSE events, OpenAPI and safe `setting.json` configuration.
+- **Core downloads for developers** — every release includes `FesticalDoomsday.Client.Core-net10.0.zip` and `.nupkg`.
+- **Faster, more reliable connections** — Connect All uses a paced queue, Auto Connect keeps accounts online, and dead connections are detected.
+- **16 languages** — all locale files are in Core, with corrected Persian placeholders.
 
 ## Features
 
@@ -37,8 +40,11 @@ From [Releases](https://github.com/Alirezatz/festical-doomsday-last-survivors-cl
 | Windows x64 | `FesticalDoomsdayClient-windows-x64.7z` (+ separate `...Wpf-windows-x64.7z`) |
 | Linux x64 | `FesticalDoomsdayClient-linux-x64.7z` |
 | macOS arm64 / x64 | `FesticalDoomsdayClient-macos-arm64.7z` / `FesticalDoomsdayClient-macos-x64.7z` |
+| Headless API Server | `FesticalDoomsdayServer-{windows-x64,linux-x64,macos-arm64,macos-x64}.7z` (includes default `setting.json`) |
+| Shared Core for developers | `FesticalDoomsday.Client.Core-net10.0.zip` and `FesticalDoomsday.Client.Core-net10.0.nupkg` |
 
 Unpack and run the executable. CLI builds (`...Cli-...7z`) are also published.
+The API Server reads its `setting.json` next to the executable — see [docs/api-server.md](docs/api-server.md).
 
 ## Logging in — two methods
 
@@ -85,7 +91,11 @@ cd festical-doomsday-last-survivors-client
 dotnet run --project ./src/FesticalDoomsday.Client/FesticalDoomsday.Client.csproj   # run
 dotnet build ./FesticalDoomsdayClient.sln --configuration Release                   # build all
 dotnet run --project ./tools/FesticalDoomsday.Cli/FesticalDoomsday.Cli.csproj -- --help  # CLI (JSON lines on stdin/stdout)
+dotnet run --project ./src/FesticalDoomsday.Server/FesticalDoomsday.Server.csproj  # headless API server
+dotnet pack ./src/FesticalDoomsday.Client.Core/FesticalDoomsday.Client.Core.csproj --configuration Release  # Core NuGet package
 ```
+
+Project layout: `src/FesticalDoomsday.Client.Core` (shared protocol, TCP client, backend, models, catalogs — no UI framework), Avalonia frontend, WPF frontend, `tools/FesticalDoomsday.Cli`, and `src/FesticalDoomsday.Server` (ASP.NET Core headless API). See [docs/api-server.md](docs/api-server.md) for the API and configuration.
 
 Stack: C# · .NET 10 · Avalonia · WPF · `System.Text.Json`. Tagged `v*` pushes build the release archives automatically (`.github/workflows/release.yml`).
 

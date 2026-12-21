@@ -8,14 +8,15 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
     <RootNamespace>FesticalDoomsday.Client.Wpf</RootNamespace>
     <AssemblyName>FesticalDoomsdayClient.Wpf</AssemblyName>
     <Product>Festical Doomsday Last Survivors Client</Product>
     <Title>Festical Doomsday Last Survivors Client (WPF)</Title>
     <Description>WPF Windows frontend for the Doomsday: Last Survivors client.</Description>
-    <Version>4.3.0</Version>
-    <FileVersion>4.3.0.0</FileVersion>
-    <AssemblyVersion>4.3.0.0</AssemblyVersion>
+    <Version>4.4.0</Version>
+    <FileVersion>4.4.0.0</FileVersion>
+    <AssemblyVersion>4.4.0.0</AssemblyVersion>
     <ApplicationIcon>..\FesticalDoomsday.Client\Assets\ICON.ico</ApplicationIcon>
   </PropertyGroup>
 

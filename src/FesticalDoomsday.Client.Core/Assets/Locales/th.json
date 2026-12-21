@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "ตัวจัดการหลายบัญชี",
-    "WindowTitle": "ไคลเอนต์ Festical Doomsday Last Survivors · v4.3.0",
+    "WindowTitle": "ไคลเอนต์ Festical Doomsday Last Survivors · v4.4.0",
     "HeaderSubtitle": "ทุกบัญชีในหน้าต่างเดียว: แบ็กเอนด์เดียว คอนโซลเดียว",
-    "Version": "v4.3.0",
-    "VersionTip": "ไคลเอนต์ Festical Doomsday Last Survivors เวอร์ชัน 4.3.0",
+    "Version": "v4.4.0",
+    "VersionTip": "ไคลเอนต์ Festical Doomsday Last Survivors เวอร์ชัน 4.4.0",
     "SectionSetupDescription": "เพิ่มไฟล์ JSON ของบัญชี จากนั้นเชื่อมต่อ สั่งการพันธมิตร หรือเชื่อมต่อไปยังเซิร์ฟเวอร์กำหนดเอง",
     "BuildCapture": "สร้างจากไฟล์จับแพ็กเก็ต",
     "ImportAccounts": "เพิ่มไฟล์ JSON",

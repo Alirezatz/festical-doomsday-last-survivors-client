@@ -15,6 +15,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FesticalDoomsday.Cli", "too
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FesticalDoomsday.Client.Wpf", "src\FesticalDoomsday.Client.Wpf\FesticalDoomsday.Client.Wpf.csproj", "{915ECDEE-8FE4-4056-99AB-90150A2D2438}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FesticalDoomsday.Server", "src\FesticalDoomsday.Server\FesticalDoomsday.Server.csproj", "{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}"
+EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05-4346-4AA6-1389-037BE0695223}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FesticalDoomsday.Client.Tests", "tests\FesticalDoomsday.Client.Tests\FesticalDoomsday.Client.Tests.csproj", "{0A0BFCE7-DA43-48CC-94F0-A2612C4FE608}"
@@ -89,6 +91,18 @@ Global
 		{0A0BFCE7-DA43-48CC-94F0-A2612C4FE608}.Release|x64.Build.0 = Release|Any CPU
 		{0A0BFCE7-DA43-48CC-94F0-A2612C4FE608}.Release|x86.ActiveCfg = Release|Any CPU
 		{0A0BFCE7-DA43-48CC-94F0-A2612C4FE608}.Release|x86.Build.0 = Release|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Debug|x64.Build.0 = Debug|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Debug|x86.Build.0 = Debug|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Release|x64.ActiveCfg = Release|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Release|x64.Build.0 = Release|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Release|x86.ActiveCfg = Release|Any CPU
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -99,5 +113,6 @@ Global
 		{F7F5DAFF-FE68-4FAC-9CFE-C05628D41FFB} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 		{915ECDEE-8FE4-4056-99AB-90150A2D2438} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{0A0BFCE7-DA43-48CC-94F0-A2612C4FE608} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{5D1E4C2A-9B7F-4A63-8C3E-2F6A1D9B7E42} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

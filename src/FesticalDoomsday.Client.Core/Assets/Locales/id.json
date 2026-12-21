@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "Manajer multi-akun",
-    "WindowTitle": "Klien Festical Doomsday Last Survivors · v4.3.0",
+    "WindowTitle": "Klien Festical Doomsday Last Survivors · v4.4.0",
     "HeaderSubtitle": "Satu jendela untuk semua akun: satu backend bersama, satu konsol bersama.",
-    "Version": "v4.3.0",
-    "VersionTip": "Klien Festical Doomsday Last Survivors versi 4.3.0",
+    "Version": "v4.4.0",
+    "VersionTip": "Klien Festical Doomsday Last Survivors versi 4.4.0",
     "SectionSetupDescription": "Tambahkan file JSON akun, lalu hubungkan, jalankan aksi aliansi, atau arahkan ke server khusus.",
     "BuildCapture": "Buat dari tangkapan",
     "ImportAccounts": "Tambah file JSON",

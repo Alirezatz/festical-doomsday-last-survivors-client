@@ -6,10 +6,10 @@
   "texts": {
     "Brand": "FESTICAL DOOMSDAY LAST SURVIVORS CLIENT",
     "HeaderTitle": "Quản lý nhiều tài khoản",
-    "WindowTitle": "Client Festical Doomsday Last Survivors · v4.3.0",
+    "WindowTitle": "Client Festical Doomsday Last Survivors · v4.4.0",
     "HeaderSubtitle": "Một cửa sổ cho mọi tài khoản: một backend dùng chung, một console dùng chung.",
-    "Version": "v4.3.0",
-    "VersionTip": "Phiên bản 4.3.0 của Client Festical Doomsday Last Survivors",
+    "Version": "v4.4.0",
+    "VersionTip": "Phiên bản 4.4.0 của Client Festical Doomsday Last Survivors",
     "SectionSetupDescription": "Thêm file JSON tài khoản, rồi kết nối chúng, chạy các thao tác liên minh hoặc trỏ về server tùy chỉnh.",
     "BuildCapture": "Tạo từ file bắt gói",
     "ImportAccounts": "Thêm file JSON",

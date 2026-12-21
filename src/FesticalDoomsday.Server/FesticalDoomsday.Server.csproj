@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>FesticalDoomsday.Server</RootNamespace>
+    <AssemblyName>FesticalDoomsday.Server</AssemblyName>
+    <Product>Festical Doomsday Last Survivors API Server</Product>
+    <Title>Festical Doomsday Last Survivors API Server</Title>
+    <Description>Standalone headless HTTP API server for the shared Festical Doomsday client backend.</Description>
+    <Authors>Festical Doomsday Last Survivors Client contributors</Authors>
+    <Copyright>Copyright (c) Festical Doomsday Last Survivors Client contributors</Copyright>
+    <RepositoryType>git</RepositoryType>
+    <Version>4.4.0</Version>
+    <FileVersion>4.4.0.0</FileVersion>
+    <AssemblyVersion>4.4.0.0</AssemblyVersion>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <IsTransformWebConfigDisabled>true</IsTransformWebConfigDisabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FesticalDoomsday.Client.Core\FesticalDoomsday.Client.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+  </ItemGroup>
+
+  <!-- setting.json is generated next to the executable at runtime and must stay
+       outside the single-file executable. This template is only copied into a
+       publish output as setting.json when no user file exists there. -->
+  <ItemGroup>
+    <Content Remove="setting.template.json" />
+    <None Include="setting.template.json"
+          CopyToOutputDirectory="Never"
+          CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <Target Name="CopyDefaultSettingToPublish" AfterTargets="Publish">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/setting.template.json"
+          DestinationFiles="$(PublishDir)setting.json"
+          Condition="!Exists('$(PublishDir)setting.json')" />
+  </Target>
+
+</Project>
